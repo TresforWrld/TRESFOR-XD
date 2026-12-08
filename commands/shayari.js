@@ -44,7 +44,33 @@ const TRESFOR_WRLD_QUOTES = [
     'A memory worth keeping is one that makes you smile without hurting.',
     'You are allowed to outgrow spaces, habits, and people that no longer match who you are becoming.',
     'When your heart is in the right place, even a simple "I thought of you" carries weight.',
-    'Keep moving forward—the future rewards the ones who keep showing up.'
+    'Keep moving forward—the future rewards the ones who keep showing up.',
+    // 25 additional original English quotes by Tresfor Wrld
+    'Do not rush what is meant to last; roots grow deepest before the branches ever reach the light.',
+    'A calm mind is a dangerous advantage when everyone around you is reacting out of impulse.',
+    'Sometimes the greatest blessing is realizing what you no longer need to carry.',
+    'Let your work introduce you, let your character sustain you, and let gratitude ground you.',
+    'A true bond feels like an open window on a humid night—fresh, easy, and breathing.',
+    'You do not owe everyone an explanation for a boundary that keeps your spirit whole.',
+    'Discipline is loving your future self enough to say no to temporary distractions today.',
+    'Even quiet days matter; rest is part of the rhythm, not a pause in your worth.',
+    'Be the kind of presence people trust with their unedited thoughts and unspoken worries.',
+    'A detour is not a dead end—sometimes the longer road teaches you what the shortcut would hide.',
+    'Real care shows up in consistency, not in grand gestures that vanish tomorrow.',
+    'Hold onto hope without losing your grip on reality; both can walk side by side.',
+    'Clarity begins the moment you stop begging for answers from people who never intended to give them.',
+    'Every dawn is a clean slate for anyone willing to learn from yesterday without living in it.',
+    'Cherish the conversations that make time lose track of itself and leave your spirit lighter.',
+    'Strength is not having zero fear; it is choosing integrity even when nobody is watching.',
+    'Do not trade long-term peace for short-term validation from crowds that move on fast.',
+    'The right person makes effort feel natural instead of feeling like a negotiation.',
+    'Stay patient with your becoming—flowers do not force themselves open before their time.',
+    'A single word of encouragement can spark a fire that lasts for years.',
+    'Guard your focus fiercely; whatever holds your attention eventually shapes your direction.',
+    'Grace is forgiving yourself for what you did not know before experience taught you better.',
+    'Some connections are seasons to teach you, while others are foundations to build on.',
+    'Keep your spirit soft even in a sharp world—hardness is easy, warmth is a choice.',
+    'When you stop competing with everyone else, you finally hear your own calling clearly.'
 ];
 
 let lastQuoteIndex = -1;
