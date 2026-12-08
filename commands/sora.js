@@ -57,15 +57,20 @@ function resolveVideoUrl(data) {
     const candidate =
         data.videoUrl ||
         data.video_url ||
+        data.video ||
         data.url ||
         data.download ||
         data.result?.videoUrl ||
         data.result?.video_url ||
+        data.result?.video ||
         data.result?.url ||
+        data.result?.download ||
         (typeof data.result === 'string' ? data.result : '') ||
         data.data?.videoUrl ||
         data.data?.video_url ||
+        data.data?.video ||
         data.data?.url ||
+        data.data?.download ||
         '';
     return String(candidate || '').trim();
 }
