@@ -12,6 +12,38 @@ const SPICY_LINES = [
     "𝐅𝐫𝐞𝐬𝐡 𝐟𝐚𝐜𝐞 𝐨𝐧 𝐭𝐡𝐞 𝐛𝐨𝐚𝐫𝐝 — 𝐦𝐚𝐤𝐞 𝐲𝐨𝐮𝐫 𝐞𝐧𝐭𝐫𝐚𝐧𝐜𝐞 𝐜𝐨𝐮𝐧𝐭. ⚡"
 ];
 
+const PROFILE_COLORS = [
+    '#1E3A8A', // Deep Cobalt
+    '#0F766E', // Teal
+    '#7E22CE', // Royal Purple
+    '#B45309', // Warm Amber
+    '#BE123C', // Crimson Rose
+    '#1D4ED8', // Electric Blue
+    '#047857', // Emerald
+    '#4338CA'  // Indigo
+];
+
+function pickProfileColor(seedString) {
+    let hash = 0;
+    for (let i = 0; i < seedString.length; i++) {
+        hash = seedString.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    const index = Math.abs(hash) % PROFILE_COLORS.length;
+    return PROFILE_COLORS[index];
+}
+
+function createBlankProfileSvgBuffer(seedString, initials = '') {
+    const bgColor = pickProfileColor(seedString || 'TRESFOR-XD');
+    const cleanInitials = (initials || '').trim().slice(0, 2).toUpperCase();
+
+    const centerContent = cleanInitials
+        ? `<text x="256" y="292" text-anchor="middle" fill="#FFFFFF" font-family="Arial, Helvetica, sans-serif" font-size="168" font-weight="700">${cleanInitials}</text>`
+        : `<circle cx="256" cy="195" r="78" fill="#E2E8F0" /><path d="M116 420 C116 332, 178 286, 256 286 C334 286, 396 332, 396 420 Z" fill="#E2E8F0" />`;
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="256" fill="${bgColor}" />${centerContent}</svg>`;
+    return Buffer.from(svg, 'utf8');
+}
+
 function formatWelcomeBanner({ mentionTag, displayName, groupName, memberCount, timeString, groupDesc, spicyLine }) {
     return `
 ┏━━━━━━━━━━━━━❥❥❥
@@ -50,20 +82,56 @@ function isGenericDefaultWelcome(customMessage) {
     return normalized === 'welcome {user} to {group}! 🎉' || normalized === 'welcome {user} to {group}!';
 }
 
-function buildWelcomeImageUrls({ displayName, groupName, memberCount, profilePicUrl }) {
+function resolveParticipantDetails(participant, groupParticipants = []) {
+    const rawId = typeof participant === 'string'
+        ? participant
+        : (participant?.id || participant?.lid || participant?.phoneNumber || participant?.toString() || '');
+
+    const matchedParticipant = groupParticipants.find(p =>
+        p.id === rawId || p.lid === rawId || p.phoneNumber === rawId
+    );
+
+    const mentionJid = matchedParticipant?.phoneNumber || matchedParticipant?.id || rawId;
+    const isLid = rawId.endsWith('@lid') || (matchedParticipant?.lid === rawId && !matchedParticipant?.phoneNumber);
+
+    const phoneCandidate = matchedParticipant?.phoneNumber
+        ? matchedParticipant.phoneNumber.split('@')[0]
+        : (!isLid ? rawId.split('@')[0] : '');
+
+    const pushName = matchedParticipant?.name || matchedParticipant?.notify || '';
+    const displayName = pushName || (phoneCandidate ? `+${phoneCandidate}` : 'New Member');
+
+    const initials = pushName
+        ? pushName.split(/\s+/).map(part => part[0]).filter(Boolean).join('').slice(0, 2)
+        : '';
+
+    return {
+        mentionJid,
+        mentionTag: `@${mentionJid.split('@')[0]}`,
+        displayName,
+        initials,
+        colorSeed: pushName || phoneCandidate || rawId
+    };
+}
+
+function buildWelcomeCardUrls({ displayName, groupName, memberCount, profilePicUrl }) {
     const encUser = encodeURIComponent(displayName);
     const encGroup = encodeURIComponent(groupName);
     const encAvatar = encodeURIComponent(profilePicUrl);
     const encCount = encodeURIComponent(memberCount);
 
-    return [
-        `https://api.some-random-api.com/welcome/img/2/gaming3?type=join&textcolor=cyan&username=${encUser}&guildName=${encGroup}&memberCount=${encCount}&avatar=${encAvatar}`,
-        `https://popcat.xyz/api/welcomecard?background=https://i.ibb.co/4g5wJ2F/neon-grid.jpg&text1=${encUser}&text2=${encGroup}&text3=Member%20%23${encCount}&avatar=${encAvatar}`,
-        profilePicUrl
-    ];
+    const urls = [];
+    if (profilePicUrl) {
+        urls.push(
+            `https://api.some-random-api.com/welcome/img/2/gaming3?type=join&textcolor=cyan&username=${encUser}&guildName=${encGroup}&memberCount=${encCount}&avatar=${encAvatar}`,
+            `https://popcat.xyz/api/welcomecard?background=https://i.ibb.co/4g5wJ2F/neon-grid.jpg&text1=${encUser}&text2=${encGroup}&text3=Member%20%23${encCount}&avatar=${encAvatar}`,
+            profilePicUrl
+        );
+    }
+    return urls;
 }
 
-async function fetchValidImageBuffer(urls) {
+async function fetchValidImageBuffer(urls, fallbackSeed, initials) {
     for (const url of urls) {
         try {
             const controller = new AbortController();
@@ -80,7 +148,6 @@ async function fetchValidImageBuffer(urls) {
             const arrayBuffer = await response.arrayBuffer();
             const buffer = Buffer.from(arrayBuffer);
 
-            // Ensure it is a non-trivial image buffer (not empty or a tiny error GIF/HTML)
             if (buffer.length > 512) {
                 return buffer;
             }
@@ -89,14 +156,14 @@ async function fetchValidImageBuffer(urls) {
         }
     }
 
-    // Local fallback image if present in ../assets
     const localFallback = path.join(__dirname, '../assets/bot_image.jpg');
     if (fs.existsSync(localFallback)) {
         const buf = fs.readFileSync(localFallback);
         if (buf.length > 0) return buf;
     }
 
-    return null;
+    // Blank/profile-color fallback instead of any external celebrity image
+    return createBlankProfileSvgBuffer(fallbackSeed, initials);
 }
 
 async function welcomeCommand(sock, chatId, message, match) {
@@ -123,31 +190,18 @@ async function handleJoinEvent(sock, id, participants) {
     const groupName = groupMetadata.subject;
     const groupDesc = groupMetadata.desc || 'No description available';
     const memberCount = groupMetadata.participants.length;
+    const groupParticipants = groupMetadata.participants || [];
 
     for (const participant of participants) {
-        const participantString = typeof participant === 'string'
-            ? participant
-            : (participant.id || participant.toString());
-        const userNumber = participantString.split('@')[0];
-        const mentionTag = `@${userNumber}`;
+        const {
+            mentionJid,
+            mentionTag,
+            displayName,
+            initials,
+            colorSeed
+        } = resolveParticipantDetails(participant, groupParticipants);
 
         try {
-            let displayName = userNumber;
-            try {
-                const groupParticipants = groupMetadata.participants || [];
-                const userParticipant = groupParticipants.find(p => p.id === participantString);
-                if (userParticipant && (userParticipant.name || userParticipant.notify)) {
-                    displayName = userParticipant.name || userParticipant.notify;
-                } else {
-                    const contact = await sock.getBusinessProfile(participantString);
-                    if (contact && contact.name) {
-                        displayName = contact.name;
-                    }
-                }
-            } catch (_) {
-                // Keep phone number fallback
-            }
-
             let finalMessage;
             if (!isGenericDefaultWelcome(customMessage)) {
                 finalMessage = customMessage
@@ -180,36 +234,36 @@ async function handleJoinEvent(sock, id, participants) {
                 });
             }
 
-            let profilePicUrl = 'https://img.pyrocdn.com/dbKUgahg.png';
+            let profilePicUrl = '';
             try {
-                const profilePic = await sock.profilePictureUrl(participantString, 'image');
-                if (profilePic) {
-                    profilePicUrl = profilePic;
+                const pic = await sock.profilePictureUrl(mentionJid, 'image');
+                if (pic) {
+                    profilePicUrl = pic;
                 }
             } catch (_) {
-                // Use default avatar
+                // No profile pic available
             }
 
-            const imageUrls = buildWelcomeImageUrls({
+            const imageUrls = buildWelcomeCardUrls({
                 displayName,
                 groupName,
                 memberCount,
                 profilePicUrl
             });
 
-            const imageBuffer = await fetchValidImageBuffer(imageUrls);
+            const imageBuffer = await fetchValidImageBuffer(imageUrls, colorSeed, initials);
 
             if (imageBuffer) {
                 await sock.sendMessage(id, {
                     image: imageBuffer,
                     caption: finalMessage,
-                    mentions: [participantString],
+                    mentions: [mentionJid],
                     ...channelInfo
                 });
             } else {
                 await sock.sendMessage(id, {
                     text: finalMessage,
-                    mentions: [participantString],
+                    mentions: [mentionJid],
                     ...channelInfo
                 });
             }
@@ -224,7 +278,7 @@ async function handleJoinEvent(sock, id, participants) {
 
             await sock.sendMessage(id, {
                 text: fallbackMessage,
-                mentions: [participantString],
+                mentions: [mentionJid],
                 ...channelInfo
             });
         }
