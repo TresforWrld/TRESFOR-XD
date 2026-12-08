@@ -644,7 +644,7 @@ async function songCommand(sock, chatId, message) {
 			`♪ 𝐓𝐫𝐚𝐜𝐤 : ${video.title || 'Unknown Title'}`,
 			`⏱ 𝐋𝐞𝐧𝐠𝐭𝐡 : ${video.timestamp || 'N/A'}`,
 			'𝟏 · 🎧 𝐀𝐮𝐝𝐢𝐨 𝐌𝐏𝟑',
-			'𝟐 · 💿 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 / 𝐃𝐨𝐜',
+			'𝟐 · 📁 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 / 𝐃𝐨𝐜',
 			'𝟑 · 🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐍𝐨𝐭𝐞 (𝐏𝐓𝐓)',
 			'𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 (𝟑 𝐦𝐢𝐧𝐬)'
 		], '🎶 𝐍𝐎𝐖 𝐐𝐔𝐄𝐔𝐄𝐃');
