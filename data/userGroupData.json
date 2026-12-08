@@ -1,0 +1,67 @@
+{
+  "users": [],
+  "groups": [],
+  "antilink": {
+    "120363406257598411@g.us": {
+      "enabled": true,
+      "action": "warn"
+    },
+    "120363404751517231@g.us": {
+      "enabled": true,
+      "action": "warn"
+    },
+    "120363292433145112@g.us": {
+      "enabled": true,
+      "action": "warn"
+    },
+    "120363283174047284@g.us": {
+      "enabled": true,
+      "action": "delete"
+    },
+    "120363421523619830@g.us": {
+      "enabled": true,
+      "action": "delete"
+    },
+    "120363260969427137@g.us": {
+      "enabled": true,
+      "action": "warn"
+    },
+    "120363419256150836@g.us": {
+      "enabled": true,
+      "action": "warn"
+    }
+  },
+  "antibadword": {},
+  "warnings": {
+    "120363404751517231@g.us": {
+      "231409180487910@lid": 0,
+      "276416159559893@lid": 0,
+      "256118211268822@lid": 1
+    },
+    "120363421523619830@g.us": {
+      "41872256950333@lid": 1
+    },
+    "120363292433145112@g.us": {
+      "12674532376591@lid": 1
+    },
+    "120363260969427137@g.us": {
+      "228720447115482@lid": 1
+    },
+    "120363406257598411@g.us": {
+      "276416159559893@lid": 1
+    }
+  },
+  "sudo": [],
+  "welcome": {},
+  "goodbye": {
+    "120363406257598411@g.us": {
+      "enabled": true,
+      "message": "Goodbye {user} 👋",
+      "channelId": ""
+    }
+  },
+  "chatbot": {
+    "120363401099952397@g.us": true
+  },
+  "autoReaction": false
+}
