@@ -55,17 +55,17 @@ async function spotifyCommand(sock, chatId, message) {
 
         const apiUrl = `https://okatsu-rolezapiiz.vercel.app/search/spotify?q=${encodeURIComponent(query)}`;
         const { data } = await axios.get(apiUrl, {
-            timeout: 20000,
+            timeout: 30000,
             headers: { 'user-agent': 'Mozilla/5.0' }
         });
 
         const r = data?.result;
         if (!data?.status || !r || typeof r !== 'object') {
-            throw new Error('No result from Spotify API');
+            throw new Error(`Invalid API response: ${JSON.stringify(data)?.slice(0, 200)}`);
         }
 
-        const audioUrl = typeof r.audio === 'string' ? r.audio.trim() : '';
-        if (!audioUrl) {
+        const audioUrl = String(r.audio || r.url || r.download || '').trim();
+        if (!audioUrl || !audioUrl.startsWith('http')) {
             await sock.sendMessage(chatId, {
                 text: formatSpotifyBanner([
                     '❌ 𝐍𝐨 𝐀𝐮𝐝𝐢𝐨 𝐅𝐨𝐮𝐧𝐝',
@@ -74,6 +74,21 @@ async function spotifyCommand(sock, chatId, message) {
                 ])
             }, { quoted: message });
             return;
+        }
+
+        const audioRes = await axios.get(audioUrl, {
+            responseType: 'arraybuffer',
+            timeout: 45000,
+            headers: {
+                'user-agent': 'Mozilla/5.0',
+                'referer': 'https://open.spotify.com/'
+            }
+        });
+
+        const audioBuffer = Buffer.from(audioRes.data);
+        const contentType = String(audioRes.headers['content-type'] || '').toLowerCase();
+        if (!audioBuffer.length || contentType.includes('text/html')) {
+            throw new Error(`Audio download returned invalid content-type: ${contentType || 'unknown'}`);
         }
 
         const title = r.title || r.name || 'Unknown Title';
@@ -109,8 +124,8 @@ async function spotifyCommand(sock, chatId, message) {
 
         const safeName = sanitizeFileName(title, 'spotify_track');
         await sock.sendMessage(chatId, {
-            audio: { url: audioUrl },
-            mimetype: 'audio/mpeg',
+            audio: audioBuffer,
+            mimetype: contentType.includes('audio/') ? contentType.split(';')[0] : 'audio/mpeg',
             fileName: `${safeName}.mp3`,
             contextInfo: {
                 forwardingScore: 1,
@@ -123,7 +138,7 @@ async function spotifyCommand(sock, chatId, message) {
             }
         }, { quoted: message });
     } catch (error) {
-        console.error('[SPOTIFY] error:', error?.message || error);
+        console.error('[SPOTIFY] error:', error?.response?.status || '', error?.message || error);
         try {
             await sock.sendMessage(chatId, {
                 text: formatSpotifyBanner([
