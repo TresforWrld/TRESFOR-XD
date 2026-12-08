@@ -3,6 +3,19 @@ const fs = require('fs');
 const path = require('path');
 const { UploadFileUgu, TelegraPh } = require('../lib/uploader');
 
+function formatUrlBanner(lines) {
+    const body = lines.map((line) => `✩ ${line}`).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
 async function getMediaBufferAndExt(message) {
     const m = message.message || {};
     if (m.imageMessage) {
@@ -54,7 +67,12 @@ async function urlCommand(sock, chatId, message) {
         if (!media) media = await getQuotedMediaBufferAndExt(message);
 
         if (!media) {
-            await sock.sendMessage(chatId, { text: 'Send or reply to a media (image, video, audio, sticker, document) to get a URL.' }, { quoted: message });
+            await sock.sendMessage(chatId, {
+                text: formatUrlBanner([
+                    '𝐒𝐞𝐧𝐝 𝐨𝐫 𝐫𝐞𝐩𝐥𝐲 𝐭𝐨 𝐦𝐞𝐝𝐢𝐚 𝐭𝐨 𝐠𝐞𝐭 𝐚 𝐔𝐑𝐋.',
+                    '𝐒𝐮𝐩𝐩𝐨𝐫𝐭𝐬 : 𝐈𝐦𝐚𝐠𝐞, 𝐕𝐢𝐝𝐞𝐨, 𝐀𝐮𝐝𝐢𝐨, 𝐒𝐭𝐢𝐜𝐤𝐞𝐫, 𝐃𝐨𝐜'
+                ])
+            }, { quoted: message });
             return;
         }
 
@@ -64,19 +82,23 @@ async function urlCommand(sock, chatId, message) {
         fs.writeFileSync(tempPath, media.buffer);
 
         let url = '';
+        let hostUsed = '𝐔𝐠𝐮𝐮';
         try {
             if (media.ext === '.jpg' || media.ext === '.png' || media.ext === '.webp') {
                 // Try TelegraPh for images/webp first (fast, simple)
                 try {
                     url = await TelegraPh(tempPath);
+                    hostUsed = '𝐓𝐞𝐥𝐞𝐠𝐫𝐚𝐏𝐡';
                 } catch {
                     // Fallback to Uguu for any file type
                     const res = await UploadFileUgu(tempPath);
                     url = typeof res === 'string' ? res : (res.url || res.url_full || JSON.stringify(res));
+                    hostUsed = '𝐔𝐠𝐮𝐮';
                 }
             } else {
                 const res = await UploadFileUgu(tempPath);
                 url = typeof res === 'string' ? res : (res.url || res.url_full || JSON.stringify(res));
+                hostUsed = '𝐔𝐠𝐮𝐮';
             }
         } finally {
             setTimeout(() => {
@@ -85,17 +107,25 @@ async function urlCommand(sock, chatId, message) {
         }
 
         if (!url) {
-            await sock.sendMessage(chatId, { text: 'Failed to upload media.' }, { quoted: message });
+            await sock.sendMessage(chatId, {
+                text: formatUrlBanner(['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐮𝐩𝐥𝐨𝐚𝐝 𝐦𝐞𝐝𝐢𝐚.'])
+            }, { quoted: message });
             return;
         }
 
-        await sock.sendMessage(chatId, { text: `URL: ${url}` }, { quoted: message });
+        await sock.sendMessage(chatId, {
+            text: formatUrlBanner([
+                `𝐓𝐲𝐩𝐞 : ${media.ext}`,
+                `𝐇𝐨𝐬𝐭 : ${hostUsed}`,
+                `𝐔𝐑𝐋  : ${url}`
+            ])
+        }, { quoted: message });
     } catch (error) {
         console.error('[URL] error:', error?.message || error);
-        await sock.sendMessage(chatId, { text: 'Failed to convert media to URL.' }, { quoted: message });
+        await sock.sendMessage(chatId, {
+            text: formatUrlBanner(['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐜𝐨𝐧𝐯𝐞𝐫𝐭 𝐦𝐞𝐝𝐢𝐚 𝐭𝐨 𝐔𝐑𝐋.'])
+        }, { quoted: message });
     }
 }
 
 module.exports = urlCommand;
-
-
