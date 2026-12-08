@@ -1,165 +1,234 @@
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/facebook.js
+ * Description : Downloads Facebook videos via API and sends them to WhatsApp
+ *               in TRESFOR-XD banner style with safe temp cleanup.
+ * ============================================================================ */
+
 const axios = require("axios");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
+const settings = require("../settings");
 
+const DOWNLOAD_API_URL = "https://knightbotapi.stream/api/download";
+const API_TIMEOUT_MS = 120000;
+const VIDEO_TIMEOUT_MS = 180000;
+const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+
+function formatFacebookBanner(lines, headerTag = "📥 𝐅𝐀𝐂𝐄𝐁𝐎𝐎𝐊 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑") {
+    const body = lines.map((line) => (line === "" ? "" : `✩ ${line}`)).join("\n");
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function cleanupTempFile(filePath) {
+    if (!filePath) return;
+    try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch (_) {}
+}
+
+// --- Extract Valid Video URL From API Result ---
+function extractVideoUrl(data) {
+    if (typeof data === "string") {
+        const trimmed = data.trim();
+        return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+    }
+
+    if (Array.isArray(data)) {
+        for (const item of data) {
+            const found = extractVideoUrl(item);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    if (data && typeof data === "object") {
+        const preferredKeys = [
+            "url",
+            "download",
+            "download_url",
+            "video",
+            "video_url",
+            "videoUrl",
+            "video_hd",
+            "hd",
+            "sd",
+            "link"
+        ];
+
+        for (const key of preferredKeys) {
+            if (data[key] != null) {
+                const found = extractVideoUrl(data[key]);
+                if (found) return found;
+            }
+        }
+
+        for (const value of Object.values(data)) {
+            if (value && typeof value === "object") {
+                const found = extractVideoUrl(value);
+                if (found) return found;
+            }
+        }
+    }
+
+    return null;
+}
+
+// --- Main Command Handler ---
 async function facebookCommand(sock, chatId, message) {
+    const botName = settings.botName || "𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃";
     let tempFile = null;
 
     try {
+        if (!sock || !chatId || !message?.key) return;
+
         const text =
             message.message?.conversation ||
             message.message?.extendedTextMessage?.text ||
+            message.message?.imageMessage?.caption ||
             "";
 
         const args = text.trim().split(/\s+/);
-        const facebookUrl = args[1];
+        const facebookUrl = (args[1] || "").trim();
 
         if (!facebookUrl) {
-            return await sock.sendMessage(chatId, {
-                text: "❌ Please provide a Facebook video link.\n\nExample: .facebook https://facebook.com/..."
-            }, { quoted: message });
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatFacebookBanner([
+                        "⚠️ 𝐋𝐢𝐧𝐤 𝐑𝐞𝐪𝐮𝐢𝐫𝐞𝐝",
+                        "𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐯𝐢𝐝𝐞𝐨 𝐥𝐢𝐧𝐤.",
+                        "𝐄𝐱𝐚𝐦𝐩𝐥𝐞 : *.𝐟𝐚𝐜𝐞𝐛𝐨𝐨𝐤 <𝐮𝐫𝐥>*"
+                    ], "⚠️ 𝐅𝐁 𝐔𝐒𝐀𝐆𝐄")
+                },
+                { quoted: message }
+            );
+            return;
         }
 
-        if (!/facebook\.com|fb\.watch/i.test(facebookUrl)) {
-            return await sock.sendMessage(chatId, {
-                text: "❌ Please provide a valid Facebook video URL."
-            }, { quoted: message });
+        if (!/^https?:\/\//i.test(facebookUrl) || !/facebook\.com|fb\.watch/i.test(facebookUrl)) {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatFacebookBanner([
+                        "❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐔𝐑𝐋",
+                        "𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐯𝐚𝐥𝐢𝐝 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐯𝐢𝐝𝐞𝐨 𝐔𝐑𝐋."
+                    ], "⚠️ 𝐅𝐁 𝐔𝐒𝐀𝐆𝐄")
+                },
+                { quoted: message }
+            );
+            return;
         }
 
-        await sock.sendMessage(chatId, {
-            text: "⏳ Downloading Facebook video..."
-        }, { quoted: message });
+        await sock.sendMessage(
+            chatId,
+            {
+                text: formatFacebookBanner([
+                    "⏳ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠...",
+                    "𝐅𝐞𝐭𝐜𝐡𝐢𝐧𝐠 𝐲𝐨𝐮𝐫 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐯𝐢𝐝𝐞𝐨, 𝐩𝐥𝐞𝐚𝐬𝐞 𝐰𝐚𝐢𝐭."
+                ], "📥 𝐅𝐀𝐂𝐄𝐁𝐎𝐎𝐊 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑")
+            },
+            { quoted: message }
+        );
 
-        // Universal downloader API
-        const apiUrl = "https://knightbotapi.stream/api/download";
-
-        const response = await axios.get(apiUrl, {
+        const response = await axios.get(DOWNLOAD_API_URL, {
             params: {
                 apikey: "knight",
                 type: "mp4",
                 url: facebookUrl
             },
-            timeout: 120000
+            timeout: API_TIMEOUT_MS
         });
 
-        const { success, result } = response.data;
+        const payload = response?.data || {};
+        const success = payload.success !== false;
+        const result = payload.result ?? payload.data ?? payload;
 
         if (!success || !result) {
             throw new Error(
-                response.data?.message ||
-                response.data?.error ||
+                payload.message ||
+                payload.error ||
                 "The API could not retrieve this video."
             );
         }
 
-        // Extract video URL from possible response formats
-        function extractVideoUrl(data) {
-            if (typeof data === "string") {
-                return data;
-            }
-
-            if (Array.isArray(data)) {
-                for (const item of data) {
-                    const found = extractVideoUrl(item);
-                    if (found) return found;
-                }
-            }
-
-            if (typeof data === "object" && data !== null) {
-                const possibleKeys = [
-                    "url",
-                    "download",
-                    "download_url",
-                    "video",
-                    "video_url",
-                    "videoUrl",
-                    "video_hd",
-                    "hd",
-                    "link"
-                ];
-
-                for (const key of possibleKeys) {
-                    if (data[key]) {
-                        const found = extractVideoUrl(data[key]);
-                        if (found) return found;
-                    }
-                }
-
-                for (const value of Object.values(data)) {
-                    if (typeof value === "object") {
-                        const found = extractVideoUrl(value);
-                        if (found) return found;
-                    }
-                }
-            }
-
-            return null;
-        }
-
         const videoUrl = extractVideoUrl(result);
-
-        if (!videoUrl || !/^https?:\/\//i.test(videoUrl)) {
-            console.log("[FACEBOOK] API RESULT:", JSON.stringify(result, null, 2));
+        if (!videoUrl) {
+            console.log("[FACEBOOK] Unrecognized API result structure");
             throw new Error("The API returned no valid video download URL.");
         }
 
         console.log("[FACEBOOK] Video URL:", videoUrl);
 
-        // Download video
         const videoResponse = await axios.get(videoUrl, {
             responseType: "arraybuffer",
-            timeout: 180000,
-            maxContentLength: 200 * 1024 * 1024,
+            timeout: VIDEO_TIMEOUT_MS,
+            maxContentLength: MAX_VIDEO_BYTES,
+            maxBodyLength: MAX_VIDEO_BYTES,
             headers: {
-                "User-Agent": "Mozilla/5.0",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                 "Accept": "*/*"
             }
         });
 
         const videoBuffer = Buffer.from(videoResponse.data);
-
         if (!videoBuffer.length) {
             throw new Error("The downloaded video file is empty.");
         }
 
-        const contentType = videoResponse.headers["content-type"] || "";
-
+        const contentType = String(videoResponse.headers?.["content-type"] || "").toLowerCase();
         if (contentType.includes("text/html")) {
             throw new Error("The download link returned a webpage instead of a video.");
         }
 
-        // Save temporary video
         tempFile = path.join(
             os.tmpdir(),
-            `facebook_${Date.now()}.mp4`
+            `tresfor_fb_${Date.now()}_${Math.random().toString(36).slice(2)}.mp4`
         );
-
         fs.writeFileSync(tempFile, videoBuffer);
 
-        // Send video to WhatsApp
-        await sock.sendMessage(chatId, {
-            video: fs.readFileSync(tempFile),
-            mimetype: "video/mp4",
-            fileName: "TRESFOR-XD_Facebook_Video.mp4",
-            caption: "╭━━〔 *TRESFOR-XD* 〕━━╮\n┃\n┃  📥 Facebook Video\n┃  ⚡ Powered by ANICADE™ Tech\n┃\n╰━━━━━━━━━━━━━━━━━━╯"
-        }, { quoted: message });
-
+        await sock.sendMessage(
+            chatId,
+            {
+                video: fs.readFileSync(tempFile),
+                mimetype: "video/mp4",
+                fileName: "TRESFOR-XD_Facebook_Video.mp4",
+                caption: formatFacebookBanner([
+                    "📥 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐕𝐢𝐝𝐞𝐨",
+                    `𝐁𝐲 : ${botName}`
+                ], "📥 𝐅𝐀𝐂𝐄𝐁𝐎𝐎𝐊 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑")
+            },
+            { quoted: message }
+        );
     } catch (error) {
-        console.error("[FACEBOOK DOWNLOADER ERROR]", {
-            message: error.message,
-            status: error.response?.status,
-            response: error.response?.data
-        });
-
-        await sock.sendMessage(chatId, {
-            text: `❌ *Facebook Download Failed*\n\n${error.message}\n\nPlease try another video link.`
-        }, { quoted: message });
-
-    } finally {
-        if (tempFile && fs.existsSync(tempFile)) {
-            fs.unlinkSync(tempFile);
+        console.error("[FACEBOOK] Download error:", error?.message || error, "Status:", error?.response?.status || "N/A");
+        try {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatFacebookBanner([
+                        "❌ 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝",
+                        error?.message || "𝐏𝐥𝐞𝐚𝐬𝐞 𝐭𝐫𝐲 𝐚𝐧𝐨𝐭𝐡𝐞𝐫 𝐯𝐢𝐝𝐞𝐨 𝐥𝐢𝐧𝐤."
+                    ], "⚠️ 𝐅𝐁 𝐄𝐑𝐑𝐎𝐑")
+                },
+                { quoted: message }
+            );
+        } catch (sendErr) {
+            console.error("[FACEBOOK] Error reply failed:", sendErr?.message || sendErr);
         }
+    } finally {
+        cleanupTempFile(tempFile);
     }
 }
 
