@@ -29,14 +29,19 @@ async function pingCommand(sock, chatId, message) {
         const uptimeFormatted = formatTime(uptimeInSeconds);
 
         const botInfo = `
-┏━〔🤖𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗〕━┓
-┃ 🚀 Ping     : ${ping} ms
-┃ ⏱️ Uptime   : ${uptimeFormatted}
-┃ 🔖 Version  : v${settings.version}
-┗━━━━━━━━━━━━━━━━┛`.trim();
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+✩ Ping     : ${ping} ms
+✩ Uptime   : ${uptimeFormatted}
+✩ Version  : v${settings.version}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
 
         // Reply to the original message with the bot info
-        await sock.sendMessage(chatId, { text: botInfo},{ quoted: message });
+        await sock.sendMessage(chatId, { text: botInfo }, { quoted: message });
 
     } catch (error) {
         console.error('Error in ping command:', error);
