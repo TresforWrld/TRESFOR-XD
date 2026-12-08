@@ -1,63 +1,181 @@
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/play.js
+ * Description : Searches YouTube, automatically sends the audio track, and
+ *               notes the .song command for manual format selection in
+ *               TRESFOR-XD banner style.
+ * ============================================================================ */
+
 const yts = require('yt-search');
 const axios = require('axios');
+const settings = require('../settings');
+
+function formatPlayBanner(lines, headerTag = '🎵 𝐏𝐋𝐀𝐘 𝐀𝐔𝐃𝐈𝐎') {
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function extractMessageText(message) {
+    const m = message?.message || {};
+    return (
+        m.conversation ||
+        m.extendedTextMessage?.text ||
+        m.imageMessage?.caption ||
+        m.videoMessage?.caption ||
+        ''
+    ).trim();
+}
+
+function extractAudioPayload(payload, fallbackTitle = 'audio') {
+    if (!payload || typeof payload !== 'object') {
+        return { downloadUrl: '', title: fallbackTitle };
+    }
+    const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
+    const d = payload.data && typeof payload.data === 'object' ? payload.data : {};
+
+    const downloadUrl =
+        r.downloadUrl ||
+        r.download_url ||
+        r.url ||
+        r.audio ||
+        d.downloadUrl ||
+        d.download_url ||
+        d.url ||
+        d.audio ||
+        payload.downloadUrl ||
+        payload.url ||
+        '';
+
+    const title =
+        r.title ||
+        d.title ||
+        payload.title ||
+        fallbackTitle;
+
+    return {
+        downloadUrl: typeof downloadUrl === 'string' ? downloadUrl.trim() : '',
+        title: String(title || fallbackTitle).replace(/[\\/:*?"<>|]+/g, '').trim() || fallbackTitle
+    };
+}
+
+async function fetchKnightbotAudio(videoUrl, fallbackTitle) {
+    const endpoints = [
+        `https://knightbot-api.vercel.app/api/ytmp3?url=${encodeURIComponent(videoUrl)}`,
+        `https://knightbot-api.vercel.app/api/download/ytmp3?url=${encodeURIComponent(videoUrl)}`
+    ];
+
+    let lastErr = null;
+    for (const endpoint of endpoints) {
+        try {
+            const res = await axios.get(endpoint, {
+                timeout: 60000,
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                }
+            });
+            const parsed = extractAudioPayload(res?.data, fallbackTitle);
+            if (parsed.downloadUrl) {
+                return parsed;
+            }
+            lastErr = new Error('No downloadUrl returned by Knightbot API');
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+
+    throw lastErr || new Error('Failed to fetch audio from Knightbot API');
+}
 
 async function playCommand(sock, chatId, message) {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+
     try {
-        const text = message.message?.conversation || message.message?.extendedTextMessage?.text;
-        const searchQuery = text.split(' ').slice(1).join(' ').trim();
-        
+        if (!sock || !chatId || !message?.key) return;
+
+        // --- Step 1: Parse Search Query ---
+        const text = extractMessageText(message);
+        const searchQuery = text.split(/\s+/).slice(1).join(' ').trim();
+
         if (!searchQuery) {
-            return await sock.sendMessage(chatId, { 
-                text: "What song do you want to download?"
-            });
+            await sock.sendMessage(chatId, {
+                text: formatPlayBanner([
+                    '⚠️ 𝐌𝐢𝐬𝐬𝐢𝐧𝐠 𝐒𝐨𝐧𝐠 𝐍𝐚𝐦𝐞',
+                    '𝐔𝐬𝐚𝐠𝐞 : *.𝐩𝐥𝐚𝐲 <𝐬𝐨𝐧𝐠 𝐧𝐚𝐦𝐞 𝐨𝐫 𝐚𝐫𝐭𝐢𝐬𝐭>*',
+                    '𝐓𝐢𝐩  : 𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠 <𝐪𝐮𝐞𝐫𝐲>* 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭.'
+                ], '⚠️ 𝐏𝐋𝐀𝐘 𝐔𝐒𝐀𝐆𝐄')
+            }, { quoted: message });
+            return;
         }
 
-        // Search for the song
+        // --- Step 2: Search YouTube ---
         const { videos } = await yts(searchQuery);
-        if (!videos || videos.length === 0) {
-            return await sock.sendMessage(chatId, { 
-                text: "No songs found!"
-            });
+        if (!Array.isArray(videos) || videos.length === 0) {
+            await sock.sendMessage(chatId, {
+                text: formatPlayBanner([
+                    '🔍 𝐍𝐨 𝐒𝐨𝐧𝐠𝐬 𝐅𝐨𝐮𝐧𝐝',
+                    `𝐐𝐮𝐞𝐫𝐲 : ${searchQuery}`
+                ], '⚠️ 𝐒𝐄𝐀𝐑𝐂𝐇 𝐑𝐄𝐒𝐔𝐋𝐓')
+            }, { quoted: message });
+            return;
         }
 
-        // Send loading message
-        await sock.sendMessage(chatId, {
-            text: "_Please wait your download is in progress_"
-        });
-
-        // Get the first video result
         const video = videos[0];
-        const urlYt = video.url;
+        const videoTitle = video.title || searchQuery;
 
-        // Fetch audio data from API
-        const response = await axios.get(`https://apis-keith.vercel.app/download/dlmp3?url=${urlYt}`);
-        const data = response.data;
-
-        if (!data || !data.status || !data.result || !data.result.downloadUrl) {
-            return await sock.sendMessage(chatId, { 
-                text: "Failed to fetch audio from the API. Please try again later."
-            });
-        }
-
-        const audioUrl = data.result.downloadUrl;
-        const title = data.result.title;
-
-        // Send the audio
+        // --- Step 3: Notify User (Auto-Audio + .song Format Option) ---
         await sock.sendMessage(chatId, {
-            audio: { url: audioUrl },
-            mimetype: "audio/mpeg",
-            fileName: `${title}.mp3`
+            text: formatPlayBanner([
+                '⏳ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠 𝐀𝐮𝐝𝐢𝐨...',
+                `𝐓𝐢𝐭𝐥𝐞 : ${videoTitle}`,
+                `𝐃𝐮𝐫   : ${video.timestamp || 'N/A'}`,
+                '𝐌𝐨𝐝𝐞  : 𝐀𝐮𝐭𝐨 𝐀𝐮𝐝𝐢𝐨 (𝐌𝐏𝟑)',
+                '𝐅𝐨𝐫𝐦𝐚𝐭 𝐂𝐡𝐨𝐢𝐜𝐞 : 𝐒𝐞𝐧𝐝 *.𝐬𝐨𝐧𝐠* 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭.'
+            ], '🎵 𝐏𝐋𝐀𝐘 𝐐𝐔𝐄𝐔𝐄')
         }, { quoted: message });
 
+        // --- Step 4: Fetch Audio via Knightbot API ---
+        const { downloadUrl, title } = await fetchKnightbotAudio(video.url, videoTitle);
+
+        // --- Step 5: Send Audio Automatically ---
+        await sock.sendMessage(chatId, {
+            audio: { url: downloadUrl },
+            mimetype: 'audio/mpeg',
+            fileName: `${title}.mp3`,
+            ptt: false
+        }, { quoted: message });
+
+        await sock.sendMessage(chatId, {
+            text: formatPlayBanner([
+                '✅ 𝐀𝐮𝐝𝐢𝐨 𝐒𝐞𝐧𝐭',
+                `𝐓𝐢𝐭𝐥𝐞 : ${title}`,
+                '𝐅𝐨𝐫𝐦𝐚𝐭 𝐂𝐡𝐨𝐢𝐜𝐞 : 𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠* 𝐢𝐟 𝐲𝐨𝐮 𝐰𝐚𝐧𝐭 𝐭𝐨 𝐩𝐢𝐜𝐤 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭.',
+                `𝐁𝐲    : ${botName}`
+            ], '🎵 𝐏𝐋𝐀𝐘 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄')
+        }, { quoted: message });
     } catch (error) {
-        console.error('Error in song2 command:', error);
-        await sock.sendMessage(chatId, { 
-            text: "Download failed. Please try again later."
-        });
+        console.error('[PLAY] Error in play command:', error?.message || error);
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatPlayBanner([
+                    '❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝',
+                    '𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐟𝐞𝐭𝐜𝐡 𝐨𝐫 𝐬𝐞𝐧𝐝 𝐭𝐡𝐞 𝐚𝐮𝐝𝐢𝐨.',
+                    '𝐓𝐫𝐲 *.𝐬𝐨𝐧𝐠 <𝐪𝐮𝐞𝐫𝐲>* 𝐨𝐫 𝐭𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐥𝐚𝐭𝐞𝐫.'
+                ], '⚠️ 𝐏𝐋𝐀𝐘 𝐄𝐑𝐑𝐎𝐑')
+            }, { quoted: message });
+        } catch (sendErr) {
+            console.error('[PLAY] Error reply failed:', sendErr?.message || sendErr);
+        }
     }
 }
 
-module.exports = playCommand; 
-
-/*Powered by KNIGHT-BOT*
-*Credits to Keith MD*`*/
+module.exports = playCommand;
