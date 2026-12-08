@@ -60,14 +60,49 @@ async function tryRequest(getter, attempts = 3) {
 	throw lastError;
 }
 
+function extractUrlFromPayload(payload) {
+	if (!payload || typeof payload !== 'object') return '';
+	const d = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+	const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
+	const candidate =
+		payload.downloadURL ||
+		payload.download_url ||
+		payload.dl ||
+		payload.audio ||
+		payload.mp3 ||
+		payload.url ||
+		d.downloadURL ||
+		d.download_url ||
+		d.dl ||
+		d.audio ||
+		d.mp3 ||
+		d.url ||
+		r.downloadURL ||
+		r.download_url ||
+		r.dl ||
+		r.audio ||
+		r.mp3 ||
+		r.url ||
+		'';
+	return typeof candidate === 'string' ? candidate.trim() : '';
+}
+
+function extractTitleFromPayload(payload, fallback = '') {
+	if (!payload || typeof payload !== 'object') return fallback;
+	const d = payload.data && typeof payload.data === 'object' ? payload.data : {};
+	const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
+	return payload.title || d.title || r.title || fallback;
+}
+
 // EliteProTech API - Primary
 async function getEliteProTechDownloadByUrl(youtubeUrl) {
 	const apiUrl = `https://eliteprotech-apis.zone.id/ytdown?url=${encodeURIComponent(youtubeUrl)}&format=mp3`;
 	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
-	if (res?.data?.success && res?.data?.downloadURL) {
+	const download = extractUrlFromPayload(res?.data);
+	if (download) {
 		return {
-			download: res.data.downloadURL,
-			title: res.data.title
+			download,
+			title: extractTitleFromPayload(res?.data)
 		};
 	}
 	throw new Error('EliteProTech ytdown returned no download');
@@ -76,11 +111,12 @@ async function getEliteProTechDownloadByUrl(youtubeUrl) {
 async function getYupraDownloadByUrl(youtubeUrl) {
 	const apiUrl = `https://api.yupra.my.id/api/downloader/ytmp3?url=${encodeURIComponent(youtubeUrl)}`;
 	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
-	if (res?.data?.success && res?.data?.data?.download_url) {
+	const download = extractUrlFromPayload(res?.data);
+	if (download) {
 		return {
-			download: res.data.data.download_url,
-			title: res.data.data.title,
-			thumbnail: res.data.data.thumbnail
+			download,
+			title: extractTitleFromPayload(res?.data),
+			thumbnail: res?.data?.data?.thumbnail || res?.data?.thumbnail
 		};
 	}
 	throw new Error('Yupra returned no download');
@@ -89,22 +125,32 @@ async function getYupraDownloadByUrl(youtubeUrl) {
 async function getOkatsuDownloadByUrl(youtubeUrl) {
 	const apiUrl = `https://okatsu-rolezapiiz.vercel.app/downloader/ytmp3?url=${encodeURIComponent(youtubeUrl)}`;
 	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
-	// Okatsu response shape: { status, creator, title, format, thumb, duration, cached, dl }
-	if (res?.data?.dl) {
+	const download = extractUrlFromPayload(res?.data);
+	if (download) {
 		return {
-			download: res.data.dl,
-			title: res.data.title,
-			thumbnail: res.data.thumb
+			download,
+			title: extractTitleFromPayload(res?.data),
+			thumbnail: res?.data?.thumb || res?.data?.thumbnail
 		};
 	}
 	throw new Error('Okatsu ytmp3 returned no download');
+}
+
+function isLikelyHtmlOrJsonError(buf, contentType = '') {
+	const ct = String(contentType || '').toLowerCase();
+	if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain')) {
+		return true;
+	}
+	const head = buf.slice(0, 64).toString('utf8').trimStart().toLowerCase();
+	return head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{') || head.startsWith('[');
 }
 
 async function downloadAudioBuffer(audioUrl) {
 	const headers = {
 		'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
 		'Accept': '*/*',
-		'Accept-Encoding': 'identity'
+		'Accept-Encoding': 'identity',
+		'Referer': 'https://www.youtube.com/'
 	};
 
 	try {
@@ -118,9 +164,11 @@ async function downloadAudioBuffer(audioUrl) {
 			headers
 		});
 		const buf = Buffer.from(audioResponse.data);
-		if (buf && buf.length > 0) {
+		const contentType = audioResponse.headers?.['content-type'] || '';
+		if (buf && buf.length > 1024 && !isLikelyHtmlOrJsonError(buf, contentType)) {
 			return buf;
 		}
+		throw new Error(`Invalid audio payload (size=${buf?.length || 0}, type=${contentType || 'unknown'})`);
 	} catch (downloadErr) {
 		const statusCode = downloadErr?.response?.status || downloadErr?.status;
 		if (statusCode === 451) {
@@ -143,12 +191,13 @@ async function downloadAudioBuffer(audioUrl) {
 			streamResponse.data.on('error', reject);
 		});
 		const streamBuf = Buffer.concat(chunks);
-		if (streamBuf && streamBuf.length > 0) {
+		const streamContentType = streamResponse.headers?.['content-type'] || '';
+		if (streamBuf && streamBuf.length > 1024 && !isLikelyHtmlOrJsonError(streamBuf, streamContentType)) {
 			return streamBuf;
 		}
 	}
 
-	throw new Error('Downloaded audio buffer is empty');
+	throw new Error('Downloaded audio buffer is empty or invalid');
 }
 
 function detectAudioFormat(audioBuffer) {
@@ -295,8 +344,8 @@ async function songCommand(sock, chatId, message) {
 				audioData = await apiMethod.method();
 				const audioUrl = audioData?.download || audioData?.dl || audioData?.url;
 
-				if (!audioUrl) {
-					console.log(`[SONG] ${apiMethod.name} returned no download URL, trying next API...`);
+				if (!audioUrl || !audioUrl.startsWith('http')) {
+					console.log(`[SONG] ${apiMethod.name} returned no valid download URL, trying next API...`);
 					continue;
 				}
 
