@@ -13,9 +13,32 @@ ${body}
 `.trim();
 }
 
+function isValidTranslationText(text = '') {
+    const cleaned = String(text).trim();
+    if (!cleaned) return false;
+    const upper = cleaned.toUpperCase();
+    if (
+        upper.includes('INVALID SOURCE LANGUAGE') ||
+        upper.includes('MYMEMORY WARNING') ||
+        upper.startsWith('ERROR:')
+    ) {
+        return false;
+    }
+    return true;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function handleTranslateCommand(sock, chatId, message, match) {
     try {
-        // Show typing indicator
         await sock.presenceSubscribe(chatId);
         await sock.sendPresenceUpdate('composing', chatId);
 
@@ -23,20 +46,16 @@ async function handleTranslateCommand(sock, chatId, message, match) {
         let textToTranslate = '';
         let lang = '';
 
-        // Check if it's a reply
         const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
         if (quotedMessage) {
-            // Get text from quoted message
             textToTranslate = quotedMessage.conversation ||
                 quotedMessage.extendedTextMessage?.text ||
                 quotedMessage.imageMessage?.caption ||
                 quotedMessage.videoMessage?.caption ||
                 '';
 
-            // Get language from command
             lang = rawMatch;
         } else {
-            // Parse command arguments for direct message
             const args = rawMatch ? rawMatch.split(/\s+/) : [];
             if (args.length < 2) {
                 return sock.sendMessage(chatId, {
@@ -50,8 +69,8 @@ async function handleTranslateCommand(sock, chatId, message, match) {
                 }, { quoted: message });
             }
 
-            lang = args.pop(); // Get language code
-            textToTranslate = args.join(' '); // Get text to translate
+            lang = args.pop();
+            textToTranslate = args.join(' ');
         }
 
         if (!textToTranslate) {
@@ -73,21 +92,24 @@ async function handleTranslateCommand(sock, chatId, message, match) {
         }
 
         const targetLang = lang.toLowerCase();
-
-        // Try multiple translation APIs in sequence
         let translatedText = null;
         let usedSource = '';
 
-        // Try API 1 (Google Translate API)
+        // 1. Google Translate endpoint
         try {
-            const response = await fetch(
-                `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(textToTranslate)}`
+            const response = await fetchWithTimeout(
+                `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(textToTranslate)}`,
+                {
+                    headers: {
+                        'User-Agent': 'Mozilla/5.0'
+                    }
+                }
             );
             if (response.ok) {
                 const data = await response.json();
                 if (Array.isArray(data?.[0])) {
                     const joined = data[0].map((part) => part?.[0] || '').join('').trim();
-                    if (joined) {
+                    if (isValidTranslationText(joined)) {
                         translatedText = joined;
                         usedSource = '𝐆𝐨𝐨𝐠𝐥𝐞';
                     }
@@ -97,16 +119,18 @@ async function handleTranslateCommand(sock, chatId, message, match) {
             console.error('[TRANSLATE] API 1 failed:', e?.message || e);
         }
 
-        // If API 1 fails, try API 2 (MyMemory)
+        // 2. MyMemory endpoint (requires explicit source language such as 'en', not 'auto')
         if (!translatedText) {
             try {
-                const response = await fetch(
-                    `https://api.mymemory.translated.net/get?q=${encodeURIComponent(textToTranslate)}&langpair=auto|${encodeURIComponent(targetLang)}`
+                const response = await fetchWithTimeout(
+                    `https://api.mymemory.translated.net/get?q=${encodeURIComponent(textToTranslate)}&langpair=en|${encodeURIComponent(targetLang)}`
                 );
                 if (response.ok) {
                     const data = await response.json();
-                    if (data?.responseData?.translatedText) {
-                        translatedText = String(data.responseData.translatedText).trim();
+                    const candidate = String(data?.responseData?.translatedText || '').trim();
+                    const statusCode = Number(data?.responseStatus);
+                    if ((!statusCode || statusCode === 200) && isValidTranslationText(candidate)) {
+                        translatedText = candidate;
                         usedSource = '𝐌𝐲𝐌𝐞𝐦𝐨𝐫𝐲';
                     }
                 }
@@ -115,16 +139,17 @@ async function handleTranslateCommand(sock, chatId, message, match) {
             }
         }
 
-        // If API 2 fails, try API 3 (Dreaded)
+        // 3. Dreaded API fallback
         if (!translatedText) {
             try {
-                const response = await fetch(
+                const response = await fetchWithTimeout(
                     `https://api.dreaded.site/api/translate?text=${encodeURIComponent(textToTranslate)}&lang=${encodeURIComponent(targetLang)}`
                 );
                 if (response.ok) {
                     const data = await response.json();
-                    if (data?.translated) {
-                        translatedText = String(data.translated).trim();
+                    const candidate = String(data?.translated || data?.result || '').trim();
+                    if (isValidTranslationText(candidate)) {
+                        translatedText = candidate;
                         usedSource = '𝐃𝐫𝐞𝐚𝐝𝐞𝐝';
                     }
                 }
@@ -137,12 +162,11 @@ async function handleTranslateCommand(sock, chatId, message, match) {
             throw new Error('All translation APIs failed');
         }
 
-        // Send translation
         await sock.sendMessage(chatId, {
             text: formatTranslateBanner([
-                `𝐋𝐚𝐧𝐠 : ${targetLang}`,
+                `𝐋𝐚𝐧𝐠   : ${targetLang}`,
                 `𝐄𝐧𝐠𝐢𝐧𝐞 : ${usedSource}`,
-                `𝐓𝐞𝐱𝐭 : ${translatedText}`
+                `𝐓𝐞𝐱𝐭   : ${translatedText}`
             ])
         }, {
             quoted: message
