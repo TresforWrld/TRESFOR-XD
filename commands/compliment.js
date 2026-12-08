@@ -31,6 +31,31 @@ const compliments = [
     "You make the world a better place just by being in it."
 ];
 
+function formatComplimentBanner(targetNumber, complimentText) {
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+✩ 𝐓𝐨   : @${targetNumber}
+✩ 𝐍𝐨𝐭𝐞 : ${complimentText}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function formatNoticeBanner(noticeText) {
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+✩ ${noticeText}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
 async function complimentCommand(sock, chatId, message) {
     try {
         if (!message || !chatId) {
@@ -39,7 +64,7 @@ async function complimentCommand(sock, chatId, message) {
         }
 
         let userToCompliment;
-        
+
         // Check for mentioned users
         if (message.message?.extendedTextMessage?.contextInfo?.mentionedJid?.length > 0) {
             userToCompliment = message.message.extendedTextMessage.contextInfo.mentionedJid[0];
@@ -48,10 +73,10 @@ async function complimentCommand(sock, chatId, message) {
         else if (message.message?.extendedTextMessage?.contextInfo?.participant) {
             userToCompliment = message.message.extendedTextMessage.contextInfo.participant;
         }
-        
+
         if (!userToCompliment) {
-            await sock.sendMessage(chatId, { 
-                text: 'Please mention someone or reply to their message to compliment them!'
+            await sock.sendMessage(chatId, {
+                text: formatNoticeBanner('𝐌𝐞𝐧𝐭𝐢𝐨𝐧 𝐨𝐫 𝐫𝐞𝐩𝐥𝐲 𝐭𝐨 𝐬𝐨𝐦𝐞𝐨𝐧𝐞 𝐭𝐨 𝐜𝐨𝐦𝐩𝐥𝐢𝐦𝐞𝐧𝐭 𝐭𝐡𝐞𝐦!')
             });
             return;
         }
@@ -61,8 +86,8 @@ async function complimentCommand(sock, chatId, message) {
         // Add delay to avoid rate limiting
         await new Promise(resolve => setTimeout(resolve, 1000));
 
-        await sock.sendMessage(chatId, { 
-            text: `Hey @${userToCompliment.split('@')[0]}, ${compliment}`,
+        await sock.sendMessage(chatId, {
+            text: formatComplimentBanner(userToCompliment.split('@')[0], compliment),
             mentions: [userToCompliment]
         });
     } catch (error) {
@@ -70,16 +95,16 @@ async function complimentCommand(sock, chatId, message) {
         if (error.data === 429) {
             await new Promise(resolve => setTimeout(resolve, 2000));
             try {
-                await sock.sendMessage(chatId, { 
-                    text: 'Please try again in a few seconds.'
+                await sock.sendMessage(chatId, {
+                    text: formatNoticeBanner('𝐑𝐚𝐭𝐞 𝐥𝐢𝐦𝐢𝐭𝐞𝐝 · 𝐓𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐢𝐧 𝐚 𝐟𝐞𝐰 𝐬𝐞𝐜𝐨𝐧𝐝𝐬.')
                 });
             } catch (retryError) {
                 console.error('Error sending retry message:', retryError);
             }
         } else {
             try {
-                await sock.sendMessage(chatId, { 
-                    text: 'An error occurred while sending the compliment.'
+                await sock.sendMessage(chatId, {
+                    text: formatNoticeBanner('❌ 𝐄𝐫𝐫𝐨𝐫 𝐬𝐞𝐧𝐝𝐢𝐧𝐠 𝐜𝐨𝐦𝐩𝐥𝐢𝐦𝐞𝐧𝐭.')
                 });
             } catch (sendError) {
                 console.error('Error sending error message:', sendError);
