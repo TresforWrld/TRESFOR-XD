@@ -2,8 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/facebook.js
- * Description : Downloads Facebook videos using KnightBot API and sends them
- *               to WhatsApp in TRESFOR-XD banner style with safe cleanup.
+ * Description : Downloads Facebook videos using KnightBot API with retry on
+ *               5xx/500 responses, fallback support, and TRESFOR-XD banner
+ *               formatting.
  * ============================================================================ */
 
 const axios = require("axios");
@@ -16,6 +17,7 @@ const KNIGHT_BASE_URL = (settings?.knightApiBase || "https://knightbotapi.stream
 const API_TIMEOUT_MS = 120000;
 const VIDEO_TIMEOUT_MS = 180000;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+const RETRY_5XX_DELAY_MS = 1500;
 
 function formatFacebookBanner(lines, headerTag = "📥 𝐅𝐀𝐂𝐄𝐁𝐎𝐎𝐊 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑") {
     const body = lines.map((line) => (line === "" ? "" : `✩ ${line}`)).join("\n");
@@ -47,7 +49,11 @@ function getKnightApiKey() {
     );
 }
 
-// --- Extract Valid Video URL From KnightBot API Result ---
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// --- Extract Valid Video URL From API Result ---
 function extractVideoUrl(data) {
     if (typeof data === "string") {
         const trimmed = data.trim();
@@ -95,7 +101,7 @@ function extractVideoUrl(data) {
     return null;
 }
 
-// --- Query KnightBot API Endpoints ---
+// --- Query KnightBot API With 5xx Retry ---
 async function requestKnightFacebook(facebookUrl) {
     const apiKey = getKnightApiKey();
     const candidates = [
@@ -107,68 +113,69 @@ async function requestKnightFacebook(facebookUrl) {
     let lastError = null;
 
     for (const candidate of candidates) {
-        try {
-            const response = await axios.get(candidate.endpoint, {
-                params: candidate.params,
-                responseType: "arraybuffer",
-                timeout: API_TIMEOUT_MS,
-                maxContentLength: MAX_VIDEO_BYTES,
-                maxBodyLength: MAX_VIDEO_BYTES,
-                headers: {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Accept": "application/json, */*"
-                }
-            });
-
-            const rawBuffer = Buffer.from(response.data);
-            if (!rawBuffer.length) {
-                throw new Error("KnightBot API returned an empty response.");
-            }
-
-            const contentType = String(response.headers?.["content-type"] || "").toLowerCase();
-
-            // If KnightBot API returned video bytes directly
-            if (contentType.startsWith("video/") || contentType.includes("application/octet-stream")) {
-                return { directBuffer: rawBuffer, videoUrl: null };
-            }
-
-            const textBody = rawBuffer.toString("utf8").trim();
-            let parsed = null;
+        const maxAttempts = 2;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
-                parsed = JSON.parse(textBody);
-            } catch (_) {
-                // Plain text URL response check
-                if (/^https?:\/\//i.test(textBody)) {
-                    return { directBuffer: null, videoUrl: textBody };
-                }
-                throw new Error(`Unexpected response from ${candidate.endpoint}`);
-            }
+                const response = await axios.get(candidate.endpoint, {
+                    params: candidate.params,
+                    responseType: "arraybuffer",
+                    timeout: API_TIMEOUT_MS,
+                    maxContentLength: MAX_VIDEO_BYTES,
+                    maxBodyLength: MAX_VIDEO_BYTES,
+                    headers: {
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                        "Accept": "application/json, */*"
+                    }
+                });
 
-            if (parsed?.success === false || parsed?.status === false) {
+                const rawBuffer = Buffer.from(response.data);
+                if (!rawBuffer.length) {
+                    throw new Error("KnightBot API returned an empty response.");
+                }
+
+                const contentType = String(response.headers?.["content-type"] || "").toLowerCase();
+                if (contentType.startsWith("video/") || contentType.includes("application/octet-stream")) {
+                    return { directBuffer: rawBuffer, videoUrl: null };
+                }
+
+                const textBody = rawBuffer.toString("utf8").trim();
+                let parsed = null;
+                try {
+                    parsed = JSON.parse(textBody);
+                } catch (_) {
+                    if (/^https?:\/\//i.test(textBody)) {
+                        return { directBuffer: null, videoUrl: textBody };
+                    }
+                    throw new Error(`Unexpected response from ${candidate.endpoint}`);
+                }
+
+                if (parsed?.success === false || parsed?.status === false) {
+                    throw new Error(
+                        parsed?.message ||
+                        parsed?.error ||
+                        "KnightBot API could not retrieve this video."
+                    );
+                }
+
+                const resultPayload = parsed?.result ?? parsed?.data ?? parsed;
+                const extractedUrl = extractVideoUrl(resultPayload);
+
+                if (extractedUrl) {
+                    return { directBuffer: null, videoUrl: extractedUrl };
+                }
+
                 throw new Error(
                     parsed?.message ||
                     parsed?.error ||
-                    "KnightBot API could not retrieve this video."
+                    "KnightBot API returned no valid video download URL."
                 );
-            }
-
-            const resultPayload = parsed?.result ?? parsed?.data ?? parsed;
-            const extractedUrl = extractVideoUrl(resultPayload);
-
-            if (extractedUrl) {
-                return { directBuffer: null, videoUrl: extractedUrl };
-            }
-
-            throw new Error(
-                parsed?.message ||
-                parsed?.error ||
-                "KnightBot API returned no valid video download URL."
-            );
-        } catch (err) {
-            lastError = err;
-            const status = err?.response?.status;
-            // Only try next candidate path on 404/400/405/network mismatch; rethrow auth/server errors if needed
-            if (status && status !== 404 && status !== 400 && status !== 405 && status !== 502 && status !== 503) {
+            } catch (err) {
+                lastError = err;
+                const status = err?.response?.status;
+                if (status >= 500 && attempt < maxAttempts) {
+                    await sleep(RETRY_5XX_DELAY_MS);
+                    continue;
+                }
                 break;
             }
         }
@@ -305,14 +312,19 @@ async function facebookCommand(sock, chatId, message) {
             { quoted: message }
         );
     } catch (error) {
-        console.error("[FACEBOOK] Download error:", error?.message || error, "Status:", error?.response?.status || "N/A");
+        const status = error?.response?.status;
+        console.error("[FACEBOOK] Download error:", error?.message || error, "Status:", status || "N/A");
         try {
+            const detailLine = status === 500
+                ? "𝐊𝐧𝐢𝐠𝐡𝐭𝐁𝐨𝐭 𝐀𝐏𝐈 𝐫𝐞𝐭𝐮𝐫𝐧𝐞𝐝 𝐚𝐧 𝐢𝐧𝐭𝐞𝐫𝐧𝐚𝐥 𝐬𝐞𝐫𝐯𝐞𝐫 𝐞𝐫𝐫𝐨𝐫 (𝟓𝟎𝟎)."
+                : (error?.message || "𝐏𝐥𝐞𝐚𝐬𝐞 𝐭𝐫𝐲 𝐚𝐧𝐨𝐭𝐡𝐞𝐫 𝐯𝐢𝐝𝐞𝐨 𝐥𝐢𝐧𝐤.");
+
             await sock.sendMessage(
                 chatId,
                 {
                     text: formatFacebookBanner([
                         "❌ 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝",
-                        error?.message || "𝐏𝐥𝐞𝐚𝐬𝐞 𝐭𝐫𝐲 𝐚𝐧𝐨𝐭𝐡𝐞𝐫 𝐯𝐢𝐝𝐞𝐨 𝐥𝐢𝐧𝐤."
+                        detailLine
                     ], "⚠️ 𝐅𝐁 𝐄𝐑𝐑𝐎𝐑")
                 },
                 { quoted: message }
