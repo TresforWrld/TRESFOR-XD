@@ -1,19 +1,31 @@
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/help.js
+ * Description : Displays the TRESFOR-XD v2.0 command menu with optional bot
+ *               banner image and clean error fallback.
+ * ============================================================================ */
+
 const settings = require('../settings');
 const fs = require('fs');
 const path = require('path');
 
 async function helpCommand(sock, chatId, message) {
-    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
-    const version = settings.version || '1.1.1';
-    const owner = settings.botOwner || '𝐓𝐫𝐞𝐬𝐟𝐨𝐫𝐖𝐫𝐥𝐝';
-    const ytChannel = global.ytch || 'N/A';
+    try {
+        if (!sock || !chatId || !message?.key) return;
 
-    const helpMessage = `
+        const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+        const version = settings.version || '2.0';
+        const owner = settings.botOwner || '𝐓𝐫𝐞𝐬𝐟𝐨𝐫𝐖𝐫𝐥𝐝';
+        const ytChannel = global.ytch || 'N/A';
+
+        // --- Build v2.0 Command Menu ---
+        const helpMessage = `
 ┏━━━━━━━━━━━━━❥❥❥
-┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ❄️🌹${botName}🌹❄️
 ┗━━━━━━━━━━━━━❥❥❥
 
-✩ 𝐁𝐨𝐭      : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃
+✩ 𝐁𝐨𝐭      : ${botName}
 ✩ 𝐏𝐨𝐰𝐞𝐫𝐞𝐝  : 𝐀𝐍𝐈𝐂𝐀𝐃𝐄™ 𝐓𝐄𝐂𝐇
 ✩ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧   : ${version}
 ✩ 𝐎𝐰𝐧𝐞𝐫     : ${owner}
@@ -163,7 +175,7 @@ async function helpCommand(sock, chatId, message) {
 ┃ ⛩️ 𝐀𝐍𝐈𝐌𝐄
 ┗━━━━━━━━━━━━━❥❥❥
 ✩ .𝐧𝐨𝐦 · .𝐩𝐨𝐤𝐞 · .𝐜𝐫𝐲 · .𝐤𝐢𝐬𝐬
-✩ .𝐩𝐚𝐭 · .𝐡𝐮𝐠 · .𝐰𝐢𝐧𝐤 · .𝐟𝐚𝗰𝐞𝐩𝐚𝐥𝗺
+✩ .𝐩𝐚𝐭 · .𝐡𝐮𝐠 · .𝐰𝐢𝐧𝐤 · .𝐟𝐚𝐜𝐞𝐩𝐚𝐥𝗺
 
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ 💻 𝐆𝐈𝐓𝐇𝐔𝐁
@@ -171,58 +183,43 @@ async function helpCommand(sock, chatId, message) {
 ✩ .𝐠𝐢𝐭 · .𝐠𝐢𝐭𝐡𝐮𝐛 · .𝐬𝐜
 ✩ .𝐬𝐜𝐫𝐢𝐩𝐭 · .𝐫𝐞𝐩𝐨
 
-┏━━━━━━━━━━━━━❥❥❥
-┃ 🚀 𝐑𝐈𝐓𝐀-𝐌𝐃 (𝐂𝐎𝐌𝐈𝐍𝐆 𝐒𝐎𝐎𝐍)
-┗━━━━━━━━━━━━━❥❥❥
 ✩ 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃 × 𝐀𝐍𝐈𝐂𝐀𝐃𝐄™
 ✩ 𝐁𝐮𝐢𝐥𝐭 𝐃𝐢𝐟𝐟𝐞𝐫𝐞𝐧𝐭 · 𝐀𝐧𝐢𝐜𝐚𝐝𝐞𝐓𝐞𝐜𝐡
 
-🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+🚘 ❄️🌹${botName}🌹❄️
 `.trim();
 
-    try {
+        // --- Send Menu With Optional Banner Image ---
         const imagePath = path.join(__dirname, '../assets/bot_image.jpg');
 
         if (fs.existsSync(imagePath)) {
             const imageBuffer = fs.readFileSync(imagePath);
-
-            await sock.sendMessage(chatId, {
-                image: imageBuffer,
-                caption: helpMessage,
-                contextInfo: {
-                    forwardingScore: 1,
-                    isForwarded: true,
-                    forwardedNewsletterMessageInfo: {
-                        newsletterJid: '',
-                        newsletterName: '',
-                        serverMessageId: -1
-                    }
-                }
-            }, { quoted: message });
-
+            await sock.sendMessage(
+                chatId,
+                {
+                    image: imageBuffer,
+                    caption: helpMessage
+                },
+                { quoted: message }
+            );
         } else {
-            console.error('Bot image not found at:', imagePath);
-
-            await sock.sendMessage(chatId, {
-                text: helpMessage,
-                contextInfo: {
-                    forwardingScore: 1,
-                    isForwarded: true,
-                    forwardedNewsletterMessageInfo: {
-                        newsletterJid: '',
-                        newsletterName: botName,
-                        serverMessageId: -1
-                    }
-                }
-            }, { quoted: message });
+            console.error('[HELP] Bot image not found at:', imagePath);
+            await sock.sendMessage(
+                chatId,
+                { text: helpMessage },
+                { quoted: message }
+            );
         }
-
     } catch (error) {
-        console.error('Error in help command:', error);
-
-        await sock.sendMessage(chatId, {
-            text: helpMessage
-        }, { quoted: message });
+        console.error('[HELP] Error in help command:', error?.message || error);
+        try {
+            const fallbackMenu = typeof helpMessage === 'string'
+                ? helpMessage
+                : '❌ Failed to display help menu.';
+            await sock.sendMessage(chatId, { text: fallbackMenu }, { quoted: message });
+        } catch (sendErr) {
+            console.error('[HELP] Error reply failed:', sendErr?.message || sendErr);
+        }
     }
 }
 
