@@ -1,42 +1,42 @@
 const fetch = require('node-fetch');
 
 const LANGUAGES = {
-    en: 'English',
-    fr: 'French',
-    es: 'Spanish',
-    de: 'German',
-    it: 'Italian',
-    pt: 'Portuguese',
-    ru: 'Russian',
-    ja: 'Japanese',
-    ko: 'Korean',
-    zh: 'Chinese',
-    ar: 'Arabic',
-    hi: 'Hindi',
-    sw: 'Swahili',
-    zu: 'Zulu',
-    xh: 'Xhosa',
     af: 'Afrikaans',
-    nl: 'Dutch',
-    tr: 'Turkish',
-    pl: 'Polish',
-    sv: 'Swedish',
-    no: 'Norwegian',
+    ar: 'Arabic',
+    bn: 'Bengali',
+    zh: 'Chinese',
+    cs: 'Czech',
     da: 'Danish',
+    nl: 'Dutch',
+    en: 'English',
     fi: 'Finnish',
+    fr: 'French',
+    de: 'German',
     el: 'Greek',
     he: 'Hebrew',
-    th: 'Thai',
-    vi: 'Vietnamese',
+    hi: 'Hindi',
+    hu: 'Hungarian',
     id: 'Indonesian',
+    it: 'Italian',
+    ja: 'Japanese',
+    ko: 'Korean',
     ms: 'Malay',
-    bn: 'Bengali',
-    ur: 'Urdu',
+    no: 'Norwegian',
     fa: 'Persian',
-    uk: 'Ukrainian',
-    cs: 'Czech',
+    pl: 'Polish',
+    pt: 'Portuguese',
     ro: 'Romanian',
-    hu: 'Hungarian'
+    ru: 'Russian',
+    es: 'Spanish',
+    sw: 'Swahili',
+    sv: 'Swedish',
+    th: 'Thai',
+    tr: 'Turkish',
+    uk: 'Ukrainian',
+    ur: 'Urdu',
+    vi: 'Vietnamese',
+    xh: 'Xhosa',
+    zu: 'Zulu'
 };
 
 function normalizeLanguage(input = '') {
@@ -58,12 +58,9 @@ function normalizeLanguage(input = '') {
 }
 
 function buildLanguageKeyLines() {
-    const entries = Object.entries(LANGUAGES).map(([code, name]) => `${code}=${name}`);
-    const lines = [];
-    for (let i = 0; i < entries.length; i += 3) {
-        lines.push(entries.slice(i, i + 3).join(' | '));
-    }
-    return lines;
+    return Object.entries(LANGUAGES)
+        .sort(([, nameA], [, nameB]) => nameA.localeCompare(nameB))
+        .map(([code, name], index) => `${index + 1}. ${name} (${code})`);
 }
 
 function formatTranslateBanner(lines) {
