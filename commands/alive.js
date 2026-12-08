@@ -2,43 +2,31 @@ const settings = require("../settings");
 
 async function aliveCommand(sock, chatId, message) {
     try {
+        const now = new Date();
+        const updatedTime = now.toLocaleString('en-GB', {
+            day: '2-digit',
+            month: '2-digit',
+            year: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false
+        }).replace(',', ' -');
+
         const message1 = `
-╭━━〔 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗 〕━━╮
-┃
-┃  🤖 𝗕𝗢𝗧 𝗜𝗦 𝗔𝗖𝗧𝗜𝗩𝗘!
-┃
-┃  ◈ 𝗩𝗘𝗥𝗦𝗜𝗢𝗡: ${settings.version}
-┃  ◈ 𝗦𝗧𝗔𝗧𝗨𝗦: 𝗢𝗡𝗟𝗜𝗡𝗘
-┃  ◈ 𝗠𝗢𝗗𝗘: 𝗣𝗨𝗕𝗟𝗜𝗖
-┃
-╰━━━━━━━━━━━━━━━━━━╯
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
 
-╭━━〔 🌟 𝗙𝗘𝗔𝗧𝗨𝗥𝗘𝗦 〕━━╮
-┃
-┃  ◈ Group Management
-┃  ◈ Antilink Protection
-┃  ◈ Fun Commands
-┃  ◈ And more!
-┃
-╰━━━━━━━━━━━━━━━━━━╯
+✩ Name    : ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+✩ Type    : Multi-Session WhatsApp Bot
+✩ Version : ${settings.version}
+✩ Rating  : ★★★★★
+✩ Status  : 🟢 Online 24/7
+✩ Updated : ${updatedTime}
+✩ Deploy  : https://anicadetech.xyz/bots
 
-╭━━〔 📢 𝗔𝗡𝗡𝗢𝗨𝗡𝗖𝗘𝗠𝗘𝗡𝗧 〕━━╮
-┃
-┃  🚀 𝗥𝗜𝗧𝗔-𝗠𝗗
-┃
-┃  Something new is on the horizon!
-┃  Stay tuned for RITA-MD.
-┃
-╰━━━━━━━━━━━━━━━━━━╯
-
-╭━━〔 𝗦𝗬𝗦𝗧𝗘𝗠 〕━━╮
-┃
-┃  ◈ 𝗕𝗢𝗧: 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗
-┃  ◈ 𝗣𝗢𝗪𝗘𝗥𝗘𝗗 𝗕𝗬: 𝗔𝗡𝗜𝗖𝗔𝗗𝗘™ 𝗧𝗘𝗖𝗛
-┃
-╰━━━━━━━━━━━━━━━━━━╯
-
-       Type *.menu* for full command list.
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
 `.trim();
 
         await sock.sendMessage(chatId, {
@@ -48,7 +36,7 @@ async function aliveCommand(sock, chatId, message) {
                 isForwarded: true,
                 forwardedNewsletterMessageInfo: {
                     newsletterJid: '',
-                    newsletterName: 'TRESFOR-XD',
+                    newsletterName: '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
                     serverMessageId: -1
                 }
             }
