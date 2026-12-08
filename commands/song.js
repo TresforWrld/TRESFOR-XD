@@ -19,11 +19,12 @@ const AXIOS_DEFAULTS = {
 	}
 };
 
-function formatSongBanner(lines) {
+function formatSongBanner(lines, headerTag = '🎶 𝐌𝐔𝐒𝐈𝐂 𝐒𝐓𝐔𝐃𝐈𝐎') {
 	const body = lines.map((line) => `✩ ${line}`).join('\n');
 	return `
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ${headerTag}
 ┗━━━━━━━━━━━━━❥❥❥
 
 ${body}
@@ -33,17 +34,32 @@ ${body}
 }
 
 function getMessageText(message) {
-	return (
-		message?.message?.conversation ||
-		message?.message?.extendedTextMessage?.text ||
-		message?.message?.imageMessage?.caption ||
-		message?.message?.videoMessage?.caption ||
+	const m = message?.message || {};
+	return String(
+		m.conversation ||
+		m.extendedTextMessage?.text ||
+		m.imageMessage?.caption ||
+		m.videoMessage?.caption ||
+		m.buttonsResponseMessage?.selectedButtonId ||
+		m.templateButtonReplyMessage?.selectedId ||
 		''
 	).trim();
 }
 
+function normalizeChoiceNumber(rawText) {
+	const cleaned = String(rawText || '').trim();
+	const match = cleaned.match(/^[1-3](?:[.)\s]|$)/);
+	return match ? cleaned.charAt(0) : '';
+}
+
 function getSenderId(message) {
-	return message?.key?.participant || message?.participant || message?.key?.remoteJid || '';
+	return (
+		message?.key?.participant ||
+		message?.key?.participantPn ||
+		message?.participant ||
+		message?.key?.remoteJid ||
+		''
+	);
 }
 
 function getQuotedStanzaId(message) {
@@ -270,7 +286,7 @@ function cleanupTempAudioFiles() {
 			try {
 				const stats = fs.statSync(filePath);
 				if (now - stats.mtimeMs > 10000) {
-					if (file.endsWith('.mp3') || file.endsWith('.m4a') || /^\d+\.(mp3|m4a)$/.test(file)) {
+					if (file.endsWith('.mp3') || file.endsWith('.m4a') || file.endsWith('.ogg') || /^\d+\.(mp3|m4a|ogg)$/.test(file)) {
 						fs.unlinkSync(filePath);
 					}
 				}
@@ -283,7 +299,7 @@ function cleanupTempAudioFiles() {
 	}
 }
 
-async function resolveSongAudio(video) {
+async function resolveSongAudio(video, targetMode = 'mp3') {
 	const sources = [
 		{ name: 'KnightBot', run: () => getKnightBotAudio(video.url) },
 		{
@@ -334,7 +350,30 @@ async function resolveSongAudio(video) {
 	let finalMimetype = 'audio/mpeg';
 	let finalExtension = 'mp3';
 
-	if (fileExtension !== 'mp3') {
+	if (targetMode === 'ptt') {
+		if (fileExtension !== 'ogg') {
+			try {
+				finalBuffer = await toAudio(audioResult.buffer, 'ogg');
+				if (!finalBuffer || finalBuffer.length === 0) {
+					throw new Error('Voice note conversion returned empty buffer');
+				}
+			} catch (convErr) {
+				console.warn('[SONG] OGG conversion failed, falling back to MP3 PTT:', convErr?.message || convErr);
+				if (fileExtension !== 'mp3') {
+					finalBuffer = await toAudio(audioResult.buffer, fileExtension);
+				}
+				finalMimetype = 'audio/mpeg';
+				finalExtension = 'mp3';
+			}
+		}
+		if (finalExtension === 'mp3' && fileExtension === 'ogg') {
+			finalMimetype = 'audio/ogg; codecs=opus';
+			finalExtension = 'ogg';
+		} else if (detectAudioFormat(finalBuffer).fileExtension === 'ogg') {
+			finalMimetype = 'audio/ogg; codecs=opus';
+			finalExtension = 'ogg';
+		}
+	} else if (fileExtension !== 'mp3') {
 		try {
 			finalBuffer = await toAudio(audioResult.buffer, fileExtension);
 			if (!finalBuffer || finalBuffer.length === 0) {
@@ -377,58 +416,57 @@ function pruneExpiredSelections() {
 	}
 }
 
+function findMatchingSelection(chatId, senderId, quotedStanzaId) {
+	const exactKey = getSelectionKey(chatId, senderId);
+	if (pendingSongSelections.has(exactKey)) {
+		return { matchedKey: exactKey, selection: pendingSongSelections.get(exactKey) };
+	}
+
+	if (quotedStanzaId) {
+		for (const [entryKey, entryVal] of pendingSongSelections.entries()) {
+			if (entryKey.startsWith(`${chatId}::`) && entryVal.menuMessageId === quotedStanzaId) {
+				return { matchedKey: entryKey, selection: entryVal };
+			}
+		}
+	}
+
+	let latestEntry = null;
+	for (const [entryKey, entryVal] of pendingSongSelections.entries()) {
+		if (entryKey.startsWith(`${chatId}::`)) {
+			if (!latestEntry || entryVal.createdAt > latestEntry.entryVal.createdAt) {
+				latestEntry = { entryKey, entryVal };
+			}
+		}
+	}
+
+	if (latestEntry) {
+		return { matchedKey: latestEntry.entryKey, selection: latestEntry.entryVal };
+	}
+
+	return null;
+}
+
 async function handleSongReply(sock, chatId, message) {
 	pruneExpiredSelections();
 
-	const body = getMessageText(message);
-	if (!['1', '2', '3'].includes(body)) {
+	if (!sock || !chatId || !message) return false;
+	if (!pendingSongSelections.size) return false;
+
+	const rawText = getMessageText(message);
+	const choice = normalizeChoiceNumber(rawText);
+	if (!['1', '2', '3'].includes(choice)) {
 		return false;
 	}
 
 	const senderId = getSenderId(message);
 	const quotedStanzaId = getQuotedStanzaId(message);
+	const found = findMatchingSelection(chatId, senderId, quotedStanzaId);
 
-	const exactKey = getSelectionKey(chatId, senderId);
-	let matchedKey = null;
-	let selection = null;
-
-	// 1. Exact chat + sender match
-	if (pendingSongSelections.has(exactKey)) {
-		matchedKey = exactKey;
-		selection = pendingSongSelections.get(exactKey);
-	}
-
-	// 2. Quoted menu message ID match in the same chat
-	if (!selection && quotedStanzaId) {
-		for (const [entryKey, entryVal] of pendingSongSelections.entries()) {
-			if (entryKey.startsWith(`${chatId}::`) && entryVal.menuMessageId === quotedStanzaId) {
-				matchedKey = entryKey;
-				selection = entryVal;
-				break;
-			}
-		}
-	}
-
-	// 3. Direct chat override: latest active Song menu in this chat
-	if (!selection) {
-		let latestEntry = null;
-		for (const [entryKey, entryVal] of pendingSongSelections.entries()) {
-			if (entryKey.startsWith(`${chatId}::`)) {
-				if (!latestEntry || entryVal.createdAt > latestEntry.entryVal.createdAt) {
-					latestEntry = { entryKey, entryVal };
-				}
-			}
-		}
-		if (latestEntry) {
-			matchedKey = latestEntry.entryKey;
-			selection = latestEntry.entryVal;
-		}
-	}
-
-	if (!selection) {
+	if (!found?.selection) {
 		return false;
 	}
 
+	const { matchedKey, selection } = found;
 	if (matchedKey) {
 		pendingSongSelections.delete(matchedKey);
 	}
@@ -447,35 +485,8 @@ async function handleSongReply(sock, chatId, message) {
 	}
 
 	try {
-		if (body === '3') {
-			const infoBanner = formatSongBanner([
-				'🎵 𝐒𝐨𝐧𝐠 𝐈𝐧𝐟𝐨𝐫𝐦𝐚𝐭𝐢𝐨𝐧',
-				`𝐓𝐢𝐭𝐥𝐞     : ${video.title || 'Unknown Title'}`,
-				`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${video.timestamp || 'N/A'}`,
-				`𝐋𝐢𝐧𝐤      : ${video.url || 'N/A'}`,
-				`𝐁𝐲        : ${botName}`
-			]);
-
-			if (video.thumbnail) {
-				try {
-					const thumbRes = await downloadBuffer(video.thumbnail, 20000, 10 * 1024 * 1024);
-					if (Buffer.isBuffer(thumbRes.buffer) && thumbRes.buffer.length > 512) {
-						await sock.sendMessage(chatId, {
-							image: thumbRes.buffer,
-							caption: infoBanner
-						}, { quoted: message });
-						return true;
-					}
-				} catch {
-					// Fall back to text banner
-				}
-			}
-
-			await sock.sendMessage(chatId, { text: infoBanner }, { quoted: message });
-			return true;
-		}
-
-		const audioInfo = await resolveSongAudio(video);
+		const targetMode = choice === '3' ? 'ptt' : 'mp3';
+		const audioInfo = await resolveSongAudio(video, targetMode);
 		const contextInfo = {
 			forwardingScore: 1,
 			isForwarded: true,
@@ -486,7 +497,7 @@ async function handleSongReply(sock, chatId, message) {
 			}
 		};
 
-		if (body === '1') {
+		if (choice === '1') {
 			await sock.sendMessage(chatId, {
 				audio: audioInfo.buffer,
 				mimetype: audioInfo.mimetype,
@@ -497,17 +508,17 @@ async function handleSongReply(sock, chatId, message) {
 
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'🎵 𝐒𝐨𝐧𝐠 𝐀𝐮𝐝𝐢𝐨 (𝐌𝐏𝟑)',
-					`𝐓𝐢𝐭𝐥𝐞  : ${audioInfo.title}`,
-					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`,
-					`𝐁𝐲     : ${botName}`
-				])
+					'🎧 𝐌𝐏𝟑 𝐀𝐮𝐝𝐢𝐨 𝐃𝐞𝐥𝐢𝐯𝐞𝐫𝐞𝐝',
+					`𝐓𝐫𝐚𝐜𝐤   : ${audioInfo.title}`,
+					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${audioInfo.duration}`,
+					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`
+				], '🎧 𝐀𝐔𝐃𝐈𝐎 𝐏𝐋𝐀𝐘𝐄𝐑')
 			}, { quoted: message });
 
 			return true;
 		}
 
-		if (body === '2') {
+		if (choice === '2') {
 			await sock.sendMessage(chatId, {
 				document: audioInfo.buffer,
 				mimetype: audioInfo.mimetype,
@@ -517,18 +528,38 @@ async function handleSongReply(sock, chatId, message) {
 
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'📁 𝐒𝐨𝐧𝐠 𝐃𝐨𝐜𝐮𝐦𝐞𝐧𝐭 (𝐌𝐏𝟑)',
-					`𝐓𝐢𝐭𝐥𝐞  : ${audioInfo.title}`,
-					`𝐅𝐢𝐥𝐞   : ${audioInfo.fileName}`,
-					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`,
-					`𝐁𝐲     : ${botName}`
-				])
+					'💿 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 𝐒𝐚𝐯𝐞𝐝',
+					`𝐓𝐫𝐚𝐜𝐤   : ${audioInfo.title}`,
+					`𝐅𝐢𝐥𝐞     : ${audioInfo.fileName}`,
+					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`
+				], '💿 𝐌𝐔𝐒𝐈𝐂 𝐕𝐀𝐔𝐋𝐓')
+			}, { quoted: message });
+
+			return true;
+		}
+
+		if (choice === '3') {
+			await sock.sendMessage(chatId, {
+				audio: audioInfo.buffer,
+				mimetype: audioInfo.mimetype,
+				fileName: audioInfo.fileName,
+				ptt: true,
+				contextInfo
+			}, { quoted: message });
+
+			await sock.sendMessage(chatId, {
+				text: formatSongBanner([
+					'🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐍𝐨𝐭𝐞 𝐏𝐥𝐚𝐲𝐞𝐝',
+					`𝐓𝐫𝐚𝐜𝐤   : ${audioInfo.title}`,
+					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${audioInfo.duration}`,
+					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`
+				], '🎙️ 𝐕𝐎𝐈𝐂𝐄 𝐍𝐎𝐓𝐄')
 			}, { quoted: message });
 
 			return true;
 		}
 	} catch (err) {
-		console.error(`[SONG] Selection ${body} failed:`, err?.message || err);
+		console.error(`[SONG] Selection ${choice} failed:`, err?.message || err);
 
 		const errorLines = ['❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝'];
 		if (err?.message && err.message.includes('blocked')) {
@@ -539,12 +570,12 @@ async function handleSongReply(sock, chatId, message) {
 			errorLines.push('𝐀𝐥𝐥 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐬𝐨𝐮𝐫𝐜𝐞𝐬 𝐟𝐚𝐢𝐥𝐞𝐝.');
 		} else {
 			errorLines.push('𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐬𝐞𝐧𝐝 𝐬𝐞𝐥𝐞𝐜𝐭𝐞𝐝 𝐬𝐨𝐧𝐠 𝐦𝐞𝐝𝐢𝐚.');
-			errorLines.push('𝐓𝐫𝐲 𝐫𝐮𝐧𝐧𝐢𝐧𝐠 𝐭𝐡𝐞 𝐬𝐨𝐧𝐠 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 𝐚𝐠𝐚𝐢𝐧.');
+			errorLines.push('𝐓𝐫𝐲 𝐫𝐮𝐧𝐧𝐢𝐧𝐠 *.𝐬𝐨𝐧𝐠* 𝐚𝐠𝐚𝐢𝐧.');
 		}
 
 		try {
 			await sock.sendMessage(chatId, {
-				text: formatSongBanner(errorLines)
+				text: formatSongBanner(errorLines, '⚠️ 𝐏𝐋𝐀𝐘𝐄𝐑 𝐄𝐑𝐑𝐎𝐑')
 			}, { quoted: message });
 		} catch (sendErr) {
 			console.error('[SONG] Selection error reply failed:', sendErr?.message || sendErr);
@@ -570,7 +601,8 @@ async function songCommand(sock, chatId, message) {
 		const trimmed = rawText.trim();
 
 		// If user sends 1, 2, or 3, check active Song menu selections first
-		if (['1', '2', '3'].includes(trimmed)) {
+		const choice = normalizeChoiceNumber(trimmed);
+		if (['1', '2', '3'].includes(choice)) {
 			const handled = await handleSongReply(sock, chatId, message);
 			if (handled) return;
 		}
@@ -581,9 +613,9 @@ async function songCommand(sock, chatId, message) {
 		if (!query) {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'⚠️ 𝐔𝐬𝐚𝐠𝐞 : *.𝐬𝐨𝐧𝐠 <𝐬𝐨𝐧𝐠 𝐧𝐚𝐦𝐞 𝐨𝐫 𝐘𝐨𝐮𝐓𝐮𝐛𝐞 𝐥𝐢𝐧𝐤>*',
+					'⚠️ 𝐔𝐬𝐚𝐠𝐞 : *.𝐬𝐨𝐧𝐠 <𝐭𝐢𝐭𝐥𝐞 𝐨𝐫 𝐘𝐨𝐮𝐓𝐮𝐛𝐞 𝐥𝐢𝐧𝐤>*',
 					'𝐄𝐱𝐚𝐦𝐩𝐥𝐞 : *.𝐬𝐨𝐧𝐠 𝐬𝐡𝐚𝐩𝐞 𝐨𝐟 𝐲𝐨𝐮*'
-				])
+				], '🎶 𝐌𝐔𝐒𝐈𝐂 𝐒𝐓𝐔𝐃𝐈𝐎')
 			}, { quoted: message });
 			return;
 		}
@@ -596,9 +628,9 @@ async function songCommand(sock, chatId, message) {
 			if (!search || !Array.isArray(search.videos) || !search.videos.length) {
 				await sock.sendMessage(chatId, {
 					text: formatSongBanner([
-						'❌ 𝐍𝐨 𝐑𝐞𝐬𝐮𝐥𝐭𝐬 𝐅𝐨𝐮𝐧𝐝',
+						'❌ 𝐍𝐨 𝐓𝐫𝐚𝐜𝐤𝐬 𝐅𝐨𝐮𝐧𝐝',
 						`𝐐𝐮𝐞𝐫𝐲 : ${query}`
-					])
+					], '🎶 𝐌𝐔𝐒𝐈𝐂 𝐒𝐓𝐔𝐃𝐈𝐎')
 				}, { quoted: message });
 				return;
 			}
@@ -608,7 +640,7 @@ async function songCommand(sock, chatId, message) {
 		if (message?.key) {
 			try {
 				await sock.sendMessage(chatId, {
-					react: { text: '🔄', key: message.key }
+					react: { text: '🎶', key: message.key }
 				});
 			} catch {
 				// Ignore reaction errors
@@ -616,14 +648,13 @@ async function songCommand(sock, chatId, message) {
 		}
 
 		const menuText = formatSongBanner([
-			'🎵 𝐒𝐨𝐧𝐠 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐌𝐞𝐧𝐮',
-			`𝐓𝐢𝐭𝐥𝐞     : ${video.title || 'Unknown Title'}`,
-			`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${video.timestamp || 'N/A'}`,
-			'𝟏. 𝐀𝐮𝐝𝐢𝐨 𝐌𝐏𝟑',
-			'𝟐. 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 / 𝐃𝐨𝐜',
-			'𝟑. 𝐓𝐫𝐚𝐜𝐤 𝐈𝐧𝐟𝐨 & 𝐂𝐨𝐯𝐞𝐫',
-			'𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 (𝟑 𝐦𝐢𝐧𝐬)'
-		]);
+			`♪ 𝐓𝐫𝐚𝐜𝐤 : ${video.title || 'Unknown Title'}`,
+			`⏱ 𝐋𝐞𝐧𝐠𝐭𝐡 : ${video.timestamp || 'N/A'}`,
+			'𝟏 · 🎧 𝐀𝐮𝐝𝐢𝐨 𝐌𝐏𝟑',
+			'𝟐 · 💿 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 / 𝐃𝐨𝐜',
+			'𝟑 · 🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐍𝐨𝐭𝐞 (𝐏𝐓𝐓)',
+			'𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 (𝟑 𝐦𝐢𝐧𝐬)'
+		], '🎶 𝐍𝐎𝐖 𝐐𝐔𝐄𝐔𝐄𝐃');
 
 		let sentMenu = null;
 		if (video.thumbnail) {
@@ -658,8 +689,9 @@ async function songCommand(sock, chatId, message) {
 		try {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'❌ 𝐀𝐧 𝐞𝐫𝐫𝐨𝐫 𝐨𝐜𝐜𝐮𝐫𝐫𝐞𝐝 𝐰𝐡𝐢𝐥𝐞 𝐩𝐫𝐨𝐜𝐞𝐬𝐬𝐢𝐧𝐠 𝐭𝐡𝐞 𝐬𝐨𝐧𝐠 𝐫𝐞𝐪𝐮𝐞𝐬𝐭.'
-				])
+					'❌ 𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐩𝐫𝐨𝐜𝐞𝐬𝐬 𝐲𝐨𝐮𝐫 𝐬𝐨𝐧𝐠 𝐫𝐞𝐪𝐮𝐞𝐬𝐭.',
+					'𝐏𝐥𝐞𝐚𝐬𝐞 𝐭𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐬𝐡𝐨𝐫𝐭𝐥𝐲.'
+				], '⚠️ 𝐏𝐋𝐀𝐘𝐄𝐑 𝐄𝐑𝐑𝐎𝐑')
 			}, { quoted: message });
 		} catch (sendErr) {
 			console.error('[SONG] error reply failed:', sendErr?.message || sendErr);
