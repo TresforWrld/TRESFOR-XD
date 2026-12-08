@@ -45,13 +45,17 @@ function sanitizeFileName(name, fallback = 'song') {
 	return cleaned || fallback;
 }
 
-async function tryRequest(getter, attempts = 3) {
+async function tryRequest(getter, attempts = 2) {
 	let lastError;
 	for (let attempt = 1; attempt <= attempts; attempt++) {
 		try {
 			return await getter();
 		} catch (err) {
 			lastError = err;
+			const status = err?.response?.status;
+			if (status === 404 || err?.code === 'ENOTFOUND') {
+				break;
+			}
 			if (attempt < attempts) {
 				await new Promise(r => setTimeout(r, 1000 * attempt));
 			}
@@ -67,18 +71,21 @@ function extractUrlFromPayload(payload) {
 	const candidate =
 		payload.downloadURL ||
 		payload.download_url ||
+		payload.download ||
 		payload.dl ||
 		payload.audio ||
 		payload.mp3 ||
 		payload.url ||
 		d.downloadURL ||
 		d.download_url ||
+		d.download ||
 		d.dl ||
 		d.audio ||
 		d.mp3 ||
 		d.url ||
 		r.downloadURL ||
 		r.download_url ||
+		r.download ||
 		r.dl ||
 		r.audio ||
 		r.mp3 ||
@@ -92,48 +99,6 @@ function extractTitleFromPayload(payload, fallback = '') {
 	const d = payload.data && typeof payload.data === 'object' ? payload.data : {};
 	const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
 	return payload.title || d.title || r.title || fallback;
-}
-
-// EliteProTech API - Primary
-async function getEliteProTechDownloadByUrl(youtubeUrl) {
-	const apiUrl = `https://eliteprotech-apis.zone.id/ytdown?url=${encodeURIComponent(youtubeUrl)}&format=mp3`;
-	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
-	const download = extractUrlFromPayload(res?.data);
-	if (download) {
-		return {
-			download,
-			title: extractTitleFromPayload(res?.data)
-		};
-	}
-	throw new Error('EliteProTech ytdown returned no download');
-}
-
-async function getYupraDownloadByUrl(youtubeUrl) {
-	const apiUrl = `https://api.yupra.my.id/api/downloader/ytmp3?url=${encodeURIComponent(youtubeUrl)}`;
-	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
-	const download = extractUrlFromPayload(res?.data);
-	if (download) {
-		return {
-			download,
-			title: extractTitleFromPayload(res?.data),
-			thumbnail: res?.data?.data?.thumbnail || res?.data?.thumbnail
-		};
-	}
-	throw new Error('Yupra returned no download');
-}
-
-async function getOkatsuDownloadByUrl(youtubeUrl) {
-	const apiUrl = `https://okatsu-rolezapiiz.vercel.app/downloader/ytmp3?url=${encodeURIComponent(youtubeUrl)}`;
-	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
-	const download = extractUrlFromPayload(res?.data);
-	if (download) {
-		return {
-			download,
-			title: extractTitleFromPayload(res?.data),
-			thumbnail: res?.data?.thumb || res?.data?.thumbnail
-		};
-	}
-	throw new Error('Okatsu ytmp3 returned no download');
 }
 
 function isLikelyHtmlOrJsonError(buf, contentType = '') {
@@ -153,51 +118,77 @@ async function downloadAudioBuffer(audioUrl) {
 		'Referer': 'https://www.youtube.com/'
 	};
 
-	try {
-		const audioResponse = await axios.get(audioUrl, {
-			responseType: 'arraybuffer',
-			timeout: 90000,
-			maxContentLength: Infinity,
-			maxBodyLength: Infinity,
-			decompress: true,
-			validateStatus: s => s >= 200 && s < 400,
-			headers
-		});
-		const buf = Buffer.from(audioResponse.data);
-		const contentType = audioResponse.headers?.['content-type'] || '';
-		if (buf && buf.length > 1024 && !isLikelyHtmlOrJsonError(buf, contentType)) {
-			return buf;
-		}
-		throw new Error(`Invalid audio payload (size=${buf?.length || 0}, type=${contentType || 'unknown'})`);
-	} catch (downloadErr) {
-		const statusCode = downloadErr?.response?.status || downloadErr?.status;
-		if (statusCode === 451) {
-			throw downloadErr;
-		}
+	const audioResponse = await axios.get(audioUrl, {
+		responseType: 'arraybuffer',
+		timeout: 90000,
+		maxContentLength: Infinity,
+		maxBodyLength: Infinity,
+		decompress: true,
+		validateStatus: s => s >= 200 && s < 400,
+		headers
+	});
 
-		const streamResponse = await axios.get(audioUrl, {
-			responseType: 'stream',
-			timeout: 90000,
-			maxContentLength: Infinity,
-			maxBodyLength: Infinity,
-			validateStatus: s => s >= 200 && s < 400,
-			headers
-		});
-
-		const chunks = [];
-		await new Promise((resolve, reject) => {
-			streamResponse.data.on('data', c => chunks.push(c));
-			streamResponse.data.on('end', resolve);
-			streamResponse.data.on('error', reject);
-		});
-		const streamBuf = Buffer.concat(chunks);
-		const streamContentType = streamResponse.headers?.['content-type'] || '';
-		if (streamBuf && streamBuf.length > 1024 && !isLikelyHtmlOrJsonError(streamBuf, streamContentType)) {
-			return streamBuf;
-		}
+	const buf = Buffer.from(audioResponse.data);
+	const contentType = audioResponse.headers?.['content-type'] || '';
+	if (buf && buf.length > 1024 && !isLikelyHtmlOrJsonError(buf, contentType)) {
+		return buf;
 	}
 
-	throw new Error('Downloaded audio buffer is empty or invalid');
+	throw new Error(`Invalid audio payload (size=${buf?.length || 0}, type=${contentType || 'unknown'})`);
+}
+
+// KnightBot API - Primary
+async function getKnightBotAudio(youtubeUrl) {
+	const apiKey = settings.knightApiKey || 'knight';
+	const apiUrl = `https://knightbotapi.stream/api/download?apikey=${encodeURIComponent(apiKey)}&type=mp3&url=${encodeURIComponent(youtubeUrl)}`;
+	const res = await tryRequest(() => axios.get(apiUrl, {
+		...AXIOS_DEFAULTS,
+		responseType: 'arraybuffer'
+	}));
+
+	const rawBuf = Buffer.from(res.data || '');
+	const contentType = String(res.headers?.['content-type'] || '').toLowerCase();
+
+	// Case 1: API returned raw audio bytes directly
+	if (rawBuf.length > 1024 && !isLikelyHtmlOrJsonError(rawBuf, contentType)) {
+		return {
+			buffer: rawBuf,
+			title: ''
+		};
+	}
+
+	// Case 2: API returned JSON containing a download link
+	let parsed = null;
+	try {
+		parsed = JSON.parse(rawBuf.toString('utf8'));
+	} catch {
+		parsed = null;
+	}
+
+	const download = extractUrlFromPayload(parsed);
+	if (download && download.startsWith('http')) {
+		const buf = await downloadAudioBuffer(download);
+		return {
+			buffer: buf,
+			title: extractTitleFromPayload(parsed)
+		};
+	}
+
+	throw new Error('KnightBot API returned no valid audio or download URL');
+}
+
+async function fetchUrlEndpoint(name, templateUrl, youtubeUrl) {
+	const apiUrl = templateUrl.replace('{url}', encodeURIComponent(youtubeUrl));
+	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
+	const download = extractUrlFromPayload(res?.data);
+	if (download && download.startsWith('http')) {
+		const buf = await downloadAudioBuffer(download);
+		return {
+			buffer: buf,
+			title: extractTitleFromPayload(res?.data)
+		};
+	}
+	throw new Error(`${name} returned no valid download URL`);
 }
 
 function detectAudioFormat(audioBuffer) {
@@ -328,47 +319,49 @@ async function songCommand(sock, chatId, message) {
 			await sock.sendMessage(chatId, { text: statusBanner }, { quoted: message });
 		}
 
-		// Try multiple APIs with fallback chain: EliteProTech -> Yupra -> Okatsu
-		let audioData;
-		let audioBuffer;
-		let downloadSuccess = false;
-
-		const apiMethods = [
-			{ name: 'EliteProTech', method: () => getEliteProTechDownloadByUrl(video.url) },
-			{ name: 'Yupra', method: () => getYupraDownloadByUrl(video.url) },
-			{ name: 'Okatsu', method: () => getOkatsuDownloadByUrl(video.url) }
+		let audioResult = null;
+		const sources = [
+			{ name: 'KnightBot', run: () => getKnightBotAudio(video.url) },
+			{
+				name: 'EliteProTech',
+				run: () => fetchUrlEndpoint(
+					'EliteProTech',
+					'https://eliteprotech-apis.zone.id/ytdown?url={url}&format=mp3',
+					video.url
+				)
+			},
+			{
+				name: 'Okatsu',
+				run: () => fetchUrlEndpoint(
+					'Okatsu',
+					'https://okatsu-rolezapiiz.vercel.app/downloader/ytmp3?url={url}',
+					video.url
+				)
+			}
 		];
 
-		for (const apiMethod of apiMethods) {
+		for (const source of sources) {
 			try {
-				audioData = await apiMethod.method();
-				const audioUrl = audioData?.download || audioData?.dl || audioData?.url;
-
-				if (!audioUrl || !audioUrl.startsWith('http')) {
-					console.log(`[SONG] ${apiMethod.name} returned no valid download URL, trying next API...`);
-					continue;
-				}
-
-				audioBuffer = await downloadAudioBuffer(audioUrl);
-				if (audioBuffer && audioBuffer.length > 0) {
-					downloadSuccess = true;
+				const res = await source.run();
+				if (res?.buffer && res.buffer.length > 0) {
+					audioResult = res;
 					break;
 				}
-			} catch (apiErr) {
-				const statusCode = apiErr?.response?.status || apiErr?.status;
+			} catch (sourceErr) {
+				const statusCode = sourceErr?.response?.status || sourceErr?.status;
 				if (statusCode === 451) {
-					console.log(`[SONG] Download blocked (451) from ${apiMethod.name}, trying next API...`);
+					console.log(`[SONG] Download blocked (451) from ${source.name}, trying next source...`);
 				} else {
-					console.log(`[SONG] ${apiMethod.name} failed:`, apiErr?.message || apiErr);
+					console.log(`[SONG] ${source.name} failed:`, sourceErr?.message || sourceErr);
 				}
-				continue;
 			}
 		}
 
-		if (!downloadSuccess || !audioBuffer || audioBuffer.length === 0) {
+		if (!audioResult?.buffer || audioResult.buffer.length === 0) {
 			throw new Error('All download sources failed. The content may be unavailable or blocked in your region.');
 		}
 
+		const audioBuffer = audioResult.buffer;
 		const { detectedFormat, fileExtension } = detectAudioFormat(audioBuffer);
 
 		let finalBuffer = audioBuffer;
@@ -388,7 +381,7 @@ async function songCommand(sock, chatId, message) {
 			}
 		}
 
-		const safeTitle = sanitizeFileName(audioData?.title || video.title || 'song', 'song');
+		const safeTitle = sanitizeFileName(audioResult.title || video.title || 'song', 'song');
 		await sock.sendMessage(chatId, {
 			audio: finalBuffer,
 			mimetype: finalMimetype,
@@ -407,7 +400,7 @@ async function songCommand(sock, chatId, message) {
 
 		cleanupTempAudioFiles();
 	} catch (err) {
-		console.error('[SONG] command error:', err);
+		console.error('[SONG] command error:', err?.message || err);
 
 		const errorLines = ['❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝'];
 		if (err?.message && err.message.includes('blocked')) {
