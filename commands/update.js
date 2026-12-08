@@ -17,6 +17,25 @@ ${body}
 `.trim();
 }
 
+function buildAsciiProgress(percent, width = 10) {
+    const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+    const filled = Math.round((clamped / 100) * width);
+    const empty = Math.max(0, width - filled);
+    return `[${'█'.repeat(filled)}${'░'.repeat(empty)}] ${clamped}%`;
+}
+
+async function sendProgressBanner(sock, chatId, message, percent, stageLabel, extraLines = []) {
+    const bar = buildAsciiProgress(percent);
+    await sock.sendMessage(chatId, {
+        text: formatUpdateBanner([
+            '🔄 𝐔𝐩𝐝𝐚𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...',
+            `📊 ${bar}`,
+            `⚙️ ${stageLabel}`,
+            ...extraLines
+        ])
+    }, { quoted: message });
+}
+
 function run(cmd) {
     return new Promise((resolve, reject) => {
         exec(cmd, { windowsHide: true }, (err, stdout, stderr) => {
@@ -143,7 +162,7 @@ function copyRecursive(src, dest, ignore = [], relative = '', outList = []) {
     }
 }
 
-async function updateViaZip(zipOverride) {
+async function updateViaZip(zipOverride, sock, chatId, message) {
     const zipUrl = (
         zipOverride ||
         settings?.updateZipUrl ||
@@ -162,10 +181,14 @@ async function updateViaZip(zipOverride) {
     const extractTo = path.join(tmpDir, 'update_extract');
 
     try {
+        await sendProgressBanner(sock, chatId, message, 25, 'Downloading update archive...');
         await downloadFile(zipUrl, zipPath);
+
+        await sendProgressBanner(sock, chatId, message, 55, 'Extracting archive files...');
         if (fs.existsSync(extractTo)) fs.rmSync(extractTo, { recursive: true, force: true });
         await extractZip(zipPath, extractTo);
 
+        await sendProgressBanner(sock, chatId, message, 80, 'Applying files & preserving config...');
         const [root] = fs.readdirSync(extractTo).map((n) => path.join(extractTo, n));
         const srcRoot = root && fs.existsSync(root) && fs.lstatSync(root).isDirectory() ? root : extractTo;
 
@@ -208,6 +231,7 @@ async function restartProcess(sock, chatId, message) {
         await sock.sendMessage(chatId, {
             text: formatUpdateBanner([
                 '✅ 𝐔𝐩𝐝𝐚𝐭𝐞 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞!',
+                `📊 ${buildAsciiProgress(100)}`,
                 '𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...'
             ])
         }, { quoted: message });
@@ -238,14 +262,10 @@ async function updateCommand(sock, chatId, message, zipOverride) {
     }
 
     try {
-        await sock.sendMessage(chatId, {
-            text: formatUpdateBanner([
-                '🔄 𝐔𝐩𝐝𝐚𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...',
-                '𝐏𝐥𝐞𝐚𝐬𝐞 𝐰𝐚𝐢𝐭 𝐚 𝐦𝐨𝐦𝐞𝐧𝐭.'
-            ])
-        }, { quoted: message });
+        await sendProgressBanner(sock, chatId, message, 10, 'Initializing updater...');
 
         if (await hasGitRepo()) {
+            await sendProgressBanner(sock, chatId, message, 35, 'Fetching latest changes from Git...');
             const { oldRev, newRev, alreadyUpToDate, commits, files } = await updateViaGit();
             const shortOld = oldRev.slice(0, 7);
             const shortNew = newRev.slice(0, 7);
@@ -254,23 +274,26 @@ async function updateCommand(sock, chatId, message, zipOverride) {
             console.log(`[UPDATE] Git ${shortOld} -> ${shortNew} (upToDate=${alreadyUpToDate})`);
             if (commits) console.log('[UPDATE] Commits:\n' + commits);
 
+            await sendProgressBanner(sock, chatId, message, 75, 'Installing dependencies (npm install)...');
             await run('npm install --no-audit --no-fund');
 
             await sock.sendMessage(chatId, {
                 text: formatUpdateBanner([
                     alreadyUpToDate ? '✅ 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐔𝐩 𝐓𝐨 𝐃𝐚𝐭𝐞' : '✅ 𝐆𝐢𝐭 𝐔𝐩𝐝𝐚𝐭𝐞 𝐀𝐩𝐩𝐥𝐢𝐞𝐝',
+                    `📊 ${buildAsciiProgress(100)}`,
                     `📌 𝐑𝐞𝐯   : ${shortNew}`,
                     `📁 𝐅𝐢𝐥𝐞𝐬 : ${changedCount} 𝐜𝐡𝐚𝐧𝐠𝐞𝐝`,
                     '♻️ 𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠...'
                 ])
             }, { quoted: message });
         } else {
-            const { copiedFiles } = await updateViaZip(zipOverride);
+            const { copiedFiles } = await updateViaZip(zipOverride, sock, chatId, message);
             console.log(`[UPDATE] ZIP copied ${copiedFiles.length} files`);
 
             await sock.sendMessage(chatId, {
                 text: formatUpdateBanner([
                     '✅ 𝐙𝐈𝐏 𝐔𝐩𝐝𝐚𝐭𝐞 𝐀𝐩𝐩𝐥𝐢𝐞𝐝',
+                    `📊 ${buildAsciiProgress(100)}`,
                     `📁 𝐅𝐢𝐥𝐞𝐬 : ${copiedFiles.length} 𝐮𝐩𝐝𝐚𝐭𝐞𝐝`,
                     '♻️ 𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠...'
                 ])
@@ -283,6 +306,7 @@ async function updateCommand(sock, chatId, message, zipOverride) {
         await sock.sendMessage(chatId, {
             text: formatUpdateBanner([
                 '❌ 𝐔𝐩𝐝𝐚𝐭𝐞 𝐅𝐚𝐢𝐥𝐞𝐝!',
+                `📊 ${buildAsciiProgress(0)}`,
                 `𝐄𝐫𝐫𝐨𝐫 : ${String(err?.message || err).slice(0, 180)}`
             ])
         }, { quoted: message });
