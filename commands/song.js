@@ -3,6 +3,7 @@ const yts = require('yt-search');
 const fs = require('fs');
 const path = require('path');
 const { toAudio } = require('../lib/converter');
+const settings = require('../settings');
 
 const AXIOS_DEFAULTS = {
 	timeout: 60000,
@@ -11,6 +12,38 @@ const AXIOS_DEFAULTS = {
 		'Accept': 'application/json, text/plain, */*'
 	}
 };
+
+function formatSongBanner(lines) {
+	const body = lines.map((line) => `✩ ${line}`).join('\n');
+	return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function extractMessageText(message) {
+	const msg = message?.message || {};
+	return String(
+		msg.conversation ||
+		msg.extendedTextMessage?.text ||
+		msg.imageMessage?.caption ||
+		msg.videoMessage?.caption ||
+		''
+	).trim();
+}
+
+function sanitizeFileName(name, fallback = 'song') {
+	const cleaned = String(name || fallback)
+		.replace(/[^\w\s-]/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	return cleaned || fallback;
+}
 
 async function tryRequest(getter, attempts = 3) {
 	let lastError;
@@ -67,185 +100,228 @@ async function getOkatsuDownloadByUrl(youtubeUrl) {
 	throw new Error('Okatsu ytmp3 returned no download');
 }
 
+async function downloadAudioBuffer(audioUrl) {
+	const headers = {
+		'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+		'Accept': '*/*',
+		'Accept-Encoding': 'identity'
+	};
+
+	try {
+		const audioResponse = await axios.get(audioUrl, {
+			responseType: 'arraybuffer',
+			timeout: 90000,
+			maxContentLength: Infinity,
+			maxBodyLength: Infinity,
+			decompress: true,
+			validateStatus: s => s >= 200 && s < 400,
+			headers
+		});
+		const buf = Buffer.from(audioResponse.data);
+		if (buf && buf.length > 0) {
+			return buf;
+		}
+	} catch (downloadErr) {
+		const statusCode = downloadErr?.response?.status || downloadErr?.status;
+		if (statusCode === 451) {
+			throw downloadErr;
+		}
+
+		const streamResponse = await axios.get(audioUrl, {
+			responseType: 'stream',
+			timeout: 90000,
+			maxContentLength: Infinity,
+			maxBodyLength: Infinity,
+			validateStatus: s => s >= 200 && s < 400,
+			headers
+		});
+
+		const chunks = [];
+		await new Promise((resolve, reject) => {
+			streamResponse.data.on('data', c => chunks.push(c));
+			streamResponse.data.on('end', resolve);
+			streamResponse.data.on('error', reject);
+		});
+		const streamBuf = Buffer.concat(chunks);
+		if (streamBuf && streamBuf.length > 0) {
+			return streamBuf;
+		}
+	}
+
+	throw new Error('Downloaded audio buffer is empty');
+}
+
+function detectAudioFormat(audioBuffer) {
+	const firstBytes = audioBuffer.slice(0, 12);
+	const hexSignature = firstBytes.toString('hex');
+	const ftypBox = audioBuffer.length >= 8 ? audioBuffer.slice(4, 8).toString('ascii') : '';
+
+	if (ftypBox === 'ftyp' || hexSignature.startsWith('000000')) {
+		return {
+			detectedFormat: 'M4A/MP4',
+			actualMimetype: 'audio/mp4',
+			fileExtension: 'm4a'
+		};
+	}
+
+	if (
+		audioBuffer.toString('ascii', 0, 3) === 'ID3' ||
+		(audioBuffer.length >= 2 && audioBuffer[0] === 0xFF && (audioBuffer[1] & 0xE0) === 0xE0)
+	) {
+		return {
+			detectedFormat: 'MP3',
+			actualMimetype: 'audio/mpeg',
+			fileExtension: 'mp3'
+		};
+	}
+
+	if (audioBuffer.toString('ascii', 0, 4) === 'OggS') {
+		return {
+			detectedFormat: 'OGG/Opus',
+			actualMimetype: 'audio/ogg; codecs=opus',
+			fileExtension: 'ogg'
+		};
+	}
+
+	if (audioBuffer.toString('ascii', 0, 4) === 'RIFF') {
+		return {
+			detectedFormat: 'WAV',
+			actualMimetype: 'audio/wav',
+			fileExtension: 'wav'
+		};
+	}
+
+	return {
+		detectedFormat: 'Unknown (defaulting to M4A)',
+		actualMimetype: 'audio/mp4',
+		fileExtension: 'm4a'
+	};
+}
+
+function cleanupTempAudioFiles() {
+	try {
+		const tempDir = path.join(__dirname, '../temp');
+		if (!fs.existsSync(tempDir)) return;
+		const files = fs.readdirSync(tempDir);
+		const now = Date.now();
+		for (const file of files) {
+			const filePath = path.join(tempDir, file);
+			try {
+				const stats = fs.statSync(filePath);
+				if (now - stats.mtimeMs > 10000) {
+					if (file.endsWith('.mp3') || file.endsWith('.m4a') || /^\d+\.(mp3|m4a)$/.test(file)) {
+						fs.unlinkSync(filePath);
+					}
+				}
+			} catch {
+				// Ignore individual file errors
+			}
+		}
+	} catch {
+		// Ignore cleanup errors
+	}
+}
+
 async function songCommand(sock, chatId, message) {
-    try {
-        const text = message.message?.conversation || message.message?.extendedTextMessage?.text || '';
-        if (!text) {
-            await sock.sendMessage(chatId, { text: 'Usage: .song <song name or YouTube link>' }, { quoted: message });
-            return;
-        }
+	const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
 
-        let video;
-        if (text.includes('youtube.com') || text.includes('youtu.be')) {
-			video = { url: text };
-        } else {
-			const search = await yts(text);
-			if (!search || !search.videos.length) {
-                await sock.sendMessage(chatId, { text: 'No results found.' }, { quoted: message });
-                return;
-            }
+	try {
+		if (!sock || !chatId || !message) return;
+
+		const rawText = extractMessageText(message);
+		const used = rawText ? rawText.split(/\s+/)[0] : '.song';
+		const query = rawText.slice(used.length).trim();
+
+		if (!query) {
+			await sock.sendMessage(chatId, {
+				text: formatSongBanner([
+					'⚠️ 𝐔𝐬𝐚𝐠𝐞 : *.𝐬𝐨𝐧𝐠 <𝐬𝐨𝐧𝐠 𝐧𝐚𝐦𝐞 𝐨𝐫 𝐘𝐨𝐮𝐓𝐮𝐛𝐞 𝐥𝐢𝐧𝐤>*',
+					'𝐄𝐱𝐚𝐦𝐩𝐥𝐞 : *.𝐬𝐨𝐧𝐠 𝐬𝐡𝐚𝐩𝐞 𝐨𝐟 𝐲𝐨𝐮*'
+				])
+			}, { quoted: message });
+			return;
+		}
+
+		let video;
+		if (query.includes('youtube.com') || query.includes('youtu.be')) {
+			video = { url: query, title: 'YouTube Track', timestamp: 'N/A', thumbnail: '' };
+		} else {
+			const search = await yts(query);
+			if (!search || !Array.isArray(search.videos) || !search.videos.length) {
+				await sock.sendMessage(chatId, {
+					text: formatSongBanner([
+						'❌ 𝐍𝐨 𝐑𝐞𝐬𝐮𝐥𝐭𝐬 𝐅𝐨𝐮𝐧𝐝',
+						`𝐐𝐮𝐞𝐫𝐲 : ${query}`
+					])
+				}, { quoted: message });
+				return;
+			}
 			video = search.videos[0];
-        }
+		}
 
-        // Inform user
-        await sock.sendMessage(chatId, {
-            image: { url: video.thumbnail },
-            caption: `🎵 Downloading: *${video.title}*\n⏱ Duration: ${video.timestamp}`
-        }, { quoted: message });
+		const statusBanner = formatSongBanner([
+			'🎵 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠 𝐒𝐨𝐧𝐠',
+			`𝐓𝐢𝐭𝐥𝐞     : ${video.title || 'Unknown Title'}`,
+			`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${video.timestamp || 'N/A'}`
+		]);
+
+		if (video.thumbnail) {
+			try {
+				await sock.sendMessage(chatId, {
+					image: { url: video.thumbnail },
+					caption: statusBanner
+				}, { quoted: message });
+			} catch (thumbErr) {
+				console.warn('[SONG] thumbnail send failed, falling back to text:', thumbErr?.message || thumbErr);
+				await sock.sendMessage(chatId, { text: statusBanner }, { quoted: message });
+			}
+		} else {
+			await sock.sendMessage(chatId, { text: statusBanner }, { quoted: message });
+		}
 
 		// Try multiple APIs with fallback chain: EliteProTech -> Yupra -> Okatsu
 		let audioData;
 		let audioBuffer;
 		let downloadSuccess = false;
-		
-		// List of API methods to try
+
 		const apiMethods = [
 			{ name: 'EliteProTech', method: () => getEliteProTechDownloadByUrl(video.url) },
 			{ name: 'Yupra', method: () => getYupraDownloadByUrl(video.url) },
 			{ name: 'Okatsu', method: () => getOkatsuDownloadByUrl(video.url) }
 		];
-		
-		// Try each API until we successfully download audio
+
 		for (const apiMethod of apiMethods) {
 			try {
 				audioData = await apiMethod.method();
-				const audioUrl = audioData.download || audioData.dl || audioData.url;
-				
+				const audioUrl = audioData?.download || audioData?.dl || audioData?.url;
+
 				if (!audioUrl) {
-					console.log(`${apiMethod.name} returned no download URL, trying next API...`);
-					continue; // Try next API
+					console.log(`[SONG] ${apiMethod.name} returned no download URL, trying next API...`);
+					continue;
 				}
-				
-				// Try to download the audio file - arraybuffer first
-				try {
-					const audioResponse = await axios.get(audioUrl, {
-						responseType: 'arraybuffer',
-						timeout: 90000,
-						maxContentLength: Infinity,
-						maxBodyLength: Infinity,
-						decompress: true,
-						validateStatus: s => s >= 200 && s < 400,
-						headers: {
-							'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-							'Accept': '*/*',
-							'Accept-Encoding': 'identity'
-						}
-					});
-					audioBuffer = Buffer.from(audioResponse.data);
-					
-					// Validate buffer
-					if (audioBuffer && audioBuffer.length > 0) {
-						downloadSuccess = true;
-						break; // Success! Exit the loop
-					}
-				} catch (downloadErr) {
-					// Check if it's a 451 error or other client/server error
-					const statusCode = downloadErr.response?.status || downloadErr.status;
-					if (statusCode === 451) {
-						console.log(`Download blocked (451) from ${apiMethod.name}, trying next API...`);
-						continue; // Try next API
-					}
-					
-					// Try stream mode as fallback for this URL
-					try {
-						const audioResponse = await axios.get(audioUrl, {
-							responseType: 'stream',
-							timeout: 90000,
-							maxContentLength: Infinity,
-							maxBodyLength: Infinity,
-							validateStatus: s => s >= 200 && s < 400,
-							headers: {
-								'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-								'Accept': '*/*',
-								'Accept-Encoding': 'identity'
-							}
-						});
-						const chunks = [];
-						await new Promise((resolve, reject) => {
-							audioResponse.data.on('data', c => chunks.push(c));
-							audioResponse.data.on('end', resolve);
-							audioResponse.data.on('error', reject);
-						});
-						audioBuffer = Buffer.concat(chunks);
-						
-						if (audioBuffer && audioBuffer.length > 0) {
-							downloadSuccess = true;
-							break; // Success! Exit the loop
-						}
-					} catch (streamErr) {
-						// Stream mode also failed, try next API
-						const streamStatusCode = streamErr.response?.status || streamErr.status;
-						if (streamStatusCode === 451) {
-							console.log(`Stream download blocked (451) from ${apiMethod.name}, trying next API...`);
-						} else {
-							console.log(`Stream download failed from ${apiMethod.name}:`, streamErr.message);
-						}
-						continue; // Try next API
-					}
+
+				audioBuffer = await downloadAudioBuffer(audioUrl);
+				if (audioBuffer && audioBuffer.length > 0) {
+					downloadSuccess = true;
+					break;
 				}
 			} catch (apiErr) {
-				// API call failed, try next API
-				console.log(`${apiMethod.name} API failed:`, apiErr.message);
+				const statusCode = apiErr?.response?.status || apiErr?.status;
+				if (statusCode === 451) {
+					console.log(`[SONG] Download blocked (451) from ${apiMethod.name}, trying next API...`);
+				} else {
+					console.log(`[SONG] ${apiMethod.name} failed:`, apiErr?.message || apiErr);
+				}
 				continue;
 			}
 		}
-		
-		// If all APIs failed, throw error
-		if (!downloadSuccess || !audioBuffer) {
+
+		if (!downloadSuccess || !audioBuffer || audioBuffer.length === 0) {
 			throw new Error('All download sources failed. The content may be unavailable or blocked in your region.');
 		}
 
-		// Validate buffer
-		if (!audioBuffer || audioBuffer.length === 0) {
-			throw new Error('Downloaded audio buffer is empty');
-		}
+		const { detectedFormat, fileExtension } = detectAudioFormat(audioBuffer);
 
-		// Detect actual file format from signature
-		const firstBytes = audioBuffer.slice(0, 12);
-		const hexSignature = firstBytes.toString('hex');
-		const asciiSignature = firstBytes.toString('ascii', 4, 8);
-
-		let actualMimetype = 'audio/mpeg';
-		let fileExtension = 'mp3';
-		let detectedFormat = 'unknown';
-
-		// Check for MP4/M4A (ftyp box)
-		if (asciiSignature === 'ftyp' || hexSignature.startsWith('000000')) {
-			// Check if it's M4A (audio/mp4)
-			const ftypBox = audioBuffer.slice(4, 8).toString('ascii');
-			if (ftypBox === 'ftyp') {
-				detectedFormat = 'M4A/MP4';
-				actualMimetype = 'audio/mp4';
-				fileExtension = 'm4a';
-			}
-		}
-		// Check for MP3 (ID3 tag or MPEG frame sync)
-		else if (audioBuffer.toString('ascii', 0, 3) === 'ID3' || 
-		         (audioBuffer[0] === 0xFF && (audioBuffer[1] & 0xE0) === 0xE0)) {
-			detectedFormat = 'MP3';
-			actualMimetype = 'audio/mpeg';
-			fileExtension = 'mp3';
-		}
-		// Check for OGG/Opus
-		else if (audioBuffer.toString('ascii', 0, 4) === 'OggS') {
-			detectedFormat = 'OGG/Opus';
-			actualMimetype = 'audio/ogg; codecs=opus';
-			fileExtension = 'ogg';
-		}
-		// Check for WAV
-		else if (audioBuffer.toString('ascii', 0, 4) === 'RIFF') {
-			detectedFormat = 'WAV';
-			actualMimetype = 'audio/wav';
-			fileExtension = 'wav';
-		}
-		else {
-			// Default to M4A since that's what the signature often suggests
-			actualMimetype = 'audio/mp4';
-			fileExtension = 'm4a';
-			detectedFormat = 'Unknown (defaulting to M4A)';
-		}
-
-		// Convert to MP3 if not already MP3
 		let finalBuffer = audioBuffer;
 		let finalMimetype = 'audio/mpeg';
 		let finalExtension = 'mp3';
@@ -263,57 +339,46 @@ async function songCommand(sock, chatId, message) {
 			}
 		}
 
-		// Send buffer as MP3
+		const safeTitle = sanitizeFileName(audioData?.title || video.title || 'song', 'song');
 		await sock.sendMessage(chatId, {
 			audio: finalBuffer,
 			mimetype: finalMimetype,
-			fileName: `${(audioData.title || video.title || 'song').replace(/[^\w\s-]/g, '')}.${finalExtension}`,
-			ptt: false
+			fileName: `${safeTitle}.${finalExtension}`,
+			ptt: false,
+			contextInfo: {
+				forwardingScore: 1,
+				isForwarded: true,
+				forwardedNewsletterMessageInfo: {
+					newsletterJid: '',
+					newsletterName: botName,
+					serverMessageId: -1
+				}
+			}
 		}, { quoted: message });
 
-		// Cleanup: Delete temp files created during conversion
-		try {
-			const tempDir = path.join(__dirname, '../temp');
-			if (fs.existsSync(tempDir)) {
-				const files = fs.readdirSync(tempDir);
-				const now = Date.now();
-				files.forEach(file => {
-					const filePath = path.join(tempDir, file);
-					try {
-						const stats = fs.statSync(filePath);
-						// Delete temp files older than 10 seconds (conversion temp files)
-						if (now - stats.mtimeMs > 10000) {
-							// Check if it's a temp audio file (mp3, m4a, or numeric timestamp files from converter)
-							if (file.endsWith('.mp3') || file.endsWith('.m4a') || /^\d+\.(mp3|m4a)$/.test(file)) {
-								fs.unlinkSync(filePath);
-							}
-						}
-					} catch (e) {
-						// Ignore individual file errors
-					}
-				});
-			}
-		} catch (cleanupErr) {
-			// Ignore cleanup errors
+		cleanupTempAudioFiles();
+	} catch (err) {
+		console.error('[SONG] command error:', err);
+
+		const errorLines = ['❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝'];
+		if (err?.message && err.message.includes('blocked')) {
+			errorLines.push('𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐛𝐥𝐨𝐜𝐤𝐞𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐫𝐞𝐠𝐢𝐨𝐧 𝐨𝐫 𝐛𝐲 𝐫𝐞𝐬𝐭𝐫𝐢𝐜𝐭𝐢𝐨𝐧𝐬.');
+		} else if (err?.response?.status === 451 || err?.status === 451) {
+			errorLines.push('𝐂𝐨𝐧𝐭𝐞𝐧𝐭 𝐮𝐧𝐚𝐯𝐚𝐢𝐥𝐚𝐛𝐥𝐞 (𝟒𝟓𝟏).');
+		} else if (err?.message && err.message.includes('All download sources failed')) {
+			errorLines.push('𝐀𝐥𝐥 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐬𝐨𝐮𝐫𝐜𝐞𝐬 𝐟𝐚𝐢𝐥𝐞𝐝.');
+		} else {
+			errorLines.push('𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐬𝐨𝐧𝐠. 𝐓𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐥𝐚𝐭𝐞𝐫.');
 		}
 
-    } catch (err) {
-        console.error('Song command error:', err);
-        
-        // Provide more specific error messages
-        let errorMessage = '❌ Failed to download song.';
-        if (err.message && err.message.includes('blocked')) {
-            errorMessage = '❌ Download blocked. The content may be unavailable in your region or due to legal restrictions.';
-        } else if (err.response?.status === 451 || err.status === 451) {
-            errorMessage = '❌ Content unavailable (451). This may be due to legal restrictions or regional blocking.';
-        } else if (err.message && err.message.includes('All download sources failed')) {
-            errorMessage = '❌ All download sources failed. The content may be unavailable or blocked.';
-        }
-        
-        await sock.sendMessage(chatId, { 
-            text: errorMessage 
-        }, { quoted: message });
-    }
+		try {
+			await sock.sendMessage(chatId, {
+				text: formatSongBanner(errorLines)
+			}, { quoted: message });
+		} catch (sendErr) {
+			console.error('[SONG] error reply failed:', sendErr?.message || sendErr);
+		}
+	}
 }
 
 module.exports = songCommand;
