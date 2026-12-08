@@ -1,7 +1,6 @@
 const { ttdl } = require("ruhend-scraper");
 const axios = require("axios");
 
-// Store processed message IDs to prevent duplicates
 const processedMessages = new Set();
 
 const AXIOS_DEFAULTS = {
@@ -26,19 +25,12 @@ ${body}
 `.trim();
 }
 
-function isValidVideoBuffer(buffer) {
-    if (!Buffer.isBuffer(buffer) || buffer.length < 1024) return false;
+function detectVideoFormat(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 1024) {
+        return null;
+    }
 
-    // MP4 / ISO base media file format usually has 'ftyp' at bytes 4..8
-    const hasFtyp = buffer.length >= 8 && buffer.toString("ascii", 4, 8) === "ftyp";
-    const hexStart = buffer.toString("hex", 0, 4);
-    const isMpegPsOrWebm =
-        hexStart === "000001ba" ||
-        hexStart === "000001b3" ||
-        hexStart === "1a45dfa3";
-
-    if (hasFtyp || isMpegPsOrWebm) return true;
-
+    // Reject HTML or JSON error payloads disguised as binaries
     const headText = buffer.toString("utf8", 0, Math.min(256, buffer.length)).toLowerCase();
     if (
         headText.includes("<!doctype html") ||
@@ -46,11 +38,22 @@ function isValidVideoBuffer(buffer) {
         headText.includes('"error"') ||
         headText.includes("access denied")
     ) {
-        return false;
+        return null;
     }
 
-    // Allow larger binary payloads that aren't HTML/JSON error pages
-    return buffer.length > 50000;
+    // ISO Base Media File Format (MP4 / M4V / MOV) has 'ftyp' at bytes 4..8
+    const hasFtyp = buffer.length >= 8 && buffer.toString("ascii", 4, 8) === "ftyp";
+    if (hasFtyp) {
+        return { mimetype: "video/mp4", ext: "mp4" };
+    }
+
+    // Matroska / WebM EBML header
+    const hexStart = buffer.toString("hex", 0, 4);
+    if (hexStart === "1a45dfa3") {
+        return { mimetype: "video/webm", ext: "webm" };
+    }
+
+    return null;
 }
 
 function extractFromSiputzx(data) {
@@ -76,7 +79,8 @@ function extractFromTikWM(data) {
     const d = data?.data;
     if (!d) return null;
 
-    const videoUrl = d.play || d.wmplay || d.hdplay || null;
+    // Prefer standard play URL first (most compatible with WhatsApp H.264/AAC)
+    const videoUrl = d.play || d.hdplay || d.wmplay || null;
     if (!videoUrl) return null;
 
     return {
@@ -107,23 +111,11 @@ function extractFromTiklyDown(data) {
 }
 
 async function resolveTikTokMedia(url) {
-    // 1. Siputzx API
-    try {
-        const res = await axios.get(
-            `https://api.siputzx.my.id/api/d/tiktok?url=${encodeURIComponent(url)}`,
-            AXIOS_DEFAULTS
-        );
-        const parsed = extractFromSiputzx(res.data);
-        if (parsed?.videoUrl) return { ...parsed, source: "𝐒𝐢𝐩𝐮𝐭𝐳𝐱" };
-    } catch (err) {
-        console.error(`[TIKTOK] Siputzx failed: ${err.message}`);
-    }
-
-    // 2. TikWM API
+    // 1. TikWM API (usually serves clean MP4 streams)
     try {
         const res = await axios.post(
             "https://www.tikwm.com/api/",
-            new URLSearchParams({ url, hd: "1" }).toString(),
+            new URLSearchParams({ url, hd: "0" }).toString(),
             {
                 ...AXIOS_DEFAULTS,
                 headers: {
@@ -136,6 +128,18 @@ async function resolveTikTokMedia(url) {
         if (parsed?.videoUrl) return { ...parsed, source: "𝐓𝐢𝐤𝐖𝐌" };
     } catch (err) {
         console.error(`[TIKTOK] TikWM failed: ${err.message}`);
+    }
+
+    // 2. Siputzx API
+    try {
+        const res = await axios.get(
+            `https://api.siputzx.my.id/api/d/tiktok?url=${encodeURIComponent(url)}`,
+            AXIOS_DEFAULTS
+        );
+        const parsed = extractFromSiputzx(res.data);
+        if (parsed?.videoUrl) return { ...parsed, source: "𝐒𝐢𝐩𝐮𝐭𝐳𝐱" };
+    } catch (err) {
+        console.error(`[TIKTOK] Siputzx failed: ${err.message}`);
     }
 
     // 3. TiklyDown API
@@ -151,6 +155,36 @@ async function resolveTikTokMedia(url) {
     }
 
     return null;
+}
+
+async function sendVideoWithWhatsAppFallback(sock, chatId, message, videoBuffer, formatInfo, caption) {
+    // Attempt 1: Standard WhatsApp video message
+    try {
+        await sock.sendMessage(chatId, {
+            video: videoBuffer,
+            mimetype: formatInfo.mimetype,
+            fileName: `tiktok.${formatInfo.ext}`
+        }, { quoted: message });
+
+        await sock.sendMessage(chatId, { text: caption }, { quoted: message });
+        return true;
+    } catch (videoSendErr) {
+        console.error(`[TIKTOK] Standard video send failed: ${videoSendErr.message}`);
+    }
+
+    // Attempt 2: Send as document so WhatsApp doesn't reject unusual MP4 atoms/codecs
+    try {
+        await sock.sendMessage(chatId, {
+            document: videoBuffer,
+            mimetype: formatInfo.mimetype,
+            fileName: `tiktok.${formatInfo.ext}`,
+            caption
+        }, { quoted: message });
+        return true;
+    } catch (docSendErr) {
+        console.error(`[TIKTOK] Document video fallback failed: ${docSendErr.message}`);
+        return false;
+    }
 }
 
 async function tiktokCommand(sock, chatId, message) {
@@ -219,20 +253,30 @@ async function tiktokCommand(sock, chatId, message) {
                 });
 
                 const videoBuffer = Buffer.from(videoResponse.data);
-                if (!isValidVideoBuffer(videoBuffer)) {
-                    throw new Error("Downloaded content is not a valid video file");
+                const formatInfo = detectVideoFormat(videoBuffer);
+
+                if (!formatInfo) {
+                    throw new Error("Downloaded file is not a valid MP4 or WebM container");
                 }
 
-                await sock.sendMessage(chatId, {
-                    video: videoBuffer,
-                    mimetype: "video/mp4",
-                    fileName: "tiktok.mp4",
-                    caption: formatTikTokBanner([
-                        `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
-                        `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
-                        "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
-                    ])
-                }, { quoted: message });
+                const caption = formatTikTokBanner([
+                    `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
+                    `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
+                    "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
+                ]);
+
+                const sent = await sendVideoWithWhatsAppFallback(
+                    sock,
+                    chatId,
+                    message,
+                    videoBuffer,
+                    formatInfo,
+                    caption
+                );
+
+                if (!sent) {
+                    throw new Error("WhatsApp rejected video delivery");
+                }
 
                 if (mediaInfo.audioUrl) {
                     try {
@@ -259,21 +303,7 @@ async function tiktokCommand(sock, chatId, message) {
 
                 return;
             } catch (downloadError) {
-                console.error(`[TIKTOK] Buffer download failed: ${downloadError.message}`);
-                try {
-                    await sock.sendMessage(chatId, {
-                        video: { url: mediaInfo.videoUrl },
-                        mimetype: "video/mp4",
-                        caption: formatTikTokBanner([
-                            `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
-                            `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
-                            "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
-                        ])
-                    }, { quoted: message });
-                    return;
-                } catch (urlError) {
-                    console.error(`[TIKTOK] Direct URL send failed: ${urlError.message}`);
-                }
+                console.error(`[TIKTOK] Buffer delivery failed: ${downloadError.message}`);
             }
         }
 
