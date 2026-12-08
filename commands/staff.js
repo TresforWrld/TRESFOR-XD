@@ -1,44 +1,78 @@
+function formatStaffBanner(lines) {
+    const body = lines.map((line) => `✩ ${line}`).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function getParticipantJid(participant) {
+    return participant?.phoneNumber || participant?.id || participant?.lid || '';
+}
+
 async function staffCommand(sock, chatId, msg) {
     try {
-        // Get group metadata
+        if (!String(chatId || '').endsWith('@g.us')) {
+            await sock.sendMessage(chatId, {
+                text: formatStaffBanner(['❌ 𝐓𝐡𝐢𝐬 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 𝐜𝐚𝐧 𝐨𝐧𝐥𝐲 𝐛𝐞 𝐮𝐬𝐞𝐝 𝐢𝐧 𝐠𝐫𝐨𝐮𝐩 𝐜𝐡𝐚𝐭𝐬.'])
+            }, { quoted: msg });
+            return;
+        }
+
         const groupMetadata = await sock.groupMetadata(chatId);
-        
-        // Get group profile picture
+        const participants = groupMetadata?.participants || [];
+
         let pp;
         try {
             pp = await sock.profilePictureUrl(chatId, 'image');
         } catch {
-            pp = 'https://i.imgur.com/2wzGhpF.jpeg'; // Default image
+            pp = 'https://i.imgur.com/2wzGhpF.jpeg';
         }
 
-        // Get admins from participants
-        const participants = groupMetadata.participants;
-        const groupAdmins = participants.filter(p => p.admin);
-        const listAdmin = groupAdmins.map((v, i) => `${i + 1}. @${v.id.split('@')[0]}`).join('\n▢ ');
-        
-        // Get group owner
-        const owner = groupMetadata.owner || groupAdmins.find(p => p.admin === 'superadmin')?.id || chatId.split('-')[0] + '@s.whatsapp.net';
+        const rawAdmins = participants.filter((p) => Boolean(p?.admin));
+        const adminJids = [...new Set(rawAdmins.map(getParticipantJid).filter(Boolean))];
 
-        // Create staff text
-        const text = `
-≡ *GROUP ADMINS* _${groupMetadata.subject}_
+        const ownerParticipant =
+            rawAdmins.find((p) => p.admin === 'superadmin') ||
+            participants.find((p) => p.admin === 'superadmin');
 
-┌─⊷ *ADMINS*
-▢ ${listAdmin}
-└───────────
-`.trim();
+        const ownerJid =
+            groupMetadata?.owner ||
+            (ownerParticipant ? getParticipantJid(ownerParticipant) : '') ||
+            `${String(chatId).split('-')[0]}@s.whatsapp.net`;
 
-        // Send the message with image and mentions
+        const adminLines = adminJids.length > 0
+            ? adminJids.map((jid, idx) => `${idx + 1}. @${jid.split('@')[0]}`)
+            : ['𝐍𝐨 𝐚𝐝𝐦𝐢𝐧𝐬 𝐟𝐨𝐮𝐧𝐝.'];
+
+        const groupSubject = groupMetadata?.subject || '𝐆𝐫𝐨𝐮𝐩 𝐂𝐡𝐚𝐭';
+        const caption = formatStaffBanner([
+            '👮 𝐆𝐑𝐎𝐔𝐏 𝐒𝐓𝐀𝐅𝐅 & 𝐀𝐃𝐌𝐈𝐍𝐒',
+            `🏷️ 𝐆𝐫𝐨𝐮𝐩  : ${groupSubject}`,
+            `👑 𝐎𝐰𝐧𝐞𝐫  : ${ownerJid ? `@${ownerJid.split('@')[0]}` : '𝐔𝐧𝐤𝐧𝐨𝐰𝐧'}`,
+            `📊 𝐀𝐝𝐦𝐢𝐧𝐬 : ${adminJids.length}`,
+            '📋 𝐀𝐃𝐌𝐈𝐍 𝐋𝐈𝐒𝐓 :',
+            ...adminLines
+        ]);
+
+        const mentions = [...new Set([...adminJids, ownerJid].filter(Boolean))];
+
         await sock.sendMessage(chatId, {
             image: { url: pp },
-            caption: text,
-            mentions: [...groupAdmins.map(v => v.id), owner]
-        });
-
+            caption,
+            mentions
+        }, { quoted: msg });
     } catch (error) {
-        console.error('Error in staff command:', error);
-        await sock.sendMessage(chatId, { text: 'Failed to get admin list!' });
+        console.error('[STAFF] Error in staff command:', error?.message || error);
+        await sock.sendMessage(chatId, {
+            text: formatStaffBanner(['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐠𝐞𝐭 𝐚𝐝𝐦𝐢𝐧 𝐥𝐢𝐬𝐭!'])
+        }, { quoted: msg });
     }
 }
 
-module.exports = staffCommand; 
+module.exports = staffCommand;
