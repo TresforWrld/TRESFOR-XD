@@ -1,42 +1,159 @@
-const fetch = require('node-fetch');
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/lyrics.js
+ * Description : Fetches song lyrics and formats them in TRESFOR-XD banner
+ *               style with safe length trimming and fallback support.
+ * ============================================================================ */
 
-async function lyricsCommand(sock, chatId, songTitle, message) {
-    if (!songTitle) {
-        await sock.sendMessage(chatId, { 
-            text: '🔍 Please enter the song name to get the lyrics! Usage: *lyrics <song name>*'
-        },{ quoted: message });
-        return;
+const fetch = require('node-fetch');
+const settings = require('../settings');
+
+const MAX_BANNER_CHARS = 4096;
+
+function formatLyricsBanner(lines, headerTag = '🎤 𝐒𝐎𝐍𝐆 𝐋𝐘𝐑𝐈𝐂𝐒') {
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function extractLyricsText(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
+    const d = payload.data && typeof payload.data === 'object' ? payload.data : {};
+
+    const candidate =
+        r.lyrics ||
+        d.lyrics ||
+        payload.lyrics ||
+        (typeof payload.result === 'string' ? payload.result : '') ||
+        (typeof payload.data === 'string' ? payload.data : '');
+
+    return typeof candidate === 'string' ? candidate.trim() : '';
+}
+
+async function fetchLyricsFromEndpoints(query) {
+    const endpoints = [
+        `https://lyricsapi.fly.dev/api/lyrics?q=${encodeURIComponent(query)}`,
+        `https://api.siputzx.my.id/api/s/lyrics?query=${encodeURIComponent(query)}`
+    ];
+
+    let lastErr = null;
+    for (const url of endpoints) {
+        try {
+            const res = await fetch(url, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                }
+            });
+
+            if (!res.ok) {
+                const errText = await res.text().catch(() => '');
+                throw new Error(errText || `HTTP ${res.status}`);
+            }
+
+            const data = await res.json();
+            const found = extractLyricsText(data);
+            if (found) {
+                return found;
+            }
+        } catch (err) {
+            lastErr = err;
+        }
     }
 
-    try {
-        // Use lyricsapi.fly.dev and return only the raw lyrics text
-        const apiUrl = `https://lyricsapi.fly.dev/api/lyrics?q=${encodeURIComponent(songTitle)}`;
-        const res = await fetch(apiUrl);
-        
-        if (!res.ok) {
-            const errText = await res.text();
-            throw errText;
-        }
-        
-        const data = await res.json();
+    if (lastErr) {
+        throw lastErr;
+    }
+    return '';
+}
 
-        const lyrics = data && data.result && data.result.lyrics ? data.result.lyrics : null;
-        if (!lyrics) {
-            await sock.sendMessage(chatId, {
-                text: `❌ Sorry, I couldn't find any lyrics for "${songTitle}".`
-            },{ quoted: message });
+async function lyricsCommand(sock, chatId, songTitle, message) {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+    const cleanTitle = typeof songTitle === 'string' ? songTitle.trim() : '';
+
+    try {
+        if (!sock || !chatId) return;
+
+        if (!cleanTitle) {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatLyricsBanner([
+                        '🔍 𝐌𝐢𝐬𝐬𝐢𝐧𝐠 𝐒𝐨𝐧𝐠 𝐍𝐚𝐦𝐞',
+                        '𝐏𝐥𝐞𝐚𝐬𝐞 𝐞𝐧𝐭𝐞𝐫 𝐭𝐡𝐞 𝐬𝐨𝐧𝐠 𝐧𝐚𝐦𝐞 𝐭𝐨 𝐠𝐞𝐭 𝐭𝐡𝐞 𝐥𝐲𝐫𝐢𝐜𝐬.',
+                        '𝐔𝐬𝐚𝐠𝐞 : *.𝐥𝐲𝐫𝐢𝐜𝐬 <𝐬𝐨𝐧𝐠 𝐧𝐚𝐦𝐞>*'
+                    ], '⚠️ 𝐋𝐘𝐑𝐈𝐂𝐒 𝐔𝐒𝐀𝐆𝐄')
+                },
+                message ? { quoted: message } : undefined
+            );
             return;
         }
 
-        const maxChars = 4096;
-        const output = lyrics.length > maxChars ? lyrics.slice(0, maxChars - 3) + '...' : lyrics;
+        const lyrics = await fetchLyricsFromEndpoints(cleanTitle);
 
-        await sock.sendMessage(chatId, { text: output }, { quoted: message });
+        if (!lyrics) {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatLyricsBanner([
+                        '❌ 𝐋𝐲𝐫𝐢𝐜𝐬 𝐍𝐨𝐭 𝐅𝐨𝐮𝐧𝐝',
+                        `𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐟𝐢𝐧𝐝 𝐥𝐲𝐫𝐢𝐜𝐬 𝐟𝐨𝐫 : "${cleanTitle}"`,
+                        `𝐁𝐲 : ${botName}`
+                    ], '⚠️ 𝐋𝐘𝐑𝐈𝐂𝐒 𝐑𝐄𝐒𝐔𝐋𝐓')
+                },
+                message ? { quoted: message } : undefined
+            );
+            return;
+        }
+
+        const headerLines = [
+            `𝐓𝐢𝐭𝐥𝐞 : ${cleanTitle}`,
+            `𝐁𝐲    : ${botName}`,
+            ''
+        ];
+        const baseBanner = formatLyricsBanner(headerLines, '🎤 𝐒𝐎𝐍𝐆 𝐋𝐘𝐑𝐈𝐂𝐒');
+        const availableForLyrics = Math.max(200, MAX_BANNER_CHARS - baseBanner.length - 12);
+        const trimmedLyrics = lyrics.length > availableForLyrics
+            ? `${lyrics.slice(0, availableForLyrics - 3).trimEnd()}...`
+            : lyrics;
+
+        const finalText = formatLyricsBanner([
+            `𝐓𝐢𝐭𝐥𝐞 : ${cleanTitle}`,
+            trimmedLyrics,
+            '',
+            `𝐁𝐲    : ${botName}`
+        ], '🎤 𝐒𝐎𝐍𝐆 𝐋𝐘𝐑𝐈𝐂𝐒');
+
+        await sock.sendMessage(
+            chatId,
+            { text: finalText },
+            message ? { quoted: message } : undefined
+        );
     } catch (error) {
-        console.error('Error in lyrics command:', error);
-        await sock.sendMessage(chatId, { 
-            text: `❌ An error occurred while fetching the lyrics for "${songTitle}".`
-        },{ quoted: message });
+        console.error('[LYRICS] Error in lyrics command:', error?.message || error);
+        try {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatLyricsBanner([
+                        '❌ 𝐋𝐲𝐫𝐢𝐜𝐬 𝐄𝐫𝐫𝐨𝐫',
+                        `𝐀𝐧 𝐞𝐫𝐫𝐨𝐫 𝐨𝐜𝐜𝐮𝐫𝐫𝐞𝐝 𝐰𝐡𝐢𝐥𝐞 𝐟𝐞𝐭𝐜𝐡𝐢𝐧𝐠 𝐥𝐲𝐫𝐢𝐜𝐬 𝐟𝐨𝐫 "${cleanTitle || 'song'}".`
+                    ], '⚠️ 𝐋𝐘𝐑𝐈𝐂𝐒 𝐄𝐑𝐑𝐎𝐑')
+                },
+                message ? { quoted: message } : undefined
+            );
+        } catch (sendErr) {
+            console.error('[LYRICS] Error reply failed:', sendErr?.message || sendErr);
+        }
     }
 }
 
