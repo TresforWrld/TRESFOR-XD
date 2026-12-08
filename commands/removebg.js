@@ -1,9 +1,9 @@
 /* ============================================================================
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
- * File        : commands/removebg.js
- * Description : Removes backgrounds from images via URL, replied image, or
- *               image caption and responds in TRESFOR-XD banner style.
+ * File        : commands/remini.js
+ * Description : Enhances and upscales images from URLs, replied images, or
+ *               image captions with fallback support in TRESFOR-XD style.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -11,7 +11,16 @@ const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const { uploadImage } = require('../lib/uploadImage');
 const settings = require('../settings');
 
-function formatRemoveBgBanner(lines, headerTag = '✂️ 𝐁𝐀𝐂𝐊𝐆𝐑𝐎𝐔𝐍𝐃 𝐑𝐄𝐌𝐎𝐕𝐄𝐑') {
+const AXIOS_DEFAULTS = {
+    timeout: 60000,
+    maxRedirects: 5,
+    headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': '*/*'
+    }
+};
+
+function formatReminiBanner(lines, headerTag = '✨ 𝐈𝐌𝐀𝐆𝐄 𝐄𝐍𝐇𝐀𝐍𝐂𝐄𝐑') {
     const body = lines.map((line) => `✩ ${line}`).join('\n');
     return `
 ┏━━━━━━━━━━━━━❥❥❥
@@ -25,13 +34,39 @@ ${body}
 `.trim();
 }
 
-function isValidUrl(string) {
+function isValidHttpUrl(str) {
     try {
-        const parsed = new URL(String(string || '').trim());
-        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        const u = new URL(String(str || '').trim());
+        return u.protocol === 'http:' || u.protocol === 'https:';
     } catch (_) {
         return false;
     }
+}
+
+function isHtmlOrJsonText(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length === 0) return true;
+    const head = buf.slice(0, 64).toString('utf8').trimStart().toLowerCase();
+    return head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{') || head.startsWith('[');
+}
+
+function extractResultUrl(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    const d = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+    const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
+    const candidate =
+        payload.url ||
+        payload.image ||
+        payload.output ||
+        payload.download ||
+        d.url ||
+        d.image ||
+        d.output ||
+        d.download ||
+        r.url ||
+        r.image ||
+        r.output ||
+        (typeof payload.result === 'string' ? payload.result : '');
+    return typeof candidate === 'string' ? candidate.trim() : '';
 }
 
 async function downloadStreamToBuffer(stream) {
@@ -42,124 +77,152 @@ async function downloadStreamToBuffer(stream) {
     return Buffer.concat(chunks);
 }
 
-// --- Media Extraction Helper ---
-async function getQuotedOrOwnImageUrl(sock, message) {
-    // 1) Quoted image (highest priority)
+// --- Extract Image URL from Quoted Image, Current Image, or URL Argument ---
+async function resolveInputImageUrl(sock, message, args = []) {
+    const safeArgs = Array.isArray(args) ? args : [];
+    const argUrl = safeArgs.join(' ').trim();
+
+    if (argUrl) {
+        if (!isValidHttpUrl(argUrl)) {
+            return { error: 'invalid_url' };
+        }
+        return { url: argUrl };
+    }
+
     const quoted = message?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
     if (quoted?.imageMessage) {
         const stream = await downloadContentFromMessage(quoted.imageMessage, 'image');
-        const buffer = await downloadStreamToBuffer(stream);
-        if (!buffer.length) return null;
-        return await uploadImage(buffer);
+        const buf = await downloadStreamToBuffer(stream);
+        if (!buf.length) return { error: 'empty_media' };
+        const uploaded = await uploadImage(buf);
+        return uploaded ? { url: uploaded } : { error: 'upload_failed' };
     }
 
-    // 2) Image in the current message
     if (message?.message?.imageMessage) {
         const stream = await downloadContentFromMessage(message.message.imageMessage, 'image');
-        const buffer = await downloadStreamToBuffer(stream);
-        if (!buffer.length) return null;
-        return await uploadImage(buffer);
+        const buf = await downloadStreamToBuffer(stream);
+        if (!buf.length) return { error: 'empty_media' };
+        const uploaded = await uploadImage(buf);
+        return uploaded ? { url: uploaded } : { error: 'upload_failed' };
     }
 
-    return null;
+    return { error: 'missing_input' };
 }
 
-module.exports = {
-    name: 'removebg',
-    alias: ['rmbg', 'nobg'],
-    category: 'general',
-    desc: 'Remove background from images',
-    async exec(sock, message, args = []) {
-        const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
-        const chatId = message?.key?.remoteJid;
+async function fetchEnhancedBufferFromEndpoint(templateUrl, imageUrl) {
+    const endpoint = templateUrl.replace('{url}', encodeURIComponent(imageUrl));
+    const res = await axios.get(endpoint, {
+        ...AXIOS_DEFAULTS,
+        responseType: 'arraybuffer'
+    });
 
-        try {
-            if (!sock || !chatId) return;
+    const rawBuf = Buffer.isBuffer(res?.data) ? res.data : Buffer.from(res?.data || '');
+    if (rawBuf.length > 512 && !isHtmlOrJsonText(rawBuf)) {
+        return rawBuf;
+    }
 
-            let imageUrl = null;
-            const safeArgs = Array.isArray(args) ? args : [];
-
-            // --- Resolve Image URL from Argument or Message ---
-            if (safeArgs.length > 0) {
-                const url = safeArgs.join(' ').trim();
-                if (isValidUrl(url)) {
-                    imageUrl = url;
-                } else {
-                    await sock.sendMessage(chatId, {
-                        text: formatRemoveBgBanner([
-                            '❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐔𝐑𝐋',
-                            '𝐔𝐬𝐚𝐠𝐞 : *.𝐫𝐞𝐦𝐨𝐯𝐞𝐛𝐠 <𝐡𝐭𝐭𝐩𝐬://𝐞𝐱𝐚𝐦𝐩𝐥𝐞.𝐜𝐨𝐦/𝐢𝐦𝐚𝐠𝐞.𝐣𝐩𝐠>*'
-                        ], '⚠️ 𝐑𝐌𝐁𝐆 𝐔𝐒𝐀𝐆𝐄')
-                    }, { quoted: message });
-                    return;
-                }
-            } else {
-                imageUrl = await getQuotedOrOwnImageUrl(sock, message);
-
-                if (!imageUrl) {
-                    await sock.sendMessage(chatId, {
-                        text: formatRemoveBgBanner([
-                            '📸 𝐑𝐞𝐦𝐨𝐯𝐞 𝐁𝐚𝐜𝐤𝐠𝐫𝐨𝐮𝐧𝐝',
-                            '• *.𝐫𝐞𝐦𝐨𝐯𝐞𝐛𝐠 <𝐢𝐦𝐚𝐠𝐞_𝐮𝐫𝐥>*',
-                            '• 𝐑𝐞𝐩𝐥𝐲 𝐭𝐨 𝐚𝐧 𝐢𝐦𝐚𝐠𝐞 𝐰𝐢𝐭𝐡 *.𝐫𝐞𝐦𝐨𝐯𝐞𝐛𝐠*',
-                            '• 𝐒𝐞𝐧𝐝 𝐚𝐧 𝐢𝐦𝐚𝐠𝐞 𝐰𝐢𝐭𝐡 *.𝐫𝐞𝐦𝐨𝐯𝐞𝐛𝐠*'
-                        ], '✂️ 𝐁𝐀𝐂𝐊𝐆𝐑𝐎𝐔𝐍𝐃 𝐑𝐄𝐌𝐎𝐕𝐄𝐑')
-                    }, { quoted: message });
-                    return;
-                }
-            }
-
-            // --- Process Image via Background Removal API ---
-            const apiUrl = `https://api.siputzx.my.id/api/iloveimg/removebg?image=${encodeURIComponent(imageUrl)}`;
-
-            const response = await axios.get(apiUrl, {
-                responseType: 'arraybuffer',
-                timeout: 30000,
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                }
+    try {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        const resultUrl = extractResultUrl(json);
+        if (resultUrl && isValidHttpUrl(resultUrl)) {
+            const imgRes = await axios.get(resultUrl, {
+                ...AXIOS_DEFAULTS,
+                responseType: 'arraybuffer'
             });
-
-            const outBuffer = Buffer.isBuffer(response?.data) ? response.data : Buffer.from(response?.data || '');
-            const headText = outBuffer.slice(0, 64).toString('utf8').trimStart().toLowerCase();
-            const isHtml = headText.startsWith('<!doctype') || headText.startsWith('<html');
-
-            if (response.status === 200 && outBuffer.length > 256 && !isHtml) {
-                await sock.sendMessage(chatId, {
-                    image: outBuffer,
-                    caption: formatRemoveBgBanner([
-                        '✨ 𝐁𝐚𝐜𝐤𝐠𝐫𝐨𝐮𝐧𝐝 𝐑𝐞𝐦𝐨𝐯𝐞𝐝',
-                        `𝐏𝐫𝐨𝐜𝐞𝐬𝐬𝐞𝐝 𝐛𝐲 : ${botName}`
-                    ], '✨ 𝐑𝐌𝐁𝐆 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄')
-                }, { quoted: message });
-            } else {
-                throw new Error('Failed to process image');
-            }
-        } catch (error) {
-            console.error('[RMBG] Error:', error?.message || error);
-
-            const errorLines = ['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐑𝐞𝐦𝐨𝐯𝐞 𝐁𝐚𝐜𝐤𝐠𝐫𝐨𝐮𝐧𝐝'];
-            if (error?.response?.status === 429) {
-                errorLines.push('𝐑𝐚𝐭𝐞 𝐥𝐢𝐦𝐢𝐭 𝐞𝐱𝐜𝐞𝐞𝐝𝐞𝐝. 𝐓𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐥𝐚𝐭𝐞𝐫.');
-            } else if (error?.response?.status === 400) {
-                errorLines.push('𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐢𝐦𝐚𝐠𝐞 𝐔𝐑𝐋 𝐨𝐫 𝐟𝐨𝐫𝐦𝐚𝐭.');
-            } else if (error?.response?.status === 500) {
-                errorLines.push('𝐒𝐞𝐫𝐯𝐞𝐫 𝐞𝐫𝐫𝐨𝐫. 𝐏𝐥𝐞𝐚𝐬𝐞 𝐭𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐥𝐚𝐭𝐞𝐫.');
-            } else if (error?.code === 'ECONNABORTED') {
-                errorLines.push('𝐑𝐞𝐪𝐮𝐞𝐬𝐭 𝐭𝐢𝐦𝐞𝐝 𝐨𝐮𝐭. 𝐏𝐥𝐞𝐚𝐬𝐞 𝐭𝐫𝐲 𝐚𝐠𝐚𝐢𝐧.');
-            } else if (error?.message && (error.message.includes('ENOTFOUND') || error.message.includes('ECONNREFUSED'))) {
-                errorLines.push('𝐍𝐞𝐭𝐰𝐨𝐫𝐤 𝐞𝐫𝐫𝐨𝐫. 𝐂𝐡𝐞𝐜𝐤 𝐲𝐨𝐮𝐫 𝐜𝐨𝐧𝐧𝐞𝐜𝐭𝐢𝐨𝐧.');
-            } else {
-                errorLines.push('𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐩𝐫𝐨𝐜𝐞𝐬𝐬 𝐭𝐡𝐞 𝐢𝐦𝐚𝐠𝐞.');
-            }
-
-            try {
-                await sock.sendMessage(chatId, {
-                    text: formatRemoveBgBanner(errorLines, '⚠️ 𝐑𝐌𝐁𝐆 𝐄𝐑𝐑𝐎𝐑')
-                }, { quoted: message });
-            } catch (sendErr) {
-                console.error('[RMBG] Error reply failed:', sendErr?.message || sendErr);
+            const imgBuf = Buffer.isBuffer(imgRes?.data) ? imgRes.data : Buffer.from(imgRes?.data || '');
+            if (imgBuf.length > 512 && !isHtmlOrJsonText(imgBuf)) {
+                return imgBuf;
             }
         }
+    } catch (_) {
+        // Not JSON or no valid result URL
     }
-};
+
+    throw new Error(`Endpoint returned no valid image buffer: ${endpoint}`);
+}
+
+async function enhanceImageBuffer(imageUrl) {
+    const endpoints = [
+        'https://api.siputzx.my.id/api/iloveimg/upscale?image={url}',
+        'https://api.siputzx.my.id/api/ai/remini?url={url}'
+    ];
+
+    let lastErr;
+    for (const tpl of endpoints) {
+        try {
+            return await fetchEnhancedBufferFromEndpoint(tpl, imageUrl);
+        } catch (err) {
+            lastErr = err;
+            console.warn('[REMINI] Endpoint attempt failed:', err?.message || err);
+        }
+    }
+
+    throw lastErr || new Error('All enhance endpoints failed');
+}
+
+async function reminiCommand(sock, chatId, message, args = []) {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+
+    try {
+        if (!sock || !chatId || !message?.key) return;
+
+        const resolved = await resolveInputImageUrl(sock, message, args);
+
+        if (resolved.error === 'invalid_url') {
+            await sock.sendMessage(chatId, {
+                text: formatReminiBanner([
+                    '❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐔𝐑𝐋',
+                    '𝐔𝐬𝐚𝐠𝐞 : *.𝐫𝐞𝐦𝐢𝐧𝐢 <𝐡𝐭𝐭𝐩𝐬://𝐞𝐱𝐚𝐦𝐩𝐥𝐞.𝐜𝐨𝐦/𝐢𝐦𝐚𝐠𝐞.𝐣𝐩𝐠>*'
+                ], '⚠️ 𝐄𝐍𝐇𝐀𝐍𝐂𝐄 𝐔𝐒𝐀𝐆𝐄')
+            }, { quoted: message });
+            return;
+        }
+
+        if (resolved.error === 'missing_input') {
+            await sock.sendMessage(chatId, {
+                text: formatReminiBanner([
+                    '✨ 𝐈𝐦𝐚𝐠𝐞 𝐄𝐧𝐡𝐚𝐧𝐜𝐞𝐫',
+                    '• *.𝐫𝐞𝐦𝐢𝐧𝐢 <𝐢𝐦𝐚𝐠𝐞_𝐮𝐫𝐥>*',
+                    '• 𝐑𝐞𝐩𝐥𝐲 𝐭𝐨 𝐚𝐧 𝐢𝐦𝐚𝐠𝐞 𝐰𝐢𝐭𝐡 *.𝐫𝐞𝐦𝐢𝐧𝐢*',
+                    '• 𝐒𝐞𝐧𝐝 𝐚𝐧 𝐢𝐦𝐚𝐠𝐞 𝐰𝐢𝐭𝐡 *.𝐫𝐞𝐦𝐢𝐧𝐢*'
+                ], '✨ 𝐈𝐌𝐀𝐆𝐄 𝐄𝐍𝐇𝐀𝐍𝐂𝐄𝐑')
+            }, { quoted: message });
+            return;
+        }
+
+        if (resolved.error) {
+            throw new Error(`Could not prepare image (${resolved.error})`);
+        }
+
+        const enhancedBuf = await enhanceImageBuffer(resolved.url);
+
+        await sock.sendMessage(chatId, {
+            image: enhancedBuf,
+            caption: formatReminiBanner([
+                '✨ 𝐈𝐦𝐚𝐠𝐞 𝐄𝐧𝐡𝐚𝐧𝐜𝐞𝐝',
+                `𝐏𝐫𝐨𝐜𝐞𝐬𝐬𝐞𝐝 𝐛𝐲 : ${botName}`
+            ], '✨ 𝐄𝐍𝐇𝐀𝐍𝐂𝐄 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄')
+        }, { quoted: message });
+    } catch (error) {
+        console.error('[REMINI] Error:', error?.message || error);
+
+        const errorLines = ['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐄𝐧𝐡𝐚𝐧𝐜𝐞 𝐈𝐦𝐚𝐠𝐞'];
+        if (error?.response?.status === 429) {
+            errorLines.push('𝐑𝐚𝐭𝐞 𝐥𝐢𝐦𝐢𝐭 𝐞𝐱𝐜𝐞𝐞𝐝𝐞𝐝. 𝐓𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐥𝐚𝐭𝐞𝐫.');
+        } else if (error?.code === 'ECONNABORTED') {
+            errorLines.push('𝐑𝐞𝐪𝐮𝐞𝐬𝐭 𝐭𝐢𝐦𝐞𝐝 𝐨𝐮𝐭. 𝐓𝐫𝐲 𝐚𝐠𝐚𝐢𝐧.');
+        } else {
+            errorLines.push('𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐞𝐧𝐡𝐚𝐧𝐜𝐞 𝐭𝐡𝐢𝐬 𝐢𝐦𝐚𝐠𝐞 𝐫𝐢𝐠𝐡𝐭 𝐧𝐨𝐰.');
+        }
+
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatReminiBanner(errorLines, '⚠️ 𝐄𝐍𝐇𝐀𝐍𝐂𝐄 𝐄𝐑𝐑𝐎𝐑')
+            }, { quoted: message });
+        } catch (sendErr) {
+            console.error('[REMINI] Error reply failed:', sendErr?.message || sendErr);
+        }
+    }
+}
+
+module.exports = { reminiCommand };
