@@ -5,10 +5,16 @@ const path = require('path');
 const { toAudio } = require('../lib/converter');
 const settings = require('../settings');
 
+const processedMessages = new Set();
+const pendingSongSelections = new Map();
+
+const SELECTION_TTL_MS = 3 * 60 * 1000;
+
 const AXIOS_DEFAULTS = {
 	timeout: 60000,
+	maxRedirects: 5,
 	headers: {
-		'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+		'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
 		'Accept': 'application/json, text/plain, */*'
 	}
 };
@@ -26,19 +32,36 @@ ${body}
 `.trim();
 }
 
-function extractMessageText(message) {
-	const msg = message?.message || {};
-	return String(
-		msg.conversation ||
-		msg.extendedTextMessage?.text ||
-		msg.imageMessage?.caption ||
-		msg.videoMessage?.caption ||
+function getMessageText(message) {
+	return (
+		message?.message?.conversation ||
+		message?.message?.extendedTextMessage?.text ||
+		message?.message?.imageMessage?.caption ||
+		message?.message?.videoMessage?.caption ||
 		''
 	).trim();
 }
 
+function getSenderId(message) {
+	return message?.key?.participant || message?.participant || message?.key?.remoteJid || '';
+}
+
+function getQuotedStanzaId(message) {
+	const m = message?.message || {};
+	return (
+		m?.extendedTextMessage?.contextInfo?.stanzaId ||
+		m?.imageMessage?.contextInfo?.stanzaId ||
+		m?.videoMessage?.contextInfo?.stanzaId ||
+		m?.documentMessage?.contextInfo?.stanzaId ||
+		m?.buttonsResponseMessage?.contextInfo?.stanzaId ||
+		m?.templateButtonReplyMessage?.contextInfo?.stanzaId ||
+		null
+	);
+}
+
 function sanitizeFileName(name, fallback = 'song') {
 	const cleaned = String(name || fallback)
+		.replace(/[\\/:*?"<>|]/g, '')
 		.replace(/[^\w\s-]/g, '')
 		.replace(/\s+/g, ' ')
 		.trim();
@@ -57,7 +80,7 @@ async function tryRequest(getter, attempts = 2) {
 				break;
 			}
 			if (attempt < attempts) {
-				await new Promise(r => setTimeout(r, 1000 * attempt));
+				await new Promise((r) => setTimeout(r, 1000 * attempt));
 			}
 		}
 	}
@@ -110,34 +133,27 @@ function isLikelyHtmlOrJsonError(buf, contentType = '') {
 	return head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{') || head.startsWith('[');
 }
 
-async function downloadAudioBuffer(audioUrl) {
-	const headers = {
-		'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-		'Accept': '*/*',
-		'Accept-Encoding': 'identity',
-		'Referer': 'https://www.youtube.com/'
-	};
-
-	const audioResponse = await axios.get(audioUrl, {
+async function downloadBuffer(url, timeout = 90000, maxBytes = 100 * 1024 * 1024) {
+	const response = await axios.get(url, {
 		responseType: 'arraybuffer',
-		timeout: 90000,
-		maxContentLength: Infinity,
-		maxBodyLength: Infinity,
+		timeout,
+		maxContentLength: maxBytes,
+		maxBodyLength: maxBytes,
 		decompress: true,
-		validateStatus: s => s >= 200 && s < 400,
-		headers
+		validateStatus: (s) => s >= 200 && s < 400,
+		headers: {
+			'User-Agent': AXIOS_DEFAULTS.headers['User-Agent'],
+			'Accept': '*/*',
+			'Accept-Encoding': 'identity',
+			'Referer': 'https://www.youtube.com/'
+		}
 	});
-
-	const buf = Buffer.from(audioResponse.data);
-	const contentType = audioResponse.headers?.['content-type'] || '';
-	if (buf && buf.length > 1024 && !isLikelyHtmlOrJsonError(buf, contentType)) {
-		return buf;
-	}
-
-	throw new Error(`Invalid audio payload (size=${buf?.length || 0}, type=${contentType || 'unknown'})`);
+	return {
+		buffer: Buffer.from(response.data),
+		contentType: String(response.headers?.['content-type'] || '').toLowerCase()
+	};
 }
 
-// KnightBot API - Primary
 async function getKnightBotAudio(youtubeUrl) {
 	const apiKey = settings.knightApiKey || 'knight';
 	const apiUrl = `https://knightbotapi.stream/api/download?apikey=${encodeURIComponent(apiKey)}&type=mp3&url=${encodeURIComponent(youtubeUrl)}`;
@@ -149,15 +165,14 @@ async function getKnightBotAudio(youtubeUrl) {
 	const rawBuf = Buffer.from(res.data || '');
 	const contentType = String(res.headers?.['content-type'] || '').toLowerCase();
 
-	// Case 1: API returned raw audio bytes directly
 	if (rawBuf.length > 1024 && !isLikelyHtmlOrJsonError(rawBuf, contentType)) {
 		return {
 			buffer: rawBuf,
-			title: ''
+			title: '',
+			source: '𝐊𝐧𝐢𝐠𝐡𝐭𝐁𝐨𝐭'
 		};
 	}
 
-	// Case 2: API returned JSON containing a download link
 	let parsed = null;
 	try {
 		parsed = JSON.parse(rawBuf.toString('utf8'));
@@ -167,26 +182,32 @@ async function getKnightBotAudio(youtubeUrl) {
 
 	const download = extractUrlFromPayload(parsed);
 	if (download && download.startsWith('http')) {
-		const buf = await downloadAudioBuffer(download);
-		return {
-			buffer: buf,
-			title: extractTitleFromPayload(parsed)
-		};
+		const dlRes = await downloadBuffer(download, 90000);
+		if (dlRes.buffer.length > 1024 && !isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
+			return {
+				buffer: dlRes.buffer,
+				title: extractTitleFromPayload(parsed),
+				source: '𝐊𝐧𝐢𝐠𝐡𝐭𝐁𝐨𝐭'
+			};
+		}
 	}
 
 	throw new Error('KnightBot API returned no valid audio or download URL');
 }
 
-async function fetchUrlEndpoint(name, templateUrl, youtubeUrl) {
+async function fetchUrlEndpoint(name, sourceLabel, templateUrl, youtubeUrl) {
 	const apiUrl = templateUrl.replace('{url}', encodeURIComponent(youtubeUrl));
 	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
 	const download = extractUrlFromPayload(res?.data);
 	if (download && download.startsWith('http')) {
-		const buf = await downloadAudioBuffer(download);
-		return {
-			buffer: buf,
-			title: extractTitleFromPayload(res?.data)
-		};
+		const dlRes = await downloadBuffer(download, 90000);
+		if (dlRes.buffer.length > 1024 && !isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
+			return {
+				buffer: dlRes.buffer,
+				title: extractTitleFromPayload(res?.data),
+				source: sourceLabel
+			};
+		}
 	}
 	throw new Error(`${name} returned no valid download URL`);
 }
@@ -262,15 +283,300 @@ function cleanupTempAudioFiles() {
 	}
 }
 
-async function songCommand(sock, chatId, message) {
-	const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+async function resolveSongAudio(video) {
+	const sources = [
+		{ name: 'KnightBot', run: () => getKnightBotAudio(video.url) },
+		{
+			name: 'EliteProTech',
+			run: () => fetchUrlEndpoint(
+				'EliteProTech',
+				'𝐄𝐥𝐢𝐭𝐞𝐏𝐫𝐨𝐓𝐞𝐜𝐡',
+				'https://eliteprotech-apis.zone.id/ytdown?url={url}&format=mp3',
+				video.url
+			)
+		},
+		{
+			name: 'Okatsu',
+			run: () => fetchUrlEndpoint(
+				'Okatsu',
+				'𝐎𝐤𝐚𝐭𝐬𝐮',
+				'https://okatsu-rolezapiiz.vercel.app/downloader/ytmp3?url={url}',
+				video.url
+			)
+		}
+	];
 
+	let audioResult = null;
+	for (const source of sources) {
+		try {
+			const res = await source.run();
+			if (res?.buffer && res.buffer.length > 0) {
+				audioResult = res;
+				break;
+			}
+		} catch (sourceErr) {
+			const statusCode = sourceErr?.response?.status || sourceErr?.status;
+			if (statusCode === 451) {
+				console.log(`[SONG] Download blocked (451) from ${source.name}, trying next source...`);
+			} else {
+				console.log(`[SONG] ${source.name} failed:`, sourceErr?.message || sourceErr);
+			}
+		}
+	}
+
+	if (!audioResult?.buffer || audioResult.buffer.length === 0) {
+		throw new Error('All download sources failed. The content may be unavailable or blocked in your region.');
+	}
+
+	const { detectedFormat, fileExtension } = detectAudioFormat(audioResult.buffer);
+
+	let finalBuffer = audioResult.buffer;
+	let finalMimetype = 'audio/mpeg';
+	let finalExtension = 'mp3';
+
+	if (fileExtension !== 'mp3') {
+		try {
+			finalBuffer = await toAudio(audioResult.buffer, fileExtension);
+			if (!finalBuffer || finalBuffer.length === 0) {
+				throw new Error('Conversion returned empty buffer');
+			}
+			finalMimetype = 'audio/mpeg';
+			finalExtension = 'mp3';
+		} catch (convErr) {
+			throw new Error(`Failed to convert ${detectedFormat} to MP3: ${convErr.message}`);
+		}
+	}
+
+	cleanupTempAudioFiles();
+
+	const title = audioResult.title || video.title || 'Song';
+	const safeTitle = sanitizeFileName(title, 'song');
+
+	return {
+		buffer: finalBuffer,
+		mimetype: finalMimetype,
+		fileName: `${safeTitle}.${finalExtension}`,
+		title,
+		duration: video.timestamp || 'N/A',
+		thumbnail: video.thumbnail || '',
+		url: video.url,
+		source: audioResult.source || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃'
+	};
+}
+
+function getSelectionKey(chatId, senderId) {
+	return `${chatId}::${senderId || 'default'}`;
+}
+
+function pruneExpiredSelections() {
+	const now = Date.now();
+	for (const [key, entry] of pendingSongSelections.entries()) {
+		if (now - entry.createdAt > SELECTION_TTL_MS) {
+			pendingSongSelections.delete(key);
+		}
+	}
+}
+
+async function handleSongReply(sock, chatId, message) {
+	pruneExpiredSelections();
+
+	const body = getMessageText(message);
+	if (!['1', '2', '3'].includes(body)) {
+		return false;
+	}
+
+	const senderId = getSenderId(message);
+	const quotedStanzaId = getQuotedStanzaId(message);
+
+	const exactKey = getSelectionKey(chatId, senderId);
+	let matchedKey = null;
+	let selection = null;
+
+	// 1. Exact chat + sender match
+	if (pendingSongSelections.has(exactKey)) {
+		matchedKey = exactKey;
+		selection = pendingSongSelections.get(exactKey);
+	}
+
+	// 2. Quoted menu message ID match in the same chat
+	if (!selection && quotedStanzaId) {
+		for (const [entryKey, entryVal] of pendingSongSelections.entries()) {
+			if (entryKey.startsWith(`${chatId}::`) && entryVal.menuMessageId === quotedStanzaId) {
+				matchedKey = entryKey;
+				selection = entryVal;
+				break;
+			}
+		}
+	}
+
+	// 3. Direct chat override: latest active Song menu in this chat
+	if (!selection) {
+		let latestEntry = null;
+		for (const [entryKey, entryVal] of pendingSongSelections.entries()) {
+			if (entryKey.startsWith(`${chatId}::`)) {
+				if (!latestEntry || entryVal.createdAt > latestEntry.entryVal.createdAt) {
+					latestEntry = { entryKey, entryVal };
+				}
+			}
+		}
+		if (latestEntry) {
+			matchedKey = latestEntry.entryKey;
+			selection = latestEntry.entryVal;
+		}
+	}
+
+	if (!selection) {
+		return false;
+	}
+
+	if (matchedKey) {
+		pendingSongSelections.delete(matchedKey);
+	}
+
+	const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+	const { video } = selection;
+
+	if (message?.key) {
+		try {
+			await sock.sendMessage(chatId, {
+				react: { text: '⏳', key: message.key }
+			});
+		} catch {
+			// Ignore reaction errors
+		}
+	}
+
+	try {
+		if (body === '3') {
+			const infoBanner = formatSongBanner([
+				'🎵 𝐒𝐨𝐧𝐠 𝐈𝐧𝐟𝐨𝐫𝐦𝐚𝐭𝐢𝐨𝐧',
+				`𝐓𝐢𝐭𝐥𝐞     : ${video.title || 'Unknown Title'}`,
+				`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${video.timestamp || 'N/A'}`,
+				`𝐋𝐢𝐧𝐤      : ${video.url || 'N/A'}`,
+				`𝐁𝐲        : ${botName}`
+			]);
+
+			if (video.thumbnail) {
+				try {
+					const thumbRes = await downloadBuffer(video.thumbnail, 20000, 10 * 1024 * 1024);
+					if (Buffer.isBuffer(thumbRes.buffer) && thumbRes.buffer.length > 512) {
+						await sock.sendMessage(chatId, {
+							image: thumbRes.buffer,
+							caption: infoBanner
+						}, { quoted: message });
+						return true;
+					}
+				} catch {
+					// Fall back to text banner
+				}
+			}
+
+			await sock.sendMessage(chatId, { text: infoBanner }, { quoted: message });
+			return true;
+		}
+
+		const audioInfo = await resolveSongAudio(video);
+		const contextInfo = {
+			forwardingScore: 1,
+			isForwarded: true,
+			forwardedNewsletterMessageInfo: {
+				newsletterJid: '',
+				newsletterName: botName,
+				serverMessageId: -1
+			}
+		};
+
+		if (body === '1') {
+			await sock.sendMessage(chatId, {
+				audio: audioInfo.buffer,
+				mimetype: audioInfo.mimetype,
+				fileName: audioInfo.fileName,
+				ptt: false,
+				contextInfo
+			}, { quoted: message });
+
+			await sock.sendMessage(chatId, {
+				text: formatSongBanner([
+					'🎵 𝐒𝐨𝐧𝐠 𝐀𝐮𝐝𝐢𝐨 (𝐌𝐏𝟑)',
+					`𝐓𝐢𝐭𝐥𝐞  : ${audioInfo.title}`,
+					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`,
+					`𝐁𝐲     : ${botName}`
+				])
+			}, { quoted: message });
+
+			return true;
+		}
+
+		if (body === '2') {
+			await sock.sendMessage(chatId, {
+				document: audioInfo.buffer,
+				mimetype: audioInfo.mimetype,
+				fileName: audioInfo.fileName,
+				contextInfo
+			}, { quoted: message });
+
+			await sock.sendMessage(chatId, {
+				text: formatSongBanner([
+					'📁 𝐒𝐨𝐧𝐠 𝐃𝐨𝐜𝐮𝐦𝐞𝐧𝐭 (𝐌𝐏𝟑)',
+					`𝐓𝐢𝐭𝐥𝐞  : ${audioInfo.title}`,
+					`𝐅𝐢𝐥𝐞   : ${audioInfo.fileName}`,
+					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`,
+					`𝐁𝐲     : ${botName}`
+				])
+			}, { quoted: message });
+
+			return true;
+		}
+	} catch (err) {
+		console.error(`[SONG] Selection ${body} failed:`, err?.message || err);
+
+		const errorLines = ['❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝'];
+		if (err?.message && err.message.includes('blocked')) {
+			errorLines.push('𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐛𝐥𝐨𝐜𝐤𝐞𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐫𝐞𝐠𝐢𝐨𝐧 𝐨𝐫 𝐛𝐲 𝐫𝐞𝐬𝐭𝐫𝐢𝐜𝐭𝐢𝐨𝐧𝐬.');
+		} else if (err?.response?.status === 451 || err?.status === 451) {
+			errorLines.push('𝐂𝐨𝐧𝐭𝐞𝐧𝐭 𝐮𝐧𝐚𝐯𝐚𝐢𝐥𝐚𝐛𝐥𝐞 (𝟒𝟓𝟏).');
+		} else if (err?.message && err.message.includes('All download sources failed')) {
+			errorLines.push('𝐀𝐥𝐥 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐬𝐨𝐮𝐫𝐜𝐞𝐬 𝐟𝐚𝐢𝐥𝐞𝐝.');
+		} else {
+			errorLines.push('𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐬𝐞𝐧𝐝 𝐬𝐞𝐥𝐞𝐜𝐭𝐞𝐝 𝐬𝐨𝐧𝐠 𝐦𝐞𝐝𝐢𝐚.');
+			errorLines.push('𝐓𝐫𝐲 𝐫𝐮𝐧𝐧𝐢𝐧𝐠 𝐭𝐡𝐞 𝐬𝐨𝐧𝐠 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 𝐚𝐠𝐚𝐢𝐧.');
+		}
+
+		try {
+			await sock.sendMessage(chatId, {
+				text: formatSongBanner(errorLines)
+			}, { quoted: message });
+		} catch (sendErr) {
+			console.error('[SONG] Selection error reply failed:', sendErr?.message || sendErr);
+		}
+		return true;
+	}
+
+	return false;
+}
+
+async function songCommand(sock, chatId, message) {
 	try {
 		if (!sock || !chatId || !message) return;
 
-		const rawText = extractMessageText(message);
-		const used = rawText ? rawText.split(/\s+/)[0] : '.song';
-		const query = rawText.slice(used.length).trim();
+		const msgId = message?.key?.id;
+		if (msgId) {
+			if (processedMessages.has(msgId)) return;
+			processedMessages.add(msgId);
+			setTimeout(() => processedMessages.delete(msgId), 5 * 60 * 1000);
+		}
+
+		const rawText = getMessageText(message);
+		const trimmed = rawText.trim();
+
+		// If user sends 1, 2, or 3, check active Song menu selections first
+		if (['1', '2', '3'].includes(trimmed)) {
+			const handled = await handleSongReply(sock, chatId, message);
+			if (handled) return;
+		}
+
+		const used = trimmed ? trimmed.split(/\s+/)[0] : '.song';
+		const query = trimmed.slice(used.length).trim();
 
 		if (!query) {
 			await sock.sendMessage(chatId, {
@@ -299,123 +605,61 @@ async function songCommand(sock, chatId, message) {
 			video = search.videos[0];
 		}
 
-		const statusBanner = formatSongBanner([
-			'🎵 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠 𝐒𝐨𝐧𝐠',
-			`𝐓𝐢𝐭𝐥𝐞     : ${video.title || 'Unknown Title'}`,
-			`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${video.timestamp || 'N/A'}`
-		]);
-
-		if (video.thumbnail) {
+		if (message?.key) {
 			try {
 				await sock.sendMessage(chatId, {
-					image: { url: video.thumbnail },
-					caption: statusBanner
-				}, { quoted: message });
-			} catch (thumbErr) {
-				console.warn('[SONG] thumbnail send failed, falling back to text:', thumbErr?.message || thumbErr);
-				await sock.sendMessage(chatId, { text: statusBanner }, { quoted: message });
+					react: { text: '🔄', key: message.key }
+				});
+			} catch {
+				// Ignore reaction errors
 			}
-		} else {
-			await sock.sendMessage(chatId, { text: statusBanner }, { quoted: message });
 		}
 
-		let audioResult = null;
-		const sources = [
-			{ name: 'KnightBot', run: () => getKnightBotAudio(video.url) },
-			{
-				name: 'EliteProTech',
-				run: () => fetchUrlEndpoint(
-					'EliteProTech',
-					'https://eliteprotech-apis.zone.id/ytdown?url={url}&format=mp3',
-					video.url
-				)
-			},
-			{
-				name: 'Okatsu',
-				run: () => fetchUrlEndpoint(
-					'Okatsu',
-					'https://okatsu-rolezapiiz.vercel.app/downloader/ytmp3?url={url}',
-					video.url
-				)
-			}
-		];
+		const menuText = formatSongBanner([
+			'🎵 𝐒𝐨𝐧𝐠 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐌𝐞𝐧𝐮',
+			`𝐓𝐢𝐭𝐥𝐞     : ${video.title || 'Unknown Title'}`,
+			`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${video.timestamp || 'N/A'}`,
+			'𝟏. 𝐀𝐮𝐝𝐢𝐨 𝐌𝐏𝟑',
+			'𝟐. 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 / 𝐃𝐨𝐜',
+			'𝟑. 𝐓𝐫𝐚𝐜𝐤 𝐈𝐧𝐟𝐨 & 𝐂𝐨𝐯𝐞𝐫',
+			'𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 (𝟑 𝐦𝐢𝐧𝐬)'
+		]);
 
-		for (const source of sources) {
+		let sentMenu = null;
+		if (video.thumbnail) {
 			try {
-				const res = await source.run();
-				if (res?.buffer && res.buffer.length > 0) {
-					audioResult = res;
-					break;
+				const coverRes = await downloadBuffer(video.thumbnail, 20000, 10 * 1024 * 1024);
+				if (Buffer.isBuffer(coverRes.buffer) && coverRes.buffer.length > 512) {
+					sentMenu = await sock.sendMessage(chatId, {
+						image: coverRes.buffer,
+						caption: menuText
+					}, { quoted: message });
 				}
-			} catch (sourceErr) {
-				const statusCode = sourceErr?.response?.status || sourceErr?.status;
-				if (statusCode === 451) {
-					console.log(`[SONG] Download blocked (451) from ${source.name}, trying next source...`);
-				} else {
-					console.log(`[SONG] ${source.name} failed:`, sourceErr?.message || sourceErr);
-				}
+			} catch (coverErr) {
+				console.warn('[SONG] Cover preview download failed:', coverErr?.message || coverErr);
 			}
 		}
 
-		if (!audioResult?.buffer || audioResult.buffer.length === 0) {
-			throw new Error('All download sources failed. The content may be unavailable or blocked in your region.');
+		if (!sentMenu) {
+			sentMenu = await sock.sendMessage(chatId, {
+				text: menuText
+			}, { quoted: message });
 		}
 
-		const audioBuffer = audioResult.buffer;
-		const { detectedFormat, fileExtension } = detectAudioFormat(audioBuffer);
-
-		let finalBuffer = audioBuffer;
-		let finalMimetype = 'audio/mpeg';
-		let finalExtension = 'mp3';
-
-		if (fileExtension !== 'mp3') {
-			try {
-				finalBuffer = await toAudio(audioBuffer, fileExtension);
-				if (!finalBuffer || finalBuffer.length === 0) {
-					throw new Error('Conversion returned empty buffer');
-				}
-				finalMimetype = 'audio/mpeg';
-				finalExtension = 'mp3';
-			} catch (convErr) {
-				throw new Error(`Failed to convert ${detectedFormat} to MP3: ${convErr.message}`);
-			}
-		}
-
-		const safeTitle = sanitizeFileName(audioResult.title || video.title || 'song', 'song');
-		await sock.sendMessage(chatId, {
-			audio: finalBuffer,
-			mimetype: finalMimetype,
-			fileName: `${safeTitle}.${finalExtension}`,
-			ptt: false,
-			contextInfo: {
-				forwardingScore: 1,
-				isForwarded: true,
-				forwardedNewsletterMessageInfo: {
-					newsletterJid: '',
-					newsletterName: botName,
-					serverMessageId: -1
-				}
-			}
-		}, { quoted: message });
-
-		cleanupTempAudioFiles();
-	} catch (err) {
-		console.error('[SONG] command error:', err?.message || err);
-
-		const errorLines = ['❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝'];
-		if (err?.message && err.message.includes('blocked')) {
-			errorLines.push('𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐛𝐥𝐨𝐜𝐤𝐞𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐫𝐞𝐠𝐢𝐨𝐧 𝐨𝐫 𝐛𝐲 𝐫𝐞𝐬𝐭𝐫𝐢𝐜𝐭𝐢𝐨𝐧𝐬.');
-		} else if (err?.response?.status === 451 || err?.status === 451) {
-			errorLines.push('𝐂𝐨𝐧𝐭𝐞𝐧𝐭 𝐮𝐧𝐚𝐯𝐚𝐢𝐥𝐚𝐛𝐥𝐞 (𝟒𝟓𝟏).');
-		} else if (err?.message && err.message.includes('All download sources failed')) {
-			errorLines.push('𝐀𝐥𝐥 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐬𝐨𝐮𝐫𝐜𝐞𝐬 𝐟𝐚𝐢𝐥𝐞𝐝.');
-		} else {
-			errorLines.push('𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐬𝐨𝐧𝐠. 𝐓𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐥𝐚𝐭𝐞𝐫.');
-		}
-
+		const senderId = getSenderId(message);
+		const key = getSelectionKey(chatId, senderId);
+		pendingSongSelections.set(key, {
+			video,
+			menuMessageId: sentMenu?.key?.id || null,
+			createdAt: Date.now()
+		});
+	} catch (error) {
+		console.error('[SONG] Command Error:', error?.message || error);
 		try {
 			await sock.sendMessage(chatId, {
-				text: formatSongBanner(errorLines)
+				text: formatSongBanner([
+					'❌ 𝐀𝐧 𝐞𝐫𝐫𝐨𝐫 𝐨𝐜𝐜𝐮𝐫𝐫𝐞𝐝 𝐰𝐡𝐢𝐥𝐞 𝐩𝐫𝐨𝐜𝐞𝐬𝐬𝐢𝐧𝐠 𝐭𝐡𝐞 𝐬𝐨𝐧𝐠 𝐫𝐞𝐪𝐮𝐞𝐬𝐭.'
+				])
 			}, { quoted: message });
 		} catch (sendErr) {
 			console.error('[SONG] error reply failed:', sendErr?.message || sendErr);
@@ -424,3 +668,4 @@ async function songCommand(sock, chatId, message) {
 }
 
 module.exports = songCommand;
+module.exports.handleSongReply = handleSongReply;
