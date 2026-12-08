@@ -2,14 +2,15 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/lyrics.js
- * Description : Fetches song lyrics and formats them in TRESFOR-XD banner
- *               style with safe length trimming and fallback support.
+ * Description : Fetches song lyrics with request timeouts, LRCLIB fallback,
+ *               safe length trimming, and TRESFOR-XD banner formatting.
  * ============================================================================ */
 
 const fetch = require('node-fetch');
 const settings = require('../settings');
 
 const MAX_BANNER_CHARS = 4096;
+const REQUEST_TIMEOUT_MS = 12000;
 
 function formatLyricsBanner(lines, headerTag = '🎤 𝐒𝐎𝐍𝐆 𝐋𝐘𝐑𝐈𝐂𝐒') {
     const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
@@ -25,54 +26,111 @@ ${body}
 `.trim();
 }
 
+function stripLrcTimestamps(syncedText = '') {
+    return String(syncedText || '')
+        .replace(/^\s*\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*/gm, '')
+        .trim();
+}
+
 function extractLyricsText(payload) {
-    if (!payload || typeof payload !== 'object') return '';
+    if (!payload) return '';
+
+    // Handle LRCLIB search array responses
+    if (Array.isArray(payload)) {
+        for (const item of payload) {
+            const found = extractLyricsText(item);
+            if (found) return found;
+        }
+        return '';
+    }
+
+    if (typeof payload !== 'object') return '';
+
     const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
     const d = payload.data && typeof payload.data === 'object' ? payload.data : {};
 
-    const candidate =
+    const plainCandidate =
+        payload.plainLyrics ||
+        r.plainLyrics ||
+        d.plainLyrics ||
         r.lyrics ||
         d.lyrics ||
         payload.lyrics ||
         (typeof payload.result === 'string' ? payload.result : '') ||
         (typeof payload.data === 'string' ? payload.data : '');
 
-    return typeof candidate === 'string' ? candidate.trim() : '';
+    if (typeof plainCandidate === 'string' && plainCandidate.trim()) {
+        return plainCandidate.trim();
+    }
+
+    const syncedCandidate =
+        payload.syncedLyrics ||
+        r.syncedLyrics ||
+        d.syncedLyrics ||
+        '';
+
+    if (typeof syncedCandidate === 'string' && syncedCandidate.trim()) {
+        return stripLrcTimestamps(syncedCandidate);
+    }
+
+    return '';
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+    try {
+        const res = await fetch(url, {
+            signal: controller ? controller.signal : undefined,
+            headers: {
+                'User-Agent': 'TRESFOR-XD (https://github.com/TresforWrld/TRESFOR-XD)',
+                'Accept': 'application/json, text/plain, */*'
+            }
+        });
+
+        const rawText = await res.text().catch(() => '');
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status}${rawText ? `: ${rawText.slice(0, 120)}` : ''}`);
+        }
+
+        try {
+            return JSON.parse(rawText);
+        } catch (_) {
+            throw new Error('Provider returned non-JSON response');
+        }
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
 }
 
 async function fetchLyricsFromEndpoints(query) {
+    const encoded = encodeURIComponent(query);
     const endpoints = [
-        `https://lyricsapi.fly.dev/api/lyrics?q=${encodeURIComponent(query)}`,
-        `https://api.siputzx.my.id/api/s/lyrics?query=${encodeURIComponent(query)}`
+        `https://lrclib.net/api/search?q=${encoded}`,
+        `https://lyricsapi.fly.dev/api/lyrics?q=${encoded}`,
+        `https://api.siputzx.my.id/api/s/lyrics?query=${encoded}`
     ];
 
-    let lastErr = null;
+    const errors = [];
     for (const url of endpoints) {
         try {
-            const res = await fetch(url, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                }
-            });
-
-            if (!res.ok) {
-                const errText = await res.text().catch(() => '');
-                throw new Error(errText || `HTTP ${res.status}`);
-            }
-
-            const data = await res.json();
+            const data = await fetchJsonWithTimeout(url);
             const found = extractLyricsText(data);
             if (found) {
                 return found;
             }
         } catch (err) {
-            lastErr = err;
+            const msg = err?.name === 'AbortError' ? 'Request timed out' : (err?.message || String(err));
+            errors.push(msg);
+            console.warn('[LYRICS] Endpoint failed:', url, '->', msg);
         }
     }
 
-    if (lastErr) {
-        throw lastErr;
+    if (errors.length === endpoints.length) {
+        throw new Error(errors[0] || 'All lyrics providers failed');
     }
+
     return '';
 }
 
@@ -139,14 +197,16 @@ async function lyricsCommand(sock, chatId, songTitle, message) {
             message ? { quoted: message } : undefined
         );
     } catch (error) {
-        console.error('[LYRICS] Error in lyrics command:', error?.message || error);
+        const reason = error?.message || 'Unknown error';
+        console.error('[LYRICS] Error in lyrics command:', reason);
         try {
             await sock.sendMessage(
                 chatId,
                 {
                     text: formatLyricsBanner([
                         '❌ 𝐋𝐲𝐫𝐢𝐜𝐬 𝐄𝐫𝐫𝐨𝐫',
-                        `𝐀𝐧 𝐞𝐫𝐫𝐨𝐫 𝐨𝐜𝐜𝐮𝐫𝐫𝐞𝐝 𝐰𝐡𝐢𝐥𝐞 𝐟𝐞𝐭𝐜𝐡𝐢𝐧𝐠 𝐥𝐲𝐫𝐢𝐜𝐬 𝐟𝐨𝐫 "${cleanTitle || 'song'}".`
+                        `𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐟𝐞𝐭𝐜𝐡 𝐥𝐲𝐫𝐢𝐜𝐬 𝐟𝐨𝐫 "${cleanTitle || 'song'}".`,
+                        `𝐑𝐞𝐚𝐬𝐨𝐧 : ${reason.slice(0, 120)}`
                     ], '⚠️ 𝐋𝐘𝐑𝐈𝐂𝐒 𝐄𝐑𝐑𝐎𝐑')
                 },
                 message ? { quoted: message } : undefined
