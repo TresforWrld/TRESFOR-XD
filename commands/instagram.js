@@ -1,143 +1,244 @@
-const { igdl } = require("ruhend-scraper");
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/instagram.js
+ * Description : Downloads Instagram posts, reels, and media via Knightbot API
+ *               (with ruhend-scraper fallback) in TRESFOR-XD banner style.
+ * ============================================================================ */
 
-// Store processed message IDs to prevent duplicates
+const axios = require('axios');
+const { igdl } = require('ruhend-scraper');
+const settings = require('../settings');
+
 const processedMessages = new Set();
 
-// Function to extract unique media URLs with simple deduplication
+const INSTAGRAM_URL_REGEX =
+    /https?:\/\/(?:www\.)?(?:instagram\.com|instagr\.am)\/(?:p|reel|reels|tv|share)\/[^\s)>\]"']+/i;
+
+function formatIgBanner(lines, headerTag = '📸 𝐈𝐍𝐒𝐓𝐀𝐆𝐑𝐀𝐌 𝐃𝐋') {
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function extractMessageText(message) {
+    const m = message?.message || {};
+    return (
+        m.conversation ||
+        m.extendedTextMessage?.text ||
+        m.imageMessage?.caption ||
+        m.videoMessage?.caption ||
+        ''
+    ).trim();
+}
+
 function extractUniqueMedia(mediaData) {
     const uniqueMedia = [];
     const seenUrls = new Set();
-    
-    for (const media of mediaData) {
-        if (!media.url) continue;
-        
-        // Only check for exact URL duplicates
-        if (!seenUrls.has(media.url)) {
-            seenUrls.add(media.url);
-            uniqueMedia.push(media);
-        }
+
+    for (const media of mediaData || []) {
+        const url = typeof media === 'string' ? media.trim() : String(media?.url || '').trim();
+        if (!url || seenUrls.has(url)) continue;
+        seenUrls.add(url);
+        uniqueMedia.push({
+            url,
+            type: typeof media === 'object' ? media?.type : undefined
+        });
     }
-    
+
     return uniqueMedia;
 }
 
-// Function to validate media URL
 function isValidMediaUrl(url) {
     if (!url || typeof url !== 'string') return false;
-    
-    // Accept any URL that looks like media
-    return url.includes('cdninstagram.com') || 
-           url.includes('instagram') || 
-           url.includes('http');
+    return /^https?:\/\//i.test(url.trim()) && (
+        url.includes('cdninstagram.com') ||
+        url.includes('fbcdn.net') ||
+        url.includes('instagram.com') ||
+        url.includes('http')
+    );
+}
+
+function parseKnightbotIgResponse(payload) {
+    if (!payload) return [];
+    const candidates = [
+        payload.result,
+        payload.data,
+        payload.media,
+        payload.url ? [payload.url] : null,
+        payload.result?.data,
+        payload.result?.media,
+        payload.data?.data,
+        payload.data?.media
+    ];
+
+    for (const group of candidates) {
+        if (Array.isArray(group) && group.length > 0) {
+            return group;
+        }
+    }
+
+    if (typeof payload.result === 'string' && payload.result.startsWith('http')) {
+        return [{ url: payload.result }];
+    }
+
+    return [];
+}
+
+async function fetchInstagramMedia(igUrl) {
+    const endpoints = [
+        `https://knightbot-api.vercel.app/api/igdl?url=${encodeURIComponent(igUrl)}`,
+        `https://knightbot-api.vercel.app/api/download/igdl?url=${encodeURIComponent(igUrl)}`
+    ];
+
+    for (const endpoint of endpoints) {
+        try {
+            const res = await axios.get(endpoint, {
+                timeout: 45000,
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                }
+            });
+            const items = parseKnightbotIgResponse(res?.data);
+            if (items.length > 0) {
+                return items;
+            }
+        } catch (apiErr) {
+            console.warn('[IG] Knightbot API attempt failed:', endpoint, '->', apiErr?.message || apiErr);
+        }
+    }
+
+    // Fallback to ruhend-scraper if Knightbot API returns nothing
+    const scraped = await igdl(igUrl);
+    return Array.isArray(scraped?.data) ? scraped.data : [];
 }
 
 async function instagramCommand(sock, chatId, message) {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+
     try {
-        // Check if message has already been processed
-        if (processedMessages.has(message.key.id)) {
+        if (!sock || !chatId || !message?.key) return;
+
+        const msgId = message.key.id;
+        if (msgId) {
+            if (processedMessages.has(msgId)) return;
+            processedMessages.add(msgId);
+            const timer = setTimeout(() => processedMessages.delete(msgId), 5 * 60 * 1000);
+            if (typeof timer.unref === 'function') timer.unref();
+        }
+
+        const text = extractMessageText(message);
+        if (!text) {
+            await sock.sendMessage(chatId, {
+                text: formatIgBanner([
+                    '⚠️ 𝐋𝐢𝐧𝐤 𝐑𝐞𝐪𝐮𝐢𝐫𝐞𝐝',
+                    '𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚𝐧 𝐈𝐧𝐬𝐭𝐚𝐠𝐫𝐚𝐦 𝐩𝐨𝐬𝐭, 𝐫𝐞𝐞𝐥, 𝐨𝐫 𝐯𝐢𝐝𝐞𝐨 𝐥𝐢𝐧𝐤.',
+                    '𝐄𝐱𝐚𝐦𝐩𝐥𝐞 : *.𝐢𝐠 https://www.instagram.com/reel/...*'
+                ], '⚠️ 𝐈𝐆 𝐔𝐒𝐀𝐆𝐄')
+            }, { quoted: message });
             return;
         }
-        
-        // Add message ID to processed set
-        processedMessages.add(message.key.id);
-        
-        // Clean up old message IDs after 5 minutes
-        setTimeout(() => {
-            processedMessages.delete(message.key.id);
-        }, 5 * 60 * 1000);
 
-        const text = message.message?.conversation || message.message?.extendedTextMessage?.text;
-        
-        if (!text) {
-            return await sock.sendMessage(chatId, { 
-                text: "Please provide an Instagram link for the video."
-            });
-        }
+        const match = text.match(INSTAGRAM_URL_REGEX);
+        const igUrl = match ? match[0] : '';
 
-        // Check for various Instagram URL formats
-        const instagramPatterns = [
-            /https?:\/\/(?:www\.)?instagram\.com\//,
-            /https?:\/\/(?:www\.)?instagr\.am\//,
-            /https?:\/\/(?:www\.)?instagram\.com\/p\//,
-            /https?:\/\/(?:www\.)?instagram\.com\/reel\//,
-            /https?:\/\/(?:www\.)?instagram\.com\/tv\//
-        ];
-
-        const isValidUrl = instagramPatterns.some(pattern => pattern.test(text));
-        
-        if (!isValidUrl) {
-            return await sock.sendMessage(chatId, { 
-                text: "That is not a valid Instagram link. Please provide a valid Instagram post, reel, or video link."
-            });
+        if (!igUrl) {
+            await sock.sendMessage(chatId, {
+                text: formatIgBanner([
+                    '❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐈𝐆 𝐋𝐢𝐧𝐤',
+                    '𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐯𝐚𝐥𝐢𝐝 𝐈𝐧𝐬𝐭𝐚𝐠𝐫𝐚𝐦 𝐩𝐨𝐬𝐭, 𝐫𝐞𝐞𝐥, 𝐨𝐫 𝐯𝐢𝐝𝐞𝐨 𝐥𝐢𝐧𝐤.'
+                ], '⚠️ 𝐈𝐆 𝐄𝐑𝐑𝐎𝐑')
+            }, { quoted: message });
+            return;
         }
 
         await sock.sendMessage(chatId, {
             react: { text: '🔄', key: message.key }
         });
 
-        const downloadData = await igdl(text);
-        
-        if (!downloadData || !downloadData.data || downloadData.data.length === 0) {
-            return await sock.sendMessage(chatId, { 
-                text: "❌ No media found at the provided link. The post might be private or the link is invalid."
-            });
-        }
-
-        const mediaData = downloadData.data;
-        
-        // Simple deduplication - just remove exact URL duplicates
-        const uniqueMedia = extractUniqueMedia(mediaData);
-        
-        // Limit to maximum 20 unique media items
+        const rawMedia = await fetchInstagramMedia(igUrl);
+        const uniqueMedia = extractUniqueMedia(rawMedia).filter((m) => isValidMediaUrl(m.url));
         const mediaToDownload = uniqueMedia.slice(0, 20);
-        
+
         if (mediaToDownload.length === 0) {
-            return await sock.sendMessage(chatId, { 
-                text: "❌ No valid media found to download. This might be a private post or the scraper failed."
-            });
+            await sock.sendMessage(chatId, {
+                text: formatIgBanner([
+                    '❌ 𝐍𝐨 𝐌𝐞𝐝𝐢𝐚 𝐅𝐨𝐮𝐧𝐝',
+                    '𝐓𝐡𝐞 𝐩𝐨𝐬𝐭 𝐦𝐚𝐲 𝐛𝐞 𝐩𝐫𝐢𝐯𝐚𝐭𝐞, 𝐫𝐞𝐦𝐨𝐯𝐞𝐝, 𝐨𝐫 𝐮𝐧𝐬𝐮𝐩𝐩𝐨𝐫𝐭𝐞𝐝.'
+                ], '⚠️ 𝐈𝐆 𝐑𝐄𝐒𝐔𝐋𝐓')
+            }, { quoted: message });
+            return;
         }
 
-        // Download all media silently without status messages
-        for (let i = 0; i < mediaToDownload.length; i++) {
-            try {
-                const media = mediaToDownload[i];
-                const mediaUrl = media.url;
+        let sentCount = 0;
 
-                // Check if URL ends with common video extensions
-                const isVideo = /\.(mp4|mov|avi|mkv|webm)$/i.test(mediaUrl) || 
-                              media.type === 'video' || 
-                              text.includes('/reel/') || 
-                              text.includes('/tv/');
+        for (let i = 0; i < mediaToDownload.length; i++) {
+            const media = mediaToDownload[i];
+            const mediaUrl = media.url;
+
+            try {
+                const isVideo =
+                    /\.(mp4|mov|avi|mkv|webm)(?:[?#].*)?$/i.test(mediaUrl) ||
+                    media.type === 'video' ||
+                    /\/(?:reel|reels|tv)\//i.test(igUrl);
+
+                const caption = formatIgBanner([
+                    `𝐈𝐭𝐞𝐦 : ${i + 1} 𝐨𝐟 ${mediaToDownload.length}`,
+                    `𝐓𝐲𝐩𝐞 : ${isVideo ? '𝐕𝐢𝐝𝐞𝐨 / 𝐑𝐞𝐞𝐥' : '𝐈𝐦𝐚𝐠𝐞'}`,
+                    `𝐁𝐲   : ${botName}`
+                ], '📸 𝐈𝐍𝐒𝐓𝐀𝐆𝐑𝐀𝐌 𝐃𝐋');
 
                 if (isVideo) {
                     await sock.sendMessage(chatId, {
                         video: { url: mediaUrl },
-                        mimetype: "video/mp4",
-                        caption: "𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗘𝗗 𝗕𝗬 𝗞𝗡𝗜𝗚𝗛𝗧-𝗕𝗢𝗧"
+                        mimetype: 'video/mp4',
+                        caption
                     }, { quoted: message });
                 } else {
                     await sock.sendMessage(chatId, {
                         image: { url: mediaUrl },
-                        caption: "𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗘𝗗 𝗕𝗬 𝗞𝗡𝗜𝗚𝗛𝗧-𝗕𝗢𝗧"
+                        caption
                     }, { quoted: message });
                 }
-                
-                // Add small delay between downloads to prevent rate limiting
+
+                sentCount++;
+
                 if (i < mediaToDownload.length - 1) {
-                    await new Promise(resolve => setTimeout(resolve, 1000));
+                    await new Promise((resolve) => setTimeout(resolve, 1000));
                 }
-                
             } catch (mediaError) {
-                console.error(`Error downloading media ${i + 1}:`, mediaError);
-                // Continue with next media if one fails
+                console.error(`[IG] Error sending media ${i + 1}:`, mediaError?.message || mediaError);
             }
         }
 
+        if (sentCount === 0) {
+            await sock.sendMessage(chatId, {
+                text: formatIgBanner([
+                    '❌ 𝐒𝐞𝐧𝐝 𝐅𝐚𝐢𝐥𝐞𝐝',
+                    '𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐝𝐞𝐥𝐢𝐯𝐞𝐫 𝐭𝐡𝐞 𝐈𝐧𝐬𝐭𝐚𝐠𝐫𝐚𝐦 𝐦𝐞𝐝𝐢𝐚 𝐟𝐢𝐥𝐞𝐬.'
+                ], '⚠️ 𝐈𝐆 𝐄𝐑𝐑𝐎𝐑')
+            }, { quoted: message });
+        }
     } catch (error) {
-        console.error('Error in Instagram command:', error);
-        await sock.sendMessage(chatId, { 
-            text: "❌ An error occurred while processing the Instagram request. Please try again."
-        });
+        console.error('[IG] Error in Instagram command:', error?.message || error);
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatIgBanner([
+                    '❌ 𝐈𝐆 𝐄𝐫𝐫𝐨𝐫',
+                    '𝐀𝐧 𝐞𝐫𝐫𝐨𝐫 𝐨𝐜𝐜𝐮𝐫𝐫𝐞𝐝 𝐰𝐡𝐢𝐥𝐞 𝐩𝐫𝐨𝐜𝐞𝐬𝐬𝐢𝐧𝐠 𝐭𝐡𝐞 𝐈𝐧𝐬𝐭𝐚𝐠𝐫𝐚𝐦 𝐥𝐢𝐧𝐤.'
+                ], '⚠️ 𝐈𝐆 𝐄𝐑𝐑𝐎𝐑')
+            }, { quoted: message });
+        } catch (sendErr) {
+            console.error('[IG] Error reply failed:', sendErr?.message || sendErr);
+        }
     }
 }
 
