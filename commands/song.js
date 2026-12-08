@@ -184,8 +184,7 @@ async function getKnightBotAudio(youtubeUrl) {
 	if (rawBuf.length > 1024 && !isLikelyHtmlOrJsonError(rawBuf, contentType)) {
 		return {
 			buffer: rawBuf,
-			title: '',
-			source: '𝐊𝐧𝐢𝐠𝐡𝐭𝐁𝐨𝐭'
+			title: ''
 		};
 	}
 
@@ -202,16 +201,15 @@ async function getKnightBotAudio(youtubeUrl) {
 		if (dlRes.buffer.length > 1024 && !isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
 			return {
 				buffer: dlRes.buffer,
-				title: extractTitleFromPayload(parsed),
-				source: '𝐊𝐧𝐢𝐠𝐡𝐭𝐁𝐨𝐭'
+				title: extractTitleFromPayload(parsed)
 			};
 		}
 	}
 
-	throw new Error('KnightBot API returned no valid audio or download URL');
+	throw new Error('Primary audio provider returned no valid audio or download URL');
 }
 
-async function fetchUrlEndpoint(name, sourceLabel, templateUrl, youtubeUrl) {
+async function fetchUrlEndpoint(name, templateUrl, youtubeUrl) {
 	const apiUrl = templateUrl.replace('{url}', encodeURIComponent(youtubeUrl));
 	const res = await tryRequest(() => axios.get(apiUrl, AXIOS_DEFAULTS));
 	const download = extractUrlFromPayload(res?.data);
@@ -220,8 +218,7 @@ async function fetchUrlEndpoint(name, sourceLabel, templateUrl, youtubeUrl) {
 		if (dlRes.buffer.length > 1024 && !isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
 			return {
 				buffer: dlRes.buffer,
-				title: extractTitleFromPayload(res?.data),
-				source: sourceLabel
+				title: extractTitleFromPayload(res?.data)
 			};
 		}
 	}
@@ -301,21 +298,19 @@ function cleanupTempAudioFiles() {
 
 async function resolveSongAudio(video, targetMode = 'mp3') {
 	const sources = [
-		{ name: 'KnightBot', run: () => getKnightBotAudio(video.url) },
+		{ name: 'Primary', run: () => getKnightBotAudio(video.url) },
 		{
-			name: 'EliteProTech',
+			name: 'Fallback-1',
 			run: () => fetchUrlEndpoint(
-				'EliteProTech',
-				'𝐄𝐥𝐢𝐭𝐞𝐏𝐫𝐨𝐓𝐞𝐜𝐡',
+				'Fallback-1',
 				'https://eliteprotech-apis.zone.id/ytdown?url={url}&format=mp3',
 				video.url
 			)
 		},
 		{
-			name: 'Okatsu',
+			name: 'Fallback-2',
 			run: () => fetchUrlEndpoint(
-				'Okatsu',
-				'𝐎𝐤𝐚𝐭𝐬𝐮',
+				'Fallback-2',
 				'https://okatsu-rolezapiiz.vercel.app/downloader/ytmp3?url={url}',
 				video.url
 			)
@@ -333,7 +328,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 		} catch (sourceErr) {
 			const statusCode = sourceErr?.response?.status || sourceErr?.status;
 			if (statusCode === 451) {
-				console.log(`[SONG] Download blocked (451) from ${source.name}, trying next source...`);
+				console.log(`[SONG] Download blocked (451) on ${source.name}, trying next provider...`);
 			} else {
 				console.log(`[SONG] ${source.name} failed:`, sourceErr?.message || sourceErr);
 			}
@@ -398,8 +393,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 		title,
 		duration: video.timestamp || 'N/A',
 		thumbnail: video.thumbnail || '',
-		url: video.url,
-		source: audioResult.source || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃'
+		url: video.url
 	};
 }
 
@@ -509,9 +503,9 @@ async function handleSongReply(sock, chatId, message) {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
 					'🎧 𝐌𝐏𝟑 𝐀𝐮𝐝𝐢𝐨 𝐃𝐞𝐥𝐢𝐯𝐞𝐫𝐞𝐝',
-					`𝐓𝐫𝐚𝐜𝐤   : ${audioInfo.title}`,
-					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${audioInfo.duration}`,
-					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`
+					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
+					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
 				], '🎧 𝐀𝐔𝐃𝐈𝐎 𝐏𝐋𝐀𝐘𝐄𝐑')
 			}, { quoted: message });
 
@@ -529,9 +523,9 @@ async function handleSongReply(sock, chatId, message) {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
 					'💿 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 𝐒𝐚𝐯𝐞𝐝',
-					`𝐓𝐫𝐚𝐜𝐤   : ${audioInfo.title}`,
-					`𝐅𝐢𝐥𝐞     : ${audioInfo.fileName}`,
-					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`
+					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`𝐅𝐢𝐥𝐞         : ${audioInfo.fileName}`,
+					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
 				], '💿 𝐌𝐔𝐒𝐈𝐂 𝐕𝐀𝐔𝐋𝐓')
 			}, { quoted: message });
 
@@ -550,9 +544,9 @@ async function handleSongReply(sock, chatId, message) {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
 					'🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐍𝐨𝐭𝐞 𝐏𝐥𝐚𝐲𝐞𝐝',
-					`𝐓𝐫𝐚𝐜𝐤   : ${audioInfo.title}`,
-					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${audioInfo.duration}`,
-					`𝐒𝐨𝐮𝐫𝐜𝐞 : ${audioInfo.source}`
+					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
+					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
 				], '🎙️ 𝐕𝐎𝐈𝐂𝐄 𝐍𝐎𝐓𝐄')
 			}, { quoted: message });
 
@@ -600,7 +594,6 @@ async function songCommand(sock, chatId, message) {
 		const rawText = getMessageText(message);
 		const trimmed = rawText.trim();
 
-		// If user sends 1, 2, or 3, check active Song menu selections first
 		const choice = normalizeChoiceNumber(trimmed);
 		if (['1', '2', '3'].includes(choice)) {
 			const handled = await handleSongReply(sock, chatId, message);
