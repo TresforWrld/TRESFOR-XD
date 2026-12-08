@@ -118,6 +118,7 @@ const facebookCommand = require('./commands/facebook');
 const spotifyCommand = require('./commands/spotify');
 const playCommand = require('./commands/play');
 const tiktokCommand = require('./commands/tiktok');
+const { handleTikTokReply } = require('./commands/tiktok');
 const songCommand = require('./commands/song');
 const aiCommand = require('./commands/ai');
 const urlCommand = require('./commands/url');
@@ -155,8 +156,8 @@ const channelInfo = {
         forwardingScore: 1,
         isForwarded: true,
         forwardedNewsletterMessageInfo: {
-            newsletterJid: '120363425106878578@newsletter',
-            newsletterName: 'Tresfor Wrld',
+            newsletterJid: '',
+            newsletterName: '',
             serverMessageId: -1
         }
     }
@@ -252,6 +253,14 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 });
             }
             return;
+        }
+
+        // Check TikTok menu selection (1 = Video mp4, 2 = Audio mp3, 3 = Mp4 file/doc)
+        if (['1', '2', '3'].includes(userMessage)) {
+            const handledTikTok = await handleTikTokReply(sock, chatId, message);
+            if (handledTikTok) {
+                return;
+            }
         }
 
         // First check if it's a game move
