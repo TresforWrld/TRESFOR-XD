@@ -1,5 +1,71 @@
 const fetch = require('node-fetch');
 
+const LANGUAGES = {
+    en: 'English',
+    fr: 'French',
+    es: 'Spanish',
+    de: 'German',
+    it: 'Italian',
+    pt: 'Portuguese',
+    ru: 'Russian',
+    ja: 'Japanese',
+    ko: 'Korean',
+    zh: 'Chinese',
+    ar: 'Arabic',
+    hi: 'Hindi',
+    sw: 'Swahili',
+    zu: 'Zulu',
+    xh: 'Xhosa',
+    af: 'Afrikaans',
+    nl: 'Dutch',
+    tr: 'Turkish',
+    pl: 'Polish',
+    sv: 'Swedish',
+    no: 'Norwegian',
+    da: 'Danish',
+    fi: 'Finnish',
+    el: 'Greek',
+    he: 'Hebrew',
+    th: 'Thai',
+    vi: 'Vietnamese',
+    id: 'Indonesian',
+    ms: 'Malay',
+    bn: 'Bengali',
+    ur: 'Urdu',
+    fa: 'Persian',
+    uk: 'Ukrainian',
+    cs: 'Czech',
+    ro: 'Romanian',
+    hu: 'Hungarian'
+};
+
+function normalizeLanguage(input = '') {
+    const raw = String(input).trim().toLowerCase();
+    if (!raw) return { code: '', name: '' };
+
+    if (LANGUAGES[raw]) {
+        return { code: raw, name: LANGUAGES[raw] };
+    }
+
+    const byName = Object.entries(LANGUAGES).find(
+        ([, langName]) => langName.toLowerCase() === raw
+    );
+    if (byName) {
+        return { code: byName[0], name: byName[1] };
+    }
+
+    return { code: raw, name: raw.toUpperCase() };
+}
+
+function buildLanguageKeyLines() {
+    const entries = Object.entries(LANGUAGES).map(([code, name]) => `${code}=${name}`);
+    const lines = [];
+    for (let i = 0; i < entries.length; i += 3) {
+        lines.push(entries.slice(i, i + 3).join(' | '));
+    }
+    return lines;
+}
+
 function formatTranslateBanner(lines) {
     const body = lines.map((line) => `✩ ${line}`).join('\n');
     return `
@@ -44,7 +110,7 @@ async function handleTranslateCommand(sock, chatId, message, match) {
 
         const rawMatch = String(match || '').trim();
         let textToTranslate = '';
-        let lang = '';
+        let langInput = '';
 
         const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
         if (quotedMessage) {
@@ -54,22 +120,23 @@ async function handleTranslateCommand(sock, chatId, message, match) {
                 quotedMessage.videoMessage?.caption ||
                 '';
 
-            lang = rawMatch;
+            langInput = rawMatch;
         } else {
             const args = rawMatch ? rawMatch.split(/\s+/) : [];
             if (args.length < 2) {
                 return sock.sendMessage(chatId, {
                     text: formatTranslateBanner([
                         '𝐓𝐫𝐚𝐧𝐬𝐥𝐚𝐭𝐨𝐫 🌐',
-                        '𝐑𝐞𝐩𝐥𝐲: .translate <lang> 𝐨𝐫 .trt <lang>',
-                        '𝐃𝐢𝐫𝐞𝐜𝐭: .translate <text> <lang> 𝐨𝐫 .trt <text> <lang>',
-                        '𝐄𝐱𝐚𝐦𝐩𝐥𝐞: .translate hello fr',
-                        '𝐂𝐨𝐝𝐞𝐬: fr, es, de, it, pt, ru, ja, ko, zh, ar, hi'
+                        '𝐑𝐞𝐩𝐥𝐲: .translat <code/lang> 𝐨𝐫 .translate <code/lang>',
+                        '𝐃𝐢𝐫𝐞𝐜𝐭: .translat <text> <code/lang>',
+                        '𝐄𝐱𝐚𝐦𝐩𝐥𝐞: .translat hello sw',
+                        '𝐊𝐞𝐲 :',
+                        ...buildLanguageKeyLines()
                     ])
                 }, { quoted: message });
             }
 
-            lang = args.pop();
+            langInput = args.pop();
             textToTranslate = args.join(' ');
         }
 
@@ -82,16 +149,18 @@ async function handleTranslateCommand(sock, chatId, message, match) {
             }, { quoted: message });
         }
 
-        if (!lang) {
+        if (!langInput) {
             return sock.sendMessage(chatId, {
                 text: formatTranslateBanner([
-                    '❌ 𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐭𝐚𝐫𝐠𝐞𝐭 𝐥𝐚𝐧𝐠𝐮𝐚𝐠𝐞 𝐜𝐨𝐝𝐞.',
-                    '𝐄𝐱𝐚𝐦𝐩𝐥𝐞: .translate fr (𝐰𝐡𝐞𝐧 𝐫𝐞𝐩𝐥𝐲𝐢𝐧𝐠)'
+                    '❌ 𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐭𝐚𝐫𝐠𝐞𝐭 𝐥𝐚𝐧𝐠𝐮𝐚𝐠𝐞.',
+                    '𝐄𝐱𝐚𝐦𝐩𝐥𝐞: .translat sw (𝐰𝐡𝐞𝐧 𝐫𝐞𝐩𝐥𝐲𝐢𝐧𝐠)',
+                    '𝐊𝐞𝐲 :',
+                    ...buildLanguageKeyLines()
                 ])
             }, { quoted: message });
         }
 
-        const targetLang = lang.toLowerCase();
+        const { code: targetLang, name: targetLangName } = normalizeLanguage(langInput);
         let translatedText = null;
         let usedSource = '';
 
@@ -164,7 +233,7 @@ async function handleTranslateCommand(sock, chatId, message, match) {
 
         await sock.sendMessage(chatId, {
             text: formatTranslateBanner([
-                `𝐋𝐚𝐧𝐠   : ${targetLang}`,
+                `𝐋𝐚𝐧𝐠   : ${targetLangName} (${targetLang})`,
                 `𝐄𝐧𝐠𝐢𝐧𝐞 : ${usedSource}`,
                 `𝐓𝐞𝐱𝐭   : ${translatedText}`
             ])
@@ -177,8 +246,8 @@ async function handleTranslateCommand(sock, chatId, message, match) {
         await sock.sendMessage(chatId, {
             text: formatTranslateBanner([
                 '❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐭𝐫𝐚𝐧𝐬𝐥𝐚𝐭𝐞 𝐭𝐞𝐱𝐭.',
-                '𝐑𝐞𝐩𝐥𝐲: .translate <lang> 𝐨𝐫 .trt <lang>',
-                '𝐃𝐢𝐫𝐞𝐜𝐭: .translate <text> <lang> 𝐨𝐫 .trt <text> <lang>'
+                '𝐑𝐞𝐩𝐥𝐲: .translat <code/lang> 𝐨𝐫 .translate <code/lang>',
+                '𝐃𝐢𝐫𝐞𝐜𝐭: .translat <text> <code/lang>'
             ])
         }, {
             quoted: message
