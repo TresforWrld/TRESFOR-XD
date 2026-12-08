@@ -10,15 +10,20 @@ const axios = require('axios');
 const { sleep } = require('../lib/myfunc');
 const settings = require('../settings');
 
-const NEWSLETTER_CONTEXT = {
-    forwardingScore: 1,
-    isForwarded: true,
-    forwardedNewsletterMessageInfo: {
-        newsletterJid: '',
-        newsletterName: '',
-        serverMessageId: -1
-    }
-};
+function buildNewsletterContext() {
+    const jid = String(settings?.newsletterJid || '').trim();
+    const name = String(settings?.newsletterName || '').trim();
+    if (!jid || !name) return undefined;
+    return {
+        forwardingScore: 1,
+        isForwarded: true,
+        forwardedNewsletterMessageInfo: {
+            newsletterJid: jid,
+            newsletterName: name,
+            serverMessageId: -1
+        }
+    };
+}
 
 function formatPairBanner(lines, headerTag = '🔗 𝐖𝐇𝐀𝐓𝐒𝐀𝐏𝐏 𝐏𝐀𝐈𝐑𝐈𝐍𝐆') {
     const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
@@ -35,14 +40,10 @@ ${body}
 }
 
 function sendPairMessage(sock, chatId, lines, headerTag, quoted) {
-    return sock.sendMessage(
-        chatId,
-        {
-            text: formatPairBanner(lines, headerTag),
-            contextInfo: NEWSLETTER_CONTEXT
-        },
-        quoted ? { quoted } : undefined
-    );
+    const contextInfo = buildNewsletterContext();
+    const payload = { text: formatPairBanner(lines, headerTag) };
+    if (contextInfo) payload.contextInfo = contextInfo;
+    return sock.sendMessage(chatId, payload, quoted ? { quoted } : undefined);
 }
 
 function normalizeQueryString(q) {
@@ -63,10 +64,9 @@ function normalizePairingCode(rawCode) {
     return rawCode.replace(/[^A-Za-z0-9-]/g, '').trim().toUpperCase();
 }
 
-// --- Generate Pairing Code via Socket or Fallback Endpoint ---
 async function requestPairCodeForNumber(sock, number) {
-    // 1) Direct Baileys socket pairing code request
-    if (typeof sock?.requestPairingCode === 'function') {
+    // 1) Direct Baileys socket pairing code request (works on unregistered sockets)
+    if (typeof sock?.requestPairingCode === 'function' && !sock?.authState?.creds?.registered) {
         const customCode = settings?.customPairingCode
             ? String(settings.customPairingCode).replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase()
             : undefined;
@@ -76,12 +76,10 @@ async function requestPairCodeForNumber(sock, number) {
             : await sock.requestPairingCode(number);
 
         const cleanCode = normalizePairingCode(code);
-        if (cleanCode) {
-            return cleanCode;
-        }
+        if (cleanCode) return cleanCode;
     }
 
-    // 2) Optional fallback API if configured in settings.pairApiUrl
+    // 2) Fallback API if configured in settings.pairApiUrl
     const fallbackBase = typeof settings?.pairApiUrl === 'string' ? settings.pairApiUrl.trim() : '';
     if (fallbackBase) {
         const sep = fallbackBase.includes('?') ? '&' : '?';
@@ -99,12 +97,10 @@ async function requestPairCodeForNumber(sock, number) {
         }
 
         const cleanCode = normalizePairingCode(rawCode);
-        if (cleanCode) {
-            return cleanCode;
-        }
+        if (cleanCode) return cleanCode;
     }
 
-    throw new Error('Could not generate pairing code');
+    throw new Error('Pairing requires an unregistered socket or a configured settings.pairApiUrl');
 }
 
 async function pairCommand(sock, chatId, message, q) {
