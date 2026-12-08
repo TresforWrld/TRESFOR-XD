@@ -2,6 +2,8 @@ const { handleWelcome } = require('../lib/welcome');
 const { isWelcomeOn, getWelcome } = require('../lib/index');
 const { channelInfo } = require('../lib/messageConfig');
 const fetch = require('node-fetch');
+const fs = require('fs');
+const path = require('path');
 
 const SPICY_LINES = [
     "𝐍𝐞𝐰 𝐞𝐧𝐞𝐫𝐠𝐲 𝐣𝐮𝐬𝐭 𝐞𝐧𝐭𝐞𝐫𝐞𝐝 — 𝐭𝐫𝐲 𝐭𝐨 𝐤𝐞𝐞𝐩 𝐮𝐩. 🔥",
@@ -10,13 +12,13 @@ const SPICY_LINES = [
     "𝐅𝐫𝐞𝐬𝐡 𝐟𝐚𝐜𝐞 𝐨𝐧 𝐭𝐡𝐞 𝐛𝐨𝐚𝐫𝐝 — 𝐦𝐚𝐤𝐞 𝐲𝐨𝐮𝐫 𝐞𝐧𝐭𝐫𝐚𝐧𝐜𝐞 𝐜𝐨𝐮𝐧𝐭. ⚡"
 ];
 
-function formatWelcomeBanner({ displayName, groupName, memberCount, timeString, groupDesc, spicyLine }) {
+function formatWelcomeBanner({ mentionTag, displayName, groupName, memberCount, timeString, groupDesc, spicyLine }) {
     return `
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
 ┗━━━━━━━━━━━━━❥❥❥
 
-✩ 𝐖𝐞𝐥𝐜𝐨𝐦𝐞  : @${displayName} 👋
+✩ 𝐖𝐞𝐥𝐜𝐨𝐦𝐞  : ${mentionTag} (${displayName}) 👋
 ✩ 𝐆𝐫𝐨𝐮𝐩    : ${groupName}
 ✩ 𝐌𝐞𝐦𝐛𝐞𝐫𝐬  : #${memberCount}
 ✩ 𝐓𝐢𝐦𝐞     : ${timeString} ⏰
@@ -42,6 +44,12 @@ ${body}
 `.trim();
 }
 
+function isGenericDefaultWelcome(customMessage) {
+    if (!customMessage) return true;
+    const normalized = customMessage.trim().toLowerCase();
+    return normalized === 'welcome {user} to {group}! 🎉' || normalized === 'welcome {user} to {group}!';
+}
+
 function buildWelcomeImageUrls({ displayName, groupName, memberCount, profilePicUrl }) {
     const encUser = encodeURIComponent(displayName);
     const encGroup = encodeURIComponent(groupName);
@@ -49,27 +57,49 @@ function buildWelcomeImageUrls({ displayName, groupName, memberCount, profilePic
     const encCount = encodeURIComponent(memberCount);
 
     return [
+        `https://api.some-random-api.com/welcome/img/2/gaming3?type=join&textcolor=cyan&username=${encUser}&guildName=${encGroup}&memberCount=${encCount}&avatar=${encAvatar}`,
         `https://popcat.xyz/api/welcomecard?background=https://i.ibb.co/4g5wJ2F/neon-grid.jpg&text1=${encUser}&text2=${encGroup}&text3=Member%20%23${encCount}&avatar=${encAvatar}`,
-        `https://api.some-random-api.com/welcome/img/2/gaming3?type=join&textcolor=cyan&username=${encUser}&guildName=${encGroup}&memberCount=${encCount}&avatar=${encAvatar}`
+        profilePicUrl
     ];
 }
 
-async function fetchWelcomeImageBuffer(urls) {
+async function fetchValidImageBuffer(urls) {
     for (const url of urls) {
         try {
-            const response = await fetch(url);
-            if (response.ok) {
-                return await response.buffer();
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 8000);
+
+            const response = await fetch(url, { signal: controller.signal });
+            clearTimeout(timeout);
+
+            if (!response.ok) continue;
+
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
+            if (!contentType.startsWith('image/')) continue;
+
+            const arrayBuffer = await response.arrayBuffer();
+            const buffer = Buffer.from(arrayBuffer);
+
+            // Ensure it is a non-trivial image buffer (not empty or a tiny error GIF/HTML)
+            if (buffer.length > 512) {
+                return buffer;
             }
         } catch (_) {
-            // Try next image endpoint
+            // Try next URL
         }
     }
+
+    // Local fallback image if present in ../assets
+    const localFallback = path.join(__dirname, '../assets/bot_image.jpg');
+    if (fs.existsSync(localFallback)) {
+        const buf = fs.readFileSync(localFallback);
+        if (buf.length > 0) return buf;
+    }
+
     return null;
 }
 
 async function welcomeCommand(sock, chatId, message, match) {
-    // Check if it's a group
     if (!chatId.endsWith('@g.us')) {
         await sock.sendMessage(chatId, {
             text: formatSimpleBanner(['𝐓𝐡𝐢𝐬 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 𝐜𝐚𝐧 𝐨𝐧𝐥𝐲 𝐛𝐞 𝐮𝐬𝐞𝐝 𝐢𝐧 𝐠𝐫𝐨𝐮𝐩𝐬.'])
@@ -77,7 +107,6 @@ async function welcomeCommand(sock, chatId, message, match) {
         return;
     }
 
-    // Extract match from message
     const text = message.message?.conversation ||
         message.message?.extendedTextMessage?.text || '';
     const matchText = text.split(' ').slice(1).join(' ');
@@ -86,50 +115,44 @@ async function welcomeCommand(sock, chatId, message, match) {
 }
 
 async function handleJoinEvent(sock, id, participants) {
-    // Check if welcome is enabled for this group
     const isWelcomeEnabled = await isWelcomeOn(id);
     if (!isWelcomeEnabled) return;
 
-    // Get custom welcome message
     const customMessage = await getWelcome(id);
-
-    // Get group metadata
     const groupMetadata = await sock.groupMetadata(id);
     const groupName = groupMetadata.subject;
     const groupDesc = groupMetadata.desc || 'No description available';
     const memberCount = groupMetadata.participants.length;
 
-    // Send welcome message for each new participant
     for (const participant of participants) {
-        try {
-            // Handle case where participant might be an object or not a string
-            const participantString = typeof participant === 'string'
-                ? participant
-                : (participant.id || participant.toString());
-            const user = participantString.split('@')[0];
+        const participantString = typeof participant === 'string'
+            ? participant
+            : (participant.id || participant.toString());
+        const userNumber = participantString.split('@')[0];
+        const mentionTag = `@${userNumber}`;
 
-            // Get user's display name
-            let displayName = user;
+        try {
+            let displayName = userNumber;
             try {
-                const contact = await sock.getBusinessProfile(participantString);
-                if (contact && contact.name) {
-                    displayName = contact.name;
+                const groupParticipants = groupMetadata.participants || [];
+                const userParticipant = groupParticipants.find(p => p.id === participantString);
+                if (userParticipant && (userParticipant.name || userParticipant.notify)) {
+                    displayName = userParticipant.name || userParticipant.notify;
                 } else {
-                    const groupParticipants = groupMetadata.participants;
-                    const userParticipant = groupParticipants.find(p => p.id === participantString);
-                    if (userParticipant && userParticipant.name) {
-                        displayName = userParticipant.name;
+                    const contact = await sock.getBusinessProfile(participantString);
+                    if (contact && contact.name) {
+                        displayName = contact.name;
                     }
                 }
-            } catch (nameError) {
-                console.log('Could not fetch display name, using phone number');
+            } catch (_) {
+                // Keep phone number fallback
             }
 
-            // Process custom message with variables
             let finalMessage;
-            if (customMessage) {
+            if (!isGenericDefaultWelcome(customMessage)) {
                 finalMessage = customMessage
-                    .replace(/{user}/g, `@${displayName}`)
+                    .replace(/{user}/g, mentionTag)
+                    .replace(/{name}/g, displayName)
                     .replace(/{group}/g, groupName)
                     .replace(/{members}/g, `#${memberCount}`)
                     .replace(/{description}/g, groupDesc);
@@ -147,6 +170,7 @@ async function handleJoinEvent(sock, id, participants) {
                 const spicyLine = SPICY_LINES[Math.floor(Math.random() * SPICY_LINES.length)];
 
                 finalMessage = formatWelcomeBanner({
+                    mentionTag,
                     displayName,
                     groupName,
                     memberCount,
@@ -156,66 +180,47 @@ async function handleJoinEvent(sock, id, participants) {
                 });
             }
 
-            // Try to send with image first (always try images)
+            let profilePicUrl = 'https://img.pyrocdn.com/dbKUgahg.png';
             try {
-                let profilePicUrl = `https://img.pyrocdn.com/dbKUgahg.png`;
-                try {
-                    const profilePic = await sock.profilePictureUrl(participantString, 'image');
-                    if (profilePic) {
-                        profilePicUrl = profilePic;
-                    }
-                } catch (profileError) {
-                    console.log('Could not fetch profile picture, using default');
+                const profilePic = await sock.profilePictureUrl(participantString, 'image');
+                if (profilePic) {
+                    profilePicUrl = profilePic;
                 }
-
-                const imageUrls = buildWelcomeImageUrls({
-                    displayName,
-                    groupName,
-                    memberCount,
-                    profilePicUrl
-                });
-
-                const imageBuffer = await fetchWelcomeImageBuffer(imageUrls);
-                if (imageBuffer) {
-                    await sock.sendMessage(id, {
-                        image: imageBuffer,
-                        caption: finalMessage,
-                        mentions: [participantString],
-                        ...channelInfo
-                    });
-                    continue; // Skip to next participant
-                }
-            } catch (imageError) {
-                console.log('Image generation failed, falling back to text');
+            } catch (_) {
+                // Use default avatar
             }
 
-            // Send text message (either custom message or fallback)
-            await sock.sendMessage(id, {
-                text: finalMessage,
-                mentions: [participantString],
-                ...channelInfo
+            const imageUrls = buildWelcomeImageUrls({
+                displayName,
+                groupName,
+                memberCount,
+                profilePicUrl
             });
+
+            const imageBuffer = await fetchValidImageBuffer(imageUrls);
+
+            if (imageBuffer) {
+                await sock.sendMessage(id, {
+                    image: imageBuffer,
+                    caption: finalMessage,
+                    mentions: [participantString],
+                    ...channelInfo
+                });
+            } else {
+                await sock.sendMessage(id, {
+                    text: finalMessage,
+                    mentions: [participantString],
+                    ...channelInfo
+                });
+            }
         } catch (error) {
             console.error('Error sending welcome message:', error);
-            const participantString = typeof participant === 'string'
-                ? participant
-                : (participant.id || participant.toString());
-            const user = participantString.split('@')[0];
 
-            let fallbackMessage;
-            if (customMessage) {
-                fallbackMessage = customMessage
-                    .replace(/{user}/g, `@${user}`)
-                    .replace(/{group}/g, groupName)
-                    .replace(/{members}/g, `#${memberCount}`)
-                    .replace(/{description}/g, groupDesc);
-            } else {
-                fallbackMessage = formatSimpleBanner([
-                    `𝐖𝐞𝐥𝐜𝐨𝐦𝐞 : @${user}`,
-                    `𝐆𝐫𝐨𝐮𝐩   : ${groupName}`,
-                    `𝐌𝐞𝐦𝐛𝐞𝐫𝐬 : #${memberCount}`
-                ]);
-            }
+            const fallbackMessage = formatSimpleBanner([
+                `𝐖𝐞𝐥𝐜𝐨𝐦𝐞  : ${mentionTag}`,
+                `𝐆𝐫𝐨𝐮𝐩    : ${groupName}`,
+                `𝐌𝐞𝐦𝐛𝐞𝐫𝐬  : #${memberCount}`
+            ]);
 
             await sock.sendMessage(id, {
                 text: fallbackMessage,
