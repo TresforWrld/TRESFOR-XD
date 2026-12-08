@@ -2,6 +2,9 @@ const { ttdl } = require("ruhend-scraper");
 const axios = require("axios");
 
 const processedMessages = new Set();
+const pendingTikTokSelections = new Map();
+
+const SELECTION_TTL_MS = 3 * 60 * 1000;
 
 const AXIOS_DEFAULTS = {
     timeout: 20000,
@@ -25,12 +28,25 @@ ${body}
 `.trim();
 }
 
+function getMessageText(message) {
+    return (
+        message?.message?.conversation ||
+        message?.message?.extendedTextMessage?.text ||
+        message?.message?.imageMessage?.caption ||
+        message?.message?.videoMessage?.caption ||
+        ""
+    ).trim();
+}
+
+function getSenderId(message) {
+    return message?.key?.participant || message?.participant || message?.key?.remoteJid || "";
+}
+
 function detectVideoFormat(buffer) {
     if (!Buffer.isBuffer(buffer) || buffer.length < 1024) {
         return null;
     }
 
-    // Reject HTML or JSON error payloads disguised as binaries
     const headText = buffer.toString("utf8", 0, Math.min(256, buffer.length)).toLowerCase();
     if (
         headText.includes("<!doctype html") ||
@@ -41,13 +57,13 @@ function detectVideoFormat(buffer) {
         return null;
     }
 
-    // ISO Base Media File Format (MP4 / M4V / MOV) has 'ftyp' at bytes 4..8
+    // MP4 / ISO Base Media File Format has 'ftyp' at bytes 4..8
     const hasFtyp = buffer.length >= 8 && buffer.toString("ascii", 4, 8) === "ftyp";
     if (hasFtyp) {
         return { mimetype: "video/mp4", ext: "mp4" };
     }
 
-    // Matroska / WebM EBML header
+    // WebM EBML header
     const hexStart = buffer.toString("hex", 0, 4);
     if (hexStart === "1a45dfa3") {
         return { mimetype: "video/webm", ext: "webm" };
@@ -56,9 +72,26 @@ function detectVideoFormat(buffer) {
     return null;
 }
 
+function extractFromTikWM(data) {
+    const d = data?.data;
+    if (!d) return null;
+
+    const videoUrl = d.play || d.hdplay || d.wmplay || null;
+    if (!videoUrl) return null;
+
+    return {
+        videoUrl,
+        audioUrl: d.music || d.music_info?.play || null,
+        coverUrl: d.cover || d.origin_cover || d.ai_dynamic_cover || null,
+        title: d.title || "TikTok Video",
+        source: "𝐓𝐢𝐤𝐖𝐌"
+    };
+}
+
 function extractFromSiputzx(data) {
     if (!data?.status || !data?.data) return null;
     const d = data.data;
+
     const videoUrl =
         (Array.isArray(d.urls) && d.urls.find((u) => typeof u === "string" && /^https?:\/\//i.test(u))) ||
         d.video_url ||
@@ -71,22 +104,9 @@ function extractFromSiputzx(data) {
     return {
         videoUrl,
         audioUrl: d.music_url || d.audio_url || d.music || null,
-        title: d.metadata?.title || d.title || "TikTok Video"
-    };
-}
-
-function extractFromTikWM(data) {
-    const d = data?.data;
-    if (!d) return null;
-
-    // Prefer standard play URL first (most compatible with WhatsApp H.264/AAC)
-    const videoUrl = d.play || d.hdplay || d.wmplay || null;
-    if (!videoUrl) return null;
-
-    return {
-        videoUrl,
-        audioUrl: d.music || d.music_info?.play || null,
-        title: d.title || "TikTok Video"
+        coverUrl: d.cover || d.thumbnail || d.metadata?.cover || null,
+        title: d.metadata?.title || d.title || "TikTok Video",
+        source: "𝐒𝐢𝐩𝐮𝐭𝐳𝐱"
     };
 }
 
@@ -106,12 +126,14 @@ function extractFromTiklyDown(data) {
     return {
         videoUrl,
         audioUrl: result.music?.play_url || result.audio || null,
-        title: result.title || "TikTok Video"
+        coverUrl: result.cover || result.thumbnail || result.video?.cover || null,
+        title: result.title || "TikTok Video",
+        source: "𝐓𝐢𝐤𝐥𝐲𝐃𝐨𝐰𝐧"
     };
 }
 
 async function resolveTikTokMedia(url) {
-    // 1. TikWM API (usually serves clean MP4 streams)
+    // 1. TikWM API
     try {
         const res = await axios.post(
             "https://www.tikwm.com/api/",
@@ -125,7 +147,7 @@ async function resolveTikTokMedia(url) {
             }
         );
         const parsed = extractFromTikWM(res.data);
-        if (parsed?.videoUrl) return { ...parsed, source: "𝐓𝐢𝐤𝐖𝐌" };
+        if (parsed?.videoUrl) return parsed;
     } catch (err) {
         console.error(`[TIKTOK] TikWM failed: ${err.message}`);
     }
@@ -137,7 +159,7 @@ async function resolveTikTokMedia(url) {
             AXIOS_DEFAULTS
         );
         const parsed = extractFromSiputzx(res.data);
-        if (parsed?.videoUrl) return { ...parsed, source: "𝐒𝐢𝐩𝐮𝐭𝐳𝐱" };
+        if (parsed?.videoUrl) return parsed;
     } catch (err) {
         console.error(`[TIKTOK] Siputzx failed: ${err.message}`);
     }
@@ -149,42 +171,180 @@ async function resolveTikTokMedia(url) {
             AXIOS_DEFAULTS
         );
         const parsed = extractFromTiklyDown(res.data);
-        if (parsed?.videoUrl) return { ...parsed, source: "𝐓𝐢𝐤𝐥𝐲𝐃𝐨𝐰𝐧" };
+        if (parsed?.videoUrl) return parsed;
     } catch (err) {
         console.error(`[TIKTOK] TiklyDown failed: ${err.message}`);
+    }
+
+    // 4. ruhend-scraper fallback
+    try {
+        const downloadData = await ttdl(url);
+        const items = downloadData?.data || [];
+        if (Array.isArray(items) && items.length > 0) {
+            const firstVideo = items.find(
+                (item) => item?.url && (/\.(mp4|mov|avi|mkv|webm)$/i.test(item.url) || item.type === "video")
+            );
+            const firstImage = items.find((item) => item?.url);
+            if (firstVideo?.url) {
+                return {
+                    videoUrl: firstVideo.url,
+                    audioUrl: null,
+                    coverUrl: firstImage?.url || null,
+                    title: downloadData?.title || "TikTok Video",
+                    source: "𝐓𝐓𝐃𝐋"
+                };
+            }
+        }
+    } catch (err) {
+        console.error(`[TIKTOK] ttdl failed: ${err.message}`);
     }
 
     return null;
 }
 
-async function sendVideoWithWhatsAppFallback(sock, chatId, message, videoBuffer, formatInfo, caption) {
-    // Attempt 1: Standard WhatsApp video message
-    try {
+async function downloadBuffer(url, timeout = 60000, maxBytes = 100 * 1024 * 1024) {
+    const response = await axios.get(url, {
+        responseType: "arraybuffer",
+        timeout,
+        maxContentLength: maxBytes,
+        maxBodyLength: maxBytes,
+        headers: {
+            "User-Agent": AXIOS_DEFAULTS.headers["User-Agent"],
+            "Accept": "*/*",
+            "Referer": "https://www.tiktok.com/"
+        }
+    });
+    return Buffer.from(response.data);
+}
+
+function getSelectionKey(chatId, senderId) {
+    return `${chatId}::${senderId || "default"}`;
+}
+
+function pruneExpiredSelections() {
+    const now = Date.now();
+    for (const [key, entry] of pendingTikTokSelections.entries()) {
+        if (now - entry.createdAt > SELECTION_TTL_MS) {
+            pendingTikTokSelections.delete(key);
+        }
+    }
+}
+
+async function handleTikTokReply(sock, chatId, message) {
+    pruneExpiredSelections();
+
+    const body = getMessageText(message);
+    if (!["1", "2", "3"].includes(body)) {
+        return false;
+    }
+
+    const senderId = getSenderId(message);
+    const quotedStanzaId =
+        message?.message?.extendedTextMessage?.contextInfo?.stanzaId || null;
+
+    const key = getSelectionKey(chatId, senderId);
+    let selection = pendingTikTokSelections.get(key);
+
+    // Fallback match by quoted menu message ID in case participant JID differs
+    if (!selection && quotedStanzaId) {
+        for (const [entryKey, entryVal] of pendingTikTokSelections.entries()) {
+            if (entryKey.startsWith(`${chatId}::`) && entryVal.menuMessageId === quotedStanzaId) {
+                selection = entryVal;
+                pendingTikTokSelections.delete(entryKey);
+                break;
+            }
+        }
+    } else if (selection) {
+        pendingTikTokSelections.delete(key);
+    }
+
+    if (!selection) {
+        return false;
+    }
+
+    const { mediaInfo } = selection;
+    const caption = formatTikTokBanner([
+        `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
+        `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
+        "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
+    ]);
+
+    if (message?.key) {
+        await sock.sendMessage(chatId, {
+            react: { text: "⏳", key: message.key }
+        });
+    }
+
+    if (body === "1") {
+        // 1. Video mp4 (attached caption to video message)
+        const videoBuffer = await downloadBuffer(mediaInfo.videoUrl, 60000);
+        const formatInfo = detectVideoFormat(videoBuffer);
+        if (!formatInfo) {
+            throw new Error("Downloaded video is not a valid MP4 or WebM container");
+        }
+
         await sock.sendMessage(chatId, {
             video: videoBuffer,
             mimetype: formatInfo.mimetype,
-            fileName: `tiktok.${formatInfo.ext}`
+            fileName: `tiktok.${formatInfo.ext}`,
+            caption
         }, { quoted: message });
 
-        await sock.sendMessage(chatId, { text: caption }, { quoted: message });
         return true;
-    } catch (videoSendErr) {
-        console.error(`[TIKTOK] Standard video send failed: ${videoSendErr.message}`);
     }
 
-    // Attempt 2: Send as document so WhatsApp doesn't reject unusual MP4 atoms/codecs
-    try {
+    if (body === "2") {
+        // 2. Audio mp3 only
+        if (!mediaInfo.audioUrl) {
+            await sock.sendMessage(chatId, {
+                text: formatTikTokBanner([
+                    "❌ 𝐍𝐨 𝐚𝐮𝐝𝐢𝐨 𝐭𝐫𝐚𝐜𝐤 𝐟𝐨𝐮𝐧𝐝 𝐟𝐨𝐫 𝐭𝐡𝐢𝐬 𝐓𝐢𝐤𝐓𝐨𝐤."
+                ])
+            }, { quoted: message });
+            return true;
+        }
+
+        const audioBuffer = await downloadBuffer(mediaInfo.audioUrl, 30000, 30 * 1024 * 1024);
+        if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length < 1024) {
+            throw new Error("Downloaded audio buffer is empty or invalid");
+        }
+
+        await sock.sendMessage(chatId, {
+            audio: audioBuffer,
+            mimetype: "audio/mpeg",
+            fileName: "tiktok-audio.mp3"
+        }, { quoted: message });
+
+        await sock.sendMessage(chatId, {
+            text: formatTikTokBanner([
+                "🎵 𝐓𝐢𝐤𝐓𝐨𝐤 𝐀𝐮𝐝𝐢𝐨 (𝐌𝐏𝟑)",
+                `𝐓𝐢𝐭𝐥𝐞 : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐀𝐮𝐝𝐢𝐨"}`,
+                "𝐁𝐲    : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
+            ])
+        }, { quoted: message });
+
+        return true;
+    }
+
+    if (body === "3") {
+        // 3. Mp4 file/doc (attached caption to document message)
+        const videoBuffer = await downloadBuffer(mediaInfo.videoUrl, 60000);
+        const formatInfo = detectVideoFormat(videoBuffer);
+        if (!formatInfo) {
+            throw new Error("Downloaded file is not a valid MP4 or WebM container");
+        }
+
         await sock.sendMessage(chatId, {
             document: videoBuffer,
             mimetype: formatInfo.mimetype,
             fileName: `tiktok.${formatInfo.ext}`,
             caption
         }, { quoted: message });
+
         return true;
-    } catch (docSendErr) {
-        console.error(`[TIKTOK] Document video fallback failed: ${docSendErr.message}`);
-        return false;
     }
+
+    return false;
 }
 
 async function tiktokCommand(sock, chatId, message) {
@@ -196,14 +356,16 @@ async function tiktokCommand(sock, chatId, message) {
             setTimeout(() => processedMessages.delete(msgId), 5 * 60 * 1000);
         }
 
-        const text =
-            message.message?.conversation ||
-            message.message?.extendedTextMessage?.text ||
-            message.message?.imageMessage?.caption ||
-            message.message?.videoMessage?.caption ||
-            "";
+        const text = getMessageText(message);
+        const trimmed = text.trim();
 
-        const url = text.trim().split(/\s+/).slice(1).join(" ").trim();
+        // If user is replying with 1, 2, or 3 to select from a pending TikTok menu
+        if (["1", "2", "3"].includes(trimmed)) {
+            const handled = await handleTikTokReply(sock, chatId, message);
+            if (handled) return;
+        }
+
+        const url = trimmed.split(/\s+/).slice(1).join(" ").trim();
 
         if (!url) {
             return await sock.sendMessage(chatId, {
@@ -237,116 +399,52 @@ async function tiktokCommand(sock, chatId, message) {
         }
 
         const mediaInfo = await resolveTikTokMedia(url);
+        if (!mediaInfo?.videoUrl) {
+            return await sock.sendMessage(chatId, {
+                text: formatTikTokBanner([
+                    "❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐟𝐞𝐭𝐜𝐡 𝐓𝐢𝐤𝐓𝐨𝐤 𝐦𝐞𝐝𝐢𝐚.",
+                    "𝐓𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐰𝐢𝐭𝐡 𝐚 𝐝𝐢𝐟𝐟𝐞𝐫𝐞𝐧𝐭 𝐥𝐢𝐧𝐤."
+                ])
+            }, { quoted: message });
+        }
 
-        if (mediaInfo?.videoUrl) {
+        const menuText = formatTikTokBanner([
+            "🎬 𝐓𝐢𝐤𝐓𝐨𝐤 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐌𝐞𝐧𝐮",
+            `𝐓𝐢𝐭𝐥𝐞 : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
+            "𝟏. 𝐕𝐢𝐝𝐞𝐨 𝐦𝐩𝟒",
+            "𝟐. 𝐀𝐮𝐝𝐢𝐨 𝐦𝐩𝟑",
+            "𝟑. 𝐌𝐩𝟒 𝐟𝐢𝐥𝐞/𝐝𝐨𝐜",
+            "𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 (𝟑 𝐦𝐢𝐧𝐬)"
+        ]);
+
+        let sentMenu = null;
+        if (mediaInfo.coverUrl) {
             try {
-                const videoResponse = await axios.get(mediaInfo.videoUrl, {
-                    responseType: "arraybuffer",
-                    timeout: 60000,
-                    maxContentLength: 100 * 1024 * 1024,
-                    maxBodyLength: 100 * 1024 * 1024,
-                    headers: {
-                        "User-Agent": AXIOS_DEFAULTS.headers["User-Agent"],
-                        "Accept": "video/mp4,video/*,*/*;q=0.9",
-                        "Referer": "https://www.tiktok.com/"
-                    }
-                });
-
-                const videoBuffer = Buffer.from(videoResponse.data);
-                const formatInfo = detectVideoFormat(videoBuffer);
-
-                if (!formatInfo) {
-                    throw new Error("Downloaded file is not a valid MP4 or WebM container");
+                const coverBuffer = await downloadBuffer(mediaInfo.coverUrl, 20000, 10 * 1024 * 1024);
+                if (Buffer.isBuffer(coverBuffer) && coverBuffer.length > 512) {
+                    sentMenu = await sock.sendMessage(chatId, {
+                        image: coverBuffer,
+                        caption: menuText
+                    }, { quoted: message });
                 }
-
-                const caption = formatTikTokBanner([
-                    `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
-                    `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
-                    "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
-                ]);
-
-                const sent = await sendVideoWithWhatsAppFallback(
-                    sock,
-                    chatId,
-                    message,
-                    videoBuffer,
-                    formatInfo,
-                    caption
-                );
-
-                if (!sent) {
-                    throw new Error("WhatsApp rejected video delivery");
-                }
-
-                if (mediaInfo.audioUrl) {
-                    try {
-                        const audioResponse = await axios.get(mediaInfo.audioUrl, {
-                            responseType: "arraybuffer",
-                            timeout: 30000,
-                            headers: {
-                                "User-Agent": AXIOS_DEFAULTS.headers["User-Agent"],
-                                "Referer": "https://www.tiktok.com/"
-                            }
-                        });
-                        const audioBuffer = Buffer.from(audioResponse.data);
-                        if (audioBuffer.length > 1024) {
-                            await sock.sendMessage(chatId, {
-                                audio: audioBuffer,
-                                mimetype: "audio/mpeg",
-                                fileName: "tiktok-audio.mp3"
-                            }, { quoted: message });
-                        }
-                    } catch (audioError) {
-                        console.error(`[TIKTOK] Audio download failed: ${audioError.message}`);
-                    }
-                }
-
-                return;
-            } catch (downloadError) {
-                console.error(`[TIKTOK] Buffer delivery failed: ${downloadError.message}`);
+            } catch (coverErr) {
+                console.error(`[TIKTOK] Cover preview download failed: ${coverErr.message}`);
             }
         }
 
-        // Fallback to ruhend-scraper ttdl
-        try {
-            const downloadData = await ttdl(url);
-            const items = downloadData?.data || [];
-            if (Array.isArray(items) && items.length > 0) {
-                for (let i = 0; i < Math.min(20, items.length); i++) {
-                    const media = items[i];
-                    if (!media?.url) continue;
-                    const isVideo = /\.(mp4|mov|avi|mkv|webm)$/i.test(media.url) || media.type === "video";
-                    if (isVideo) {
-                        await sock.sendMessage(chatId, {
-                            video: { url: media.url },
-                            mimetype: "video/mp4",
-                            caption: formatTikTokBanner([
-                                "𝐓𝐢𝐭𝐥𝐞 : 𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨",
-                                "𝐁𝐲    : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
-                            ])
-                        }, { quoted: message });
-                    } else {
-                        await sock.sendMessage(chatId, {
-                            image: { url: media.url },
-                            caption: formatTikTokBanner([
-                                "𝐓𝐢𝐭𝐥𝐞 : 𝐓𝐢𝐤𝐓𝐨𝐤 𝐌𝐞𝐝𝐢𝐚",
-                                "𝐁𝐲    : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
-                            ])
-                        }, { quoted: message });
-                    }
-                }
-                return;
-            }
-        } catch (ttdlError) {
-            console.error(`[TIKTOK] ttdl fallback failed: ${ttdlError.message}`);
+        if (!sentMenu) {
+            sentMenu = await sock.sendMessage(chatId, {
+                text: menuText
+            }, { quoted: message });
         }
 
-        return await sock.sendMessage(chatId, {
-            text: formatTikTokBanner([
-                "❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐓𝐢𝐤𝐓𝐨𝐤 𝐯𝐢𝐝𝐞𝐨.",
-                "𝐀𝐥𝐥 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐦𝐞𝐭𝐡𝐨𝐝𝐬 𝐟𝐚𝐢𝐥𝐞𝐝."
-            ])
-        }, { quoted: message });
+        const senderId = getSenderId(message);
+        const key = getSelectionKey(chatId, senderId);
+        pendingTikTokSelections.set(key, {
+            mediaInfo,
+            menuMessageId: sentMenu?.key?.id || null,
+            createdAt: Date.now()
+        });
     } catch (error) {
         console.error("[TIKTOK] Command Error:", error);
         await sock.sendMessage(chatId, {
@@ -358,3 +456,4 @@ async function tiktokCommand(sock, chatId, message) {
 }
 
 module.exports = tiktokCommand;
+module.exports.handleTikTokReply = handleTikTokReply;
