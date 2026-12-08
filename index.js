@@ -160,8 +160,8 @@ async function startXeonBotInc() {
                             forwardingScore: 1,
                             isForwarded: true,
                             forwardedNewsletterMessageInfo: {
-                                newsletterJid: '120363425106878578@newsletter',
-                                newsletterName: 'Tresfor Wrld',
+                                newsletterJid: '',
+                                newsletterName: '',
                                 serverMessageId: -1
                             }
                         }
