@@ -11,8 +11,68 @@ ${body}
 `.trim();
 }
 
+function toMentionJid(rawJid) {
+    if (!rawJid) return '';
+    const str = String(rawJid).trim();
+    if (!str) return '';
+
+    if (str.endsWith('@s.whatsapp.net') || str.endsWith('@lid')) {
+        return str;
+    }
+
+    const digits = str.split('@')[0].replace(/[^\d]/g, '');
+    return digits ? `${digits}@s.whatsapp.net` : str;
+}
+
 function getParticipantJid(participant) {
-    return participant?.phoneNumber || participant?.id || participant?.lid || '';
+    return toMentionJid(
+        participant?.phoneNumber ||
+        participant?.jid ||
+        participant?.id ||
+        participant?.lid ||
+        ''
+    );
+}
+
+async function resolveGroupOwnerJid(sock, chatId, groupMetadata, participants, groupAdmins) {
+    const superAdmin =
+        groupAdmins.find((p) => p?.admin === 'superadmin') ||
+        participants.find((p) => p?.admin === 'superadmin');
+
+    const rawCandidate =
+        groupMetadata?.owner ||
+        groupMetadata?.ownerPn ||
+        (superAdmin ? getParticipantJid(superAdmin) : '') ||
+        `${String(chatId).split('-')[0]}@s.whatsapp.net`;
+
+    let ownerJid = toMentionJid(rawCandidate);
+
+    // If owner resolved to a @lid and a matching participant has a phoneNumber or @s.whatsapp.net JID, prefer that
+    if (ownerJid.endsWith('@lid')) {
+        const lidUser = ownerJid.split('@')[0];
+        const matched = participants.find((p) => {
+            const pLid = String(p?.lid || '').split('@')[0];
+            const pId = String(p?.id || '').split('@')[0];
+            return pLid === lidUser || pId === lidUser;
+        });
+
+        if (matched) {
+            const preferred = toMentionJid(matched.phoneNumber || matched.jid || matched.id || ownerJid);
+            if (preferred) ownerJid = preferred;
+        }
+    }
+
+    // Optional Baileys LID mapping lookup if available on sock
+    if (ownerJid.endsWith('@lid') && typeof sock?.signalRepository?.lidMapping?.getPNForLID === 'function') {
+        try {
+            const pn = await sock.signalRepository.lidMapping.getPNForLID(ownerJid);
+            if (pn) {
+                ownerJid = toMentionJid(pn);
+            }
+        } catch (_) {}
+    }
+
+    return ownerJid;
 }
 
 async function staffCommand(sock, chatId, msg) {
@@ -37,24 +97,25 @@ async function staffCommand(sock, chatId, msg) {
         const rawAdmins = participants.filter((p) => Boolean(p?.admin));
         const adminJids = [...new Set(rawAdmins.map(getParticipantJid).filter(Boolean))];
 
-        const ownerParticipant =
-            rawAdmins.find((p) => p.admin === 'superadmin') ||
-            participants.find((p) => p.admin === 'superadmin');
-
-        const ownerJid =
-            groupMetadata?.owner ||
-            (ownerParticipant ? getParticipantJid(ownerParticipant) : '') ||
-            `${String(chatId).split('-')[0]}@s.whatsapp.net`;
+        const ownerJid = await resolveGroupOwnerJid(
+            sock,
+            chatId,
+            groupMetadata,
+            participants,
+            rawAdmins
+        );
 
         const adminLines = adminJids.length > 0
             ? adminJids.map((jid, idx) => `${idx + 1}. @${jid.split('@')[0]}`)
             : ['𝐍𝐨 𝐚𝐝𝐦𝐢𝐧𝐬 𝐟𝐨𝐮𝐧𝐝.'];
 
         const groupSubject = groupMetadata?.subject || '𝐆𝐫𝐨𝐮𝐩 𝐂𝐡𝐚𝐭';
+        const ownerMentionText = ownerJid ? `@${ownerJid.split('@')[0]}` : '𝐔𝐧𝐤𝐧𝐨𝐰𝐧';
+
         const caption = formatStaffBanner([
             '👮 𝐆𝐑𝐎𝐔𝐏 𝐒𝐓𝐀𝐅𝐅 & 𝐀𝐃𝐌𝐈𝐍𝐒',
             `🏷️ 𝐆𝐫𝐨𝐮𝐩  : ${groupSubject}`,
-            `👑 𝐎𝐰𝐧𝐞𝐫  : ${ownerJid ? `@${ownerJid.split('@')[0]}` : '𝐔𝐧𝐤𝐧𝐨𝐰𝐧'}`,
+            `👑 𝐎𝐰𝐧𝐞𝐫  : ${ownerMentionText}`,
             `📊 𝐀𝐝𝐦𝐢𝐧𝐬 : ${adminJids.length}`,
             '📋 𝐀𝐃𝐌𝐈𝐍 𝐋𝐈𝐒𝐓 :',
             ...adminLines
