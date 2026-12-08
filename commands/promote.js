@@ -1,95 +1,181 @@
-const { isAdmin } = require('../lib/isAdmin');
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/promote.js
+ * Description : Handles manual group member promotions (.promote) and automatic
+ *               group participant promotion events in TRESFOR-XD banner style.
+ * ============================================================================ */
 
-// Function to handle manual promotions via command
-async function promoteCommand(sock, chatId, mentionedJids, message) {
-    let userToPromote = [];
-    
-    // Check for mentioned users
-    if (mentionedJids && mentionedJids.length > 0) {
-        userToPromote = mentionedJids;
-    }
-    // Check for replied message
-    else if (message.message?.extendedTextMessage?.contextInfo?.participant) {
-        userToPromote = [message.message.extendedTextMessage.contextInfo.participant];
-    }
-    
-    // If no user found through either method
-    if (userToPromote.length === 0) {
-        await sock.sendMessage(chatId, { 
-            text: 'Please mention the user or reply to their message to promote!'
-        });
-        return;
-    }
+const isAdmin = require('../lib/isAdmin');
+const settings = require('../settings');
 
-    try {
-        await sock.groupParticipantsUpdate(chatId, userToPromote, "promote");
-        
-        // Get usernames for each promoted user
-        const usernames = await Promise.all(userToPromote.map(async jid => {
-            
-            return `@${jid.split('@')[0]}`;
-        }));
+function formatPromoteBanner(lines, headerTag = '👑 𝐆𝐑𝐎𝐔𝐏 𝐏𝐑𝐎𝐌𝐎𝐓𝐈𝐎𝐍') {
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
 
-        // Get promoter's name (the bot user in this case)
-        const promoterJid = sock.user.id;
-        
-        const promotionMessage = `*『 GROUP PROMOTION 』*\n\n` +
-            `👥 *Promoted User${userToPromote.length > 1 ? 's' : ''}:*\n` +
-            `${usernames.map(name => `• ${name}`).join('\n')}\n\n` +
-            `👑 *Promoted By:* @${promoterJid.split('@')[0]}\n\n` +
-            `📅 *Date:* ${new Date().toLocaleString()}`;
-        await sock.sendMessage(chatId, { 
-            text: promotionMessage,
-            mentions: [...userToPromote, promoterJid]
-        });
-    } catch (error) {
-        console.error('Error in promote command:', error);
-        await sock.sendMessage(chatId, { text: 'Failed to promote user(s)!'});
-    }
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
 }
 
-// Function to handle automatic promotion detection
-async function handlePromotionEvent(sock, groupId, participants, author) {
+function resolveJidString(raw) {
+    if (!raw) return '';
+    if (typeof raw === 'string') return raw.trim();
+    if (typeof raw === 'object') {
+        return String(raw.id || raw.jid || raw.lid || raw.phoneNumber || '').trim();
+    }
+    return String(raw).trim();
+}
+
+function formatMentionTag(jid) {
+    const clean = resolveJidString(jid).split(':')[0].split('@')[0];
+    return clean ? `@${clean}` : '@user';
+}
+
+function getBotJid(sock) {
+    const rawId = resolveJidString(sock?.user?.id || sock?.user?.lid || '');
+    if (!rawId) return '';
+    return rawId.includes(':') ? `${rawId.split(':')[0]}@s.whatsapp.net` : rawId;
+}
+
+// --- Manual Promotion Command (.promote) ---
+async function promoteCommand(sock, chatId, mentionedJids, message) {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+
     try {
-        // Safety check for participants
-        if (!Array.isArray(participants) || participants.length === 0) {
+        if (!sock || !chatId || !message?.key) return;
+
+        if (!String(chatId).endsWith('@g.us')) {
+            await sock.sendMessage(chatId, {
+                text: formatPromoteBanner([
+                    '⚠️ 𝐆𝐫𝐨𝐮𝐩 𝐎𝐧𝐥𝐲',
+                    '𝐓𝐡𝐢𝐬 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 𝐜𝐚𝐧 𝐨𝐧𝐥𝐲 𝐛𝐞 𝐮𝐬𝐞𝐝 𝐢𝐧 𝐚 𝐠𝐫𝐨𝐮𝐩.'
+                ], '⚠️ 𝐏𝐑𝐎𝐌𝐎𝐓𝐄 𝐈𝐍𝐅𝐎')
+            }, { quoted: message });
             return;
         }
 
-        // Get usernames for promoted participants
-        const promotedUsernames = await Promise.all(participants.map(async jid => {
-            // Handle case where jid might be an object or not a string
-            const jidString = typeof jid === 'string' ? jid : (jid.id || jid.toString());
-            return `@${jidString.split('@')[0]} `;
-        }));
+        const senderId = message.key.participant || message.key.remoteJid;
+        const adminCheck = typeof isAdmin === 'function'
+            ? await isAdmin(sock, chatId, senderId)
+            : (typeof isAdmin?.isAdmin === 'function' ? await isAdmin.isAdmin(sock, chatId, senderId) : null);
 
-        let promotedBy;
-        let mentionList = participants.map(jid => {
-            // Ensure all mentions are proper JID strings
-            return typeof jid === 'string' ? jid : (jid.id || jid.toString());
-        });
-
-        if (author && author.length > 0) {
-            // Ensure author has the correct format
-            const authorJid = typeof author === 'string' ? author : (author.id || author.toString());
-            promotedBy = `@${authorJid.split('@')[0]}`;
-            mentionList.push(authorJid);
-        } else {
-            promotedBy = 'System';
+        if (adminCheck && adminCheck.isSenderAdmin === false) {
+            await sock.sendMessage(chatId, {
+                text: formatPromoteBanner([
+                    '🔒 𝐀𝐝𝐦𝐢𝐧𝐬 𝐎𝐧𝐥𝐲',
+                    '𝐎𝐧𝐥𝐲 𝐠𝐫𝐨𝐮𝐩 𝐚𝐝𝐦𝐢𝐧𝐬 𝐜𝐚𝐧 𝐩𝐫𝐨𝐦𝐨𝐭𝐞 𝐦𝐞𝐦𝐛𝐞𝐫𝐬.'
+                ], '⚠️ 𝐀𝐂𝐂𝐄𝐒𝐒 𝐃𝐄𝐍𝐈𝐄𝐃')
+            }, { quoted: message });
+            return;
         }
 
-        const promotionMessage = `*『 GROUP PROMOTION 』*\n\n` +
-            `👥 *Promoted User${participants.length > 1 ? 's' : ''}:*\n` +
-            `${promotedUsernames.map(name => `• ${name}`).join('\n')}\n\n` +
-            `👑 *Promoted By:* ${promotedBy}\n\n` +
-            `📅 *Date:* ${new Date().toLocaleString()}`;
-        
-        await sock.sendMessage(groupId, {
-            text: promotionMessage,
+        if (adminCheck && adminCheck.isBotAdmin === false) {
+            await sock.sendMessage(chatId, {
+                text: formatPromoteBanner([
+                    '⚠️ 𝐁𝐨𝐭 𝐍𝐨𝐭 𝐀𝐝𝐦𝐢𝐧',
+                    '𝐁𝐨𝐭 𝐦𝐮𝐬𝐭 𝐛𝐞 𝐚𝐧 𝐚𝐝𝐦𝐢𝐧 𝐭𝐨 𝐩𝐫𝐨𝐦𝐨𝐭𝐞 𝐦𝐞𝐦𝐛𝐞𝐫𝐬.'
+                ], '⚠️ 𝐏𝐄𝐑𝐌𝐈𝐒𝐒𝐈𝐎𝐍 𝐄𝐑𝐑𝐎𝐑')
+            }, { quoted: message });
+            return;
+        }
+
+        let userToPromote = [];
+
+        if (Array.isArray(mentionedJids) && mentionedJids.length > 0) {
+            userToPromote = mentionedJids.map(resolveJidString).filter(Boolean);
+        } else if (message.message?.extendedTextMessage?.contextInfo?.participant) {
+            const quotedParticipant = resolveJidString(message.message.extendedTextMessage.contextInfo.participant);
+            if (quotedParticipant) userToPromote = [quotedParticipant];
+        }
+
+        userToPromote = [...new Set(userToPromote)];
+
+        if (userToPromote.length === 0) {
+            await sock.sendMessage(chatId, {
+                text: formatPromoteBanner([
+                    '⚠️ 𝐓𝐚𝐫𝐠𝐞𝐭 𝐑𝐞𝐪𝐮𝐢𝐫𝐞𝐝',
+                    '𝐌𝐞𝐧𝐭𝐢𝐨𝐧 𝐚 𝐮𝐬𝐞𝐫 𝐨𝐫 𝐫𝐞𝐩𝐥𝐲 𝐭𝐨 𝐭𝐡𝐞𝐢𝐫 𝐦𝐞𝐬𝐬𝐚𝐠𝐞 𝐭𝐨 𝐩𝐫𝐨𝐦𝐨𝐭𝐞.'
+                ], '⚠️ 𝐏𝐑𝐎𝐌𝐎𝐓𝐄 𝐔𝐒𝐀𝐆𝐄')
+            }, { quoted: message });
+            return;
+        }
+
+        await sock.groupParticipantsUpdate(chatId, userToPromote, 'promote');
+
+        const promoterJid = getBotJid(sock);
+        const promotedLines = userToPromote.map((jid) => `• ${formatMentionTag(jid)}`);
+        const mentionList = [...new Set([...userToPromote, promoterJid].filter(Boolean))];
+
+        const bannerLines = [
+            `𝐏𝐫𝐨𝐦𝐨𝐭𝐞𝐝 (${userToPromote.length}) :`,
+            ...promotedLines,
+            '',
+            `𝐏𝐫𝐨𝐦𝐨𝐭𝐞𝐝 𝐁𝐲 : ${promoterJid ? formatMentionTag(promoterJid) : botName}`,
+            `𝐃𝐚𝐭𝐞        : ${new Date().toLocaleString()}`,
+            `𝐁𝐲          : ${botName}`
+        ];
+
+        await sock.sendMessage(chatId, {
+            text: formatPromoteBanner(bannerLines, '👑 𝐆𝐑𝐎𝐔𝐏 𝐏𝐑𝐎𝐌𝐎𝐓𝐈𝐎𝐍'),
             mentions: mentionList
+        }, { quoted: message });
+    } catch (error) {
+        console.error('[PROMOTE] Error in promote command:', error?.message || error);
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatPromoteBanner([
+                    '❌ 𝐏𝐫𝐨𝐦𝐨𝐭𝐞 𝐅𝐚𝐢𝐥𝐞𝐝',
+                    '𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐩𝐫𝐨𝐦𝐨𝐭𝐞 𝐮𝐬𝐞𝐫(𝐬).'
+                ], '⚠️ 𝐏𝐑𝐎𝐌𝐎𝐓𝐄 𝐄𝐑𝐑𝐎𝐑')
+            }, { quoted: message });
+        } catch (sendErr) {
+            console.error('[PROMOTE] Error reply failed:', sendErr?.message || sendErr);
+        }
+    }
+}
+
+// --- Automatic Group Promotion Event Handler ---
+async function handlePromotionEvent(sock, groupId, participants, author) {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+
+    try {
+        if (!sock || !groupId || !Array.isArray(participants) || participants.length === 0) {
+            return;
+        }
+
+        const cleanParticipants = [...new Set(participants.map(resolveJidString).filter(Boolean))];
+        if (cleanParticipants.length === 0) return;
+
+        const promotedLines = cleanParticipants.map((jid) => `• ${formatMentionTag(jid)}`);
+        const mentionList = [...cleanParticipants];
+
+        const authorJid = resolveJidString(author);
+        const promotedBy = authorJid ? formatMentionTag(authorJid) : '𝐒𝐲𝐬𝐭𝐞𝐦';
+        if (authorJid) {
+            mentionList.push(authorJid);
+        }
+
+        const bannerLines = [
+            `𝐏𝐫𝐨𝐦𝐨𝐭𝐞𝐝 (${cleanParticipants.length}) :`,
+            ...promotedLines,
+            '',
+            `𝐏𝐫𝐨𝐦𝐨𝐭𝐞𝐝 𝐁𝐲 : ${promotedBy}`,
+            `𝐃𝐚𝐭𝐞        : ${new Date().toLocaleString()}`,
+            `𝐁𝐲          : ${botName}`
+        ];
+
+        await sock.sendMessage(groupId, {
+            text: formatPromoteBanner(bannerLines, '👑 𝐆𝐑𝐎𝐔𝐏 𝐏𝐑𝐎𝐌𝐎𝐓𝐈𝐎𝐍'),
+            mentions: [...new Set(mentionList)]
         });
     } catch (error) {
-        console.error('Error handling promotion event:', error);
+        console.error('[PROMOTE] Error handling promotion event:', error?.message || error);
     }
 }
 
