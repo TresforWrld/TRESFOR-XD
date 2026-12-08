@@ -1,9 +1,21 @@
 const { exec } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
 const settings = require('../settings');
 const isOwnerOrSudo = require('../lib/isOwner');
+
+function formatUpdateBanner(lines) {
+    const body = lines.map((line) => `✩ ${line}`).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
 
 function run(cmd) {
     return new Promise((resolve, reject) => {
@@ -30,8 +42,12 @@ async function updateViaGit() {
     await run('git fetch --all --prune');
     const newRev = (await run('git rev-parse origin/main')).trim();
     const alreadyUpToDate = oldRev === newRev;
-    const commits = alreadyUpToDate ? '' : await run(`git log --pretty=format:"%h %s (%an)" ${oldRev}..${newRev}`).catch(() => '');
-    const files = alreadyUpToDate ? '' : await run(`git diff --name-status ${oldRev} ${newRev}`).catch(() => '');
+    const commits = alreadyUpToDate
+        ? ''
+        : await run(`git log --pretty=format:"%h %s (%an)" ${oldRev}..${newRev}`).catch(() => '');
+    const files = alreadyUpToDate
+        ? ''
+        : await run(`git diff --name-status ${oldRev} ${newRev}`).catch(() => '');
     await run(`git reset --hard ${newRev}`);
     await run('git clean -fd');
     return { oldRev, newRev, alreadyUpToDate, commits, files };
@@ -40,7 +56,6 @@ async function updateViaGit() {
 function downloadFile(url, dest, visited = new Set()) {
     return new Promise((resolve, reject) => {
         try {
-            // Avoid infinite redirect loops
             if (visited.has(url) || visited.size > 5) {
                 return reject(new Error('Too many redirects'));
             }
@@ -50,11 +65,10 @@ function downloadFile(url, dest, visited = new Set()) {
             const client = useHttps ? require('https') : require('http');
             const req = client.get(url, {
                 headers: {
-                    'User-Agent': 'KnightBot-Updater/1.0',
+                    'User-Agent': 'TRESFOR-XD-Updater/1.0',
                     'Accept': '*/*'
                 }
-            }, res => {
-                // Handle redirects
+            }, (res) => {
                 if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
                     const location = res.headers.location;
                     if (!location) return reject(new Error(`HTTP ${res.statusCode} without Location`));
@@ -70,12 +84,13 @@ function downloadFile(url, dest, visited = new Set()) {
                 const file = fs.createWriteStream(dest);
                 res.pipe(file);
                 file.on('finish', () => file.close(resolve));
-                file.on('error', err => {
+                file.on('error', (err) => {
                     try { file.close(() => {}); } catch {}
                     fs.unlink(dest, () => reject(err));
                 });
             });
-            req.on('error', err => {
+
+            req.on('error', (err) => {
                 fs.unlink(dest, () => reject(err));
             });
         } catch (e) {
@@ -85,29 +100,31 @@ function downloadFile(url, dest, visited = new Set()) {
 }
 
 async function extractZip(zipPath, outDir) {
-    // Try to use platform tools; no extra npm modules required
     if (process.platform === 'win32') {
         const cmd = `powershell -NoProfile -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${outDir.replace(/\\/g, '/')}' -Force"`;
         await run(cmd);
         return;
     }
-    // Linux/mac: try unzip, else 7z, else busybox unzip
+
     try {
         await run('command -v unzip');
         await run(`unzip -o '${zipPath}' -d '${outDir}'`);
         return;
     } catch {}
+
     try {
         await run('command -v 7z');
         await run(`7z x -y '${zipPath}' -o'${outDir}'`);
         return;
     } catch {}
+
     try {
         await run('busybox unzip -h');
         await run(`busybox unzip -o '${zipPath}' -d '${outDir}'`);
         return;
     } catch {}
-    throw new Error("No system unzip tool found (unzip/7z/busybox). Git mode is recommended on this panel.");
+
+    throw new Error('No system unzip tool found (unzip/7z/busybox). Git mode is recommended on this panel.');
 }
 
 function copyRecursive(src, dest, ignore = [], relative = '', outList = []) {
@@ -126,106 +143,150 @@ function copyRecursive(src, dest, ignore = [], relative = '', outList = []) {
     }
 }
 
-async function updateViaZip(sock, chatId, message, zipOverride) {
-    const zipUrl = (zipOverride || settings.updateZipUrl || process.env.UPDATE_ZIP_URL || '').trim();
+async function updateViaZip(zipOverride) {
+    const zipUrl = (
+        zipOverride ||
+        settings?.updateZipUrl ||
+        process.env.UPDATE_ZIP_URL ||
+        'https://github.com/TresforWrld/TRESFOR-XD/archive/refs/heads/main.zip'
+    ).trim();
+
     if (!zipUrl) {
         throw new Error('No ZIP URL configured. Set settings.updateZipUrl or UPDATE_ZIP_URL env.');
     }
+
     const tmpDir = path.join(process.cwd(), 'tmp');
     if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+
     const zipPath = path.join(tmpDir, 'update.zip');
-    await downloadFile(zipUrl, zipPath);
     const extractTo = path.join(tmpDir, 'update_extract');
-    if (fs.existsSync(extractTo)) fs.rmSync(extractTo, { recursive: true, force: true });
-    await extractZip(zipPath, extractTo);
 
-    // Find the top-level extracted folder (GitHub zips create REPO-branch folder)
-    const [root] = fs.readdirSync(extractTo).map(n => path.join(extractTo, n));
-    const srcRoot = fs.existsSync(root) && fs.lstatSync(root).isDirectory() ? root : extractTo;
-
-    // Copy over while preserving runtime dirs/files
-    const ignore = ['node_modules', '.git', 'session', 'tmp', 'tmp/', 'temp', 'data', 'baileys_store.json'];
-    const copied = [];
-    // Preserve ownerNumber from existing settings.js if present
-    let preservedOwner = null;
-    let preservedBotOwner = null;
     try {
-        const currentSettings = require('../settings');
-        preservedOwner = currentSettings && currentSettings.ownerNumber ? String(currentSettings.ownerNumber) : null;
-        preservedBotOwner = currentSettings && currentSettings.botOwner ? String(currentSettings.botOwner) : null;
-    } catch {}
-    copyRecursive(srcRoot, process.cwd(), ignore, '', copied);
-    if (preservedOwner) {
+        await downloadFile(zipUrl, zipPath);
+        if (fs.existsSync(extractTo)) fs.rmSync(extractTo, { recursive: true, force: true });
+        await extractZip(zipPath, extractTo);
+
+        const [root] = fs.readdirSync(extractTo).map((n) => path.join(extractTo, n));
+        const srcRoot = root && fs.existsSync(root) && fs.lstatSync(root).isDirectory() ? root : extractTo;
+
+        const ignore = ['node_modules', '.git', 'session', 'tmp', 'temp', 'data', 'baileys_store.json'];
+        const copied = [];
+
+        let preservedOwner = null;
+        let preservedBotOwner = null;
         try {
-            const settingsPath = path.join(process.cwd(), 'settings.js');
-            if (fs.existsSync(settingsPath)) {
-                let text = fs.readFileSync(settingsPath, 'utf8');
-                text = text.replace(/ownerNumber:\s*'[^']*'/, `ownerNumber: '${preservedOwner}'`);
-                if (preservedBotOwner) {
-                    text = text.replace(/botOwner:\s*'[^']*'/, `botOwner: '${preservedBotOwner}'`);
-                }
-                fs.writeFileSync(settingsPath, text);
-            }
+            const currentSettings = require('../settings');
+            preservedOwner = currentSettings && currentSettings.ownerNumber ? String(currentSettings.ownerNumber) : null;
+            preservedBotOwner = currentSettings && currentSettings.botOwner ? String(currentSettings.botOwner) : null;
         } catch {}
+
+        copyRecursive(srcRoot, process.cwd(), ignore, '', copied);
+
+        if (preservedOwner) {
+            try {
+                const settingsPath = path.join(process.cwd(), 'settings.js');
+                if (fs.existsSync(settingsPath)) {
+                    let text = fs.readFileSync(settingsPath, 'utf8');
+                    text = text.replace(/ownerNumber:\s*'[^']*'/, `ownerNumber: '${preservedOwner}'`);
+                    if (preservedBotOwner) {
+                        text = text.replace(/botOwner:\s*'[^']*'/, `botOwner: '${preservedBotOwner}'`);
+                    }
+                    fs.writeFileSync(settingsPath, text);
+                }
+            } catch {}
+        }
+
+        return { copiedFiles: copied };
+    } finally {
+        try { fs.rmSync(extractTo, { recursive: true, force: true }); } catch {}
+        try { fs.unlinkSync(zipPath); } catch {}
     }
-    // Cleanup extracted directory
-    try { fs.rmSync(extractTo, { recursive: true, force: true }); } catch {}
-    try { fs.rmSync(zipPath, { force: true }); } catch {}
-    return { copiedFiles: copied };
 }
 
 async function restartProcess(sock, chatId, message) {
     try {
-        await sock.sendMessage(chatId, { text: '✅ Update complete! Restarting…' }, { quoted: message });
+        await sock.sendMessage(chatId, {
+            text: formatUpdateBanner([
+                '✅ 𝐔𝐩𝐝𝐚𝐭𝐞 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞!',
+                '𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...'
+            ])
+        }, { quoted: message });
     } catch {}
+
     try {
-        // Preferred: PM2
         await run('pm2 restart all');
         return;
     } catch {}
-    // Panels usually auto-restart when the process exits.
-    // Exit after a short delay to allow the above message to flush.
+
     setTimeout(() => {
         process.exit(0);
     }, 500);
 }
 
 async function updateCommand(sock, chatId, message, zipOverride) {
-    const senderId = message.key.participant || message.key.remoteJid;
+    const senderId = message?.key?.participant || message?.key?.remoteJid;
     const isOwner = await isOwnerOrSudo(senderId, sock, chatId);
-    
-    if (!message.key.fromMe && !isOwner) {
-        await sock.sendMessage(chatId, { text: 'Only bot owner or sudo can use .update' }, { quoted: message });
+
+    if (!message?.key?.fromMe && !isOwner) {
+        await sock.sendMessage(chatId, {
+            text: formatUpdateBanner([
+                '❌ 𝐀𝐜𝐜𝐞𝐬𝐬 𝐃𝐞𝐧𝐢𝐞𝐝',
+                '𝐎𝐧𝐥𝐲 𝐭𝐡𝐞 𝐛𝐨𝐭 𝐨𝐰𝐧𝐞𝐫 𝐨𝐫 𝐬𝐮𝐝𝐨 𝐜𝐚𝐧 𝐮𝐬𝐞 *.𝐮𝐩𝐝𝐚𝐭𝐞*.'
+            ])
+        }, { quoted: message });
         return;
     }
+
     try {
-        // Minimal UX
-        await sock.sendMessage(chatId, { text: '🔄 Updating the bot, please wait…' }, { quoted: message });
+        await sock.sendMessage(chatId, {
+            text: formatUpdateBanner([
+                '🔄 𝐔𝐩𝐝𝐚𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...',
+                '𝐏𝐥𝐞𝐚𝐬𝐞 𝐰𝐚𝐢𝐭 𝐚 𝐦𝐨𝐦𝐞𝐧𝐭.'
+            ])
+        }, { quoted: message });
+
         if (await hasGitRepo()) {
-            // silent
             const { oldRev, newRev, alreadyUpToDate, commits, files } = await updateViaGit();
-            // Short message only: version info
-            const summary = alreadyUpToDate ? `✅ Already up to date: ${newRev}` : `✅ Updated to ${newRev}`;
-            console.log('[update] summary generated');
-            // silent
+            const shortOld = oldRev.slice(0, 7);
+            const shortNew = newRev.slice(0, 7);
+            const changedCount = files ? files.split(/\r?\n/).filter(Boolean).length : 0;
+
+            console.log(`[UPDATE] Git ${shortOld} -> ${shortNew} (upToDate=${alreadyUpToDate})`);
+            if (commits) console.log('[UPDATE] Commits:\n' + commits);
+
             await run('npm install --no-audit --no-fund');
+
+            await sock.sendMessage(chatId, {
+                text: formatUpdateBanner([
+                    alreadyUpToDate ? '✅ 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐔𝐩 𝐓𝐨 𝐃𝐚𝐭𝐞' : '✅ 𝐆𝐢𝐭 𝐔𝐩𝐝𝐚𝐭𝐞 𝐀𝐩𝐩𝐥𝐢𝐞𝐝',
+                    `📌 𝐑𝐞𝐯   : ${shortNew}`,
+                    `📁 𝐅𝐢𝐥𝐞𝐬 : ${changedCount} 𝐜𝐡𝐚𝐧𝐠𝐞𝐝`,
+                    '♻️ 𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠...'
+                ])
+            }, { quoted: message });
         } else {
-            const { copiedFiles } = await updateViaZip(sock, chatId, message, zipOverride);
-            // silent
+            const { copiedFiles } = await updateViaZip(zipOverride);
+            console.log(`[UPDATE] ZIP copied ${copiedFiles.length} files`);
+
+            await sock.sendMessage(chatId, {
+                text: formatUpdateBanner([
+                    '✅ 𝐙𝐈𝐏 𝐔𝐩𝐝𝐚𝐭𝐞 𝐀𝐩𝐩𝐥𝐢𝐞𝐝',
+                    `📁 𝐅𝐢𝐥𝐞𝐬 : ${copiedFiles.length} 𝐮𝐩𝐝𝐚𝐭𝐞𝐝`,
+                    '♻️ 𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠...'
+                ])
+            }, { quoted: message });
         }
-        try {
-            const v = require('../settings').version || '';
-            await sock.sendMessage(chatId, { text: `✅ Update done. Restarting…` }, { quoted: message });
-        } catch {
-            await sock.sendMessage(chatId, { text: '✅ Restared Successfully\n Type .ping to check latest version.' }, { quoted: message });
-        }
+
         await restartProcess(sock, chatId, message);
     } catch (err) {
-        console.error('Update failed:', err);
-        await sock.sendMessage(chatId, { text: `❌ Update failed:\n${String(err.message || err)}` }, { quoted: message });
+        console.error('[UPDATE] Update failed:', err?.message || err);
+        await sock.sendMessage(chatId, {
+            text: formatUpdateBanner([
+                '❌ 𝐔𝐩𝐝𝐚𝐭𝐞 𝐅𝐚𝐢𝐥𝐞𝐝!',
+                `𝐄𝐫𝐫𝐨𝐫 : ${String(err?.message || err).slice(0, 180)}`
+            ])
+        }, { quoted: message });
     }
 }
 
 module.exports = updateCommand;
-
-
