@@ -522,7 +522,7 @@ async function handleSongReply(sock, chatId, message) {
 
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'💿 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 𝐒𝐚𝐯𝐞𝐝',
+					'📁 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 𝐒𝐚𝐯𝐞𝐝',
 					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
 					`𝐅𝐢𝐥𝐞         : ${audioInfo.fileName}`,
 					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
