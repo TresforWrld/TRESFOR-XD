@@ -1,251 +1,330 @@
 const { ttdl } = require("ruhend-scraper");
-const axios = require('axios');
+const axios = require("axios");
 
 // Store processed message IDs to prevent duplicates
 const processedMessages = new Set();
 
+const AXIOS_DEFAULTS = {
+    timeout: 20000,
+    maxRedirects: 5,
+    headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*"
+    }
+};
+
+function formatTikTokBanner(lines) {
+    const body = lines.map((line) => `✩ ${line}`).join("\n");
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function isValidVideoBuffer(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 1024) return false;
+
+    // MP4 / ISO base media file format usually has 'ftyp' at bytes 4..8
+    const hasFtyp = buffer.length >= 8 && buffer.toString("ascii", 4, 8) === "ftyp";
+    const hexStart = buffer.toString("hex", 0, 4);
+    const isMpegPsOrWebm =
+        hexStart === "000001ba" ||
+        hexStart === "000001b3" ||
+        hexStart === "1a45dfa3";
+
+    if (hasFtyp || isMpegPsOrWebm) return true;
+
+    const headText = buffer.toString("utf8", 0, Math.min(256, buffer.length)).toLowerCase();
+    if (
+        headText.includes("<!doctype html") ||
+        headText.includes("<html") ||
+        headText.includes('"error"') ||
+        headText.includes("access denied")
+    ) {
+        return false;
+    }
+
+    // Allow larger binary payloads that aren't HTML/JSON error pages
+    return buffer.length > 50000;
+}
+
+function extractFromSiputzx(data) {
+    if (!data?.status || !data?.data) return null;
+    const d = data.data;
+    const videoUrl =
+        (Array.isArray(d.urls) && d.urls.find((u) => typeof u === "string" && /^https?:\/\//i.test(u))) ||
+        d.video_url ||
+        d.url ||
+        d.download_url ||
+        null;
+
+    if (!videoUrl) return null;
+
+    return {
+        videoUrl,
+        audioUrl: d.music_url || d.audio_url || d.music || null,
+        title: d.metadata?.title || d.title || "TikTok Video"
+    };
+}
+
+function extractFromTikWM(data) {
+    const d = data?.data;
+    if (!d) return null;
+
+    const videoUrl = d.play || d.wmplay || d.hdplay || null;
+    if (!videoUrl) return null;
+
+    return {
+        videoUrl,
+        audioUrl: d.music || d.music_info?.play || null,
+        title: d.title || "TikTok Video"
+    };
+}
+
+function extractFromTiklyDown(data) {
+    const result = data?.result || data?.data || data;
+    if (!result || typeof result !== "object") return null;
+
+    const videoUrl =
+        result.video?.noWatermark ||
+        result.video?.watermark ||
+        result.play ||
+        result.url ||
+        null;
+
+    if (!videoUrl) return null;
+
+    return {
+        videoUrl,
+        audioUrl: result.music?.play_url || result.audio || null,
+        title: result.title || "TikTok Video"
+    };
+}
+
+async function resolveTikTokMedia(url) {
+    // 1. Siputzx API
+    try {
+        const res = await axios.get(
+            `https://api.siputzx.my.id/api/d/tiktok?url=${encodeURIComponent(url)}`,
+            AXIOS_DEFAULTS
+        );
+        const parsed = extractFromSiputzx(res.data);
+        if (parsed?.videoUrl) return { ...parsed, source: "𝐒𝐢𝐩𝐮𝐭𝐳𝐱" };
+    } catch (err) {
+        console.error(`[TIKTOK] Siputzx failed: ${err.message}`);
+    }
+
+    // 2. TikWM API
+    try {
+        const res = await axios.post(
+            "https://www.tikwm.com/api/",
+            new URLSearchParams({ url, hd: "1" }).toString(),
+            {
+                ...AXIOS_DEFAULTS,
+                headers: {
+                    ...AXIOS_DEFAULTS.headers,
+                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+                }
+            }
+        );
+        const parsed = extractFromTikWM(res.data);
+        if (parsed?.videoUrl) return { ...parsed, source: "𝐓𝐢𝐤𝐖𝐌" };
+    } catch (err) {
+        console.error(`[TIKTOK] TikWM failed: ${err.message}`);
+    }
+
+    // 3. TiklyDown API
+    try {
+        const res = await axios.get(
+            `https://api.tiklydown.eu.org/api/download?url=${encodeURIComponent(url)}`,
+            AXIOS_DEFAULTS
+        );
+        const parsed = extractFromTiklyDown(res.data);
+        if (parsed?.videoUrl) return { ...parsed, source: "𝐓𝐢𝐤𝐥𝐲𝐃𝐨𝐰𝐧" };
+    } catch (err) {
+        console.error(`[TIKTOK] TiklyDown failed: ${err.message}`);
+    }
+
+    return null;
+}
+
 async function tiktokCommand(sock, chatId, message) {
     try {
-        // Check if message has already been processed
-        if (processedMessages.has(message.key.id)) {
-            return;
-        }
-        
-        // Add message ID to processed set
-        processedMessages.add(message.key.id);
-        
-        // Clean up old message IDs after 5 minutes
-        setTimeout(() => {
-            processedMessages.delete(message.key.id);
-        }, 5 * 60 * 1000);
-
-        const text = message.message?.conversation || message.message?.extendedTextMessage?.text;
-        
-        if (!text) {
-            return await sock.sendMessage(chatId, { 
-                text: "Please provide a TikTok link for the video."
-            });
+        const msgId = message?.key?.id;
+        if (msgId) {
+            if (processedMessages.has(msgId)) return;
+            processedMessages.add(msgId);
+            setTimeout(() => processedMessages.delete(msgId), 5 * 60 * 1000);
         }
 
-        // Extract URL from command
-        const url = text.split(' ').slice(1).join(' ').trim();
-        
+        const text =
+            message.message?.conversation ||
+            message.message?.extendedTextMessage?.text ||
+            message.message?.imageMessage?.caption ||
+            message.message?.videoMessage?.caption ||
+            "";
+
+        const url = text.trim().split(/\s+/).slice(1).join(" ").trim();
+
         if (!url) {
-            return await sock.sendMessage(chatId, { 
-                text: "Please provide a TikTok link for the video."
-            });
+            return await sock.sendMessage(chatId, {
+                text: formatTikTokBanner([
+                    "𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐓𝐢𝐤𝐓𝐨𝐤 𝐥𝐢𝐧𝐤.",
+                    "𝐄𝐱𝐚𝐦𝐩𝐥𝐞: .𝐭𝐭 𝐡𝐭𝐭𝐩𝐬://𝐯𝐦.𝐭𝐢𝐤𝐭𝐨𝐤.𝐜𝐨𝐦/..."
+                ])
+            }, { quoted: message });
         }
 
-        // Check for various TikTok URL formats
         const tiktokPatterns = [
-            /https?:\/\/(?:www\.)?tiktok\.com\//,
-            /https?:\/\/(?:vm\.)?tiktok\.com\//,
-            /https?:\/\/(?:vt\.)?tiktok\.com\//,
-            /https?:\/\/(?:www\.)?tiktok\.com\/@/,
-            /https?:\/\/(?:www\.)?tiktok\.com\/t\//
+            /^https?:\/\/(?:www\.)?tiktok\.com\//i,
+            /^https?:\/\/(?:vm\.)?tiktok\.com\//i,
+            /^https?:\/\/(?:vt\.)?tiktok\.com\//i,
+            /^https?:\/\/(?:m\.)?tiktok\.com\//i
         ];
 
-        const isValidUrl = tiktokPatterns.some(pattern => pattern.test(url));
-        
-        if (!isValidUrl) {
-            return await sock.sendMessage(chatId, { 
-                text: "That is not a valid TikTok link. Please provide a valid TikTok video link."
+        if (!tiktokPatterns.some((pattern) => pattern.test(url))) {
+            return await sock.sendMessage(chatId, {
+                text: formatTikTokBanner([
+                    "❌ 𝐓𝐡𝐚𝐭 𝐢𝐬 𝐧𝐨𝐭 𝐚 𝐯𝐚𝐥𝐢𝐝 𝐓𝐢𝐤𝐓𝐨𝐤 𝐥𝐢𝐧𝐤.",
+                    "𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐯𝐚𝐥𝐢𝐝 𝐓𝐢𝐤𝐓𝐨𝐤 𝐯𝐢𝐝𝐞𝐨 𝐥𝐢𝐧𝐤."
+                ])
+            }, { quoted: message });
+        }
+
+        if (message?.key) {
+            await sock.sendMessage(chatId, {
+                react: { text: "🔄", key: message.key }
             });
         }
 
-        await sock.sendMessage(chatId, {
-            react: { text: '🔄', key: message.key }
-        });
+        const mediaInfo = await resolveTikTokMedia(url);
 
-        try {
-            // Use only Siputzx API
-            const apiUrl = `https://api.siputzx.my.id/api/d/tiktok?url=${encodeURIComponent(url)}`;
-
-
-
-            let videoUrl = null;
-            let audioUrl = null;
-            let title = null;
-
-            // Call Siputzx API
+        if (mediaInfo?.videoUrl) {
             try {
-                const response = await axios.get(apiUrl, { 
-                    timeout: 15000,
+                const videoResponse = await axios.get(mediaInfo.videoUrl, {
+                    responseType: "arraybuffer",
+                    timeout: 60000,
+                    maxContentLength: 100 * 1024 * 1024,
+                    maxBodyLength: 100 * 1024 * 1024,
                     headers: {
-                        'accept': '*/*',
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                        "User-Agent": AXIOS_DEFAULTS.headers["User-Agent"],
+                        "Accept": "video/mp4,video/*,*/*;q=0.9",
+                        "Referer": "https://www.tiktok.com/"
                     }
                 });
-                
-                if (response.data && response.data.status) {
-                    // Check if the API returned video data
-                    if (response.data.data) {
-                        // Check for urls array first (this is the main response format)
-                        if (response.data.data.urls && Array.isArray(response.data.data.urls) && response.data.data.urls.length > 0) {
-                            // Use the first URL from the urls array (usually HD quality)
-                            videoUrl = response.data.data.urls[0];
-                            title = response.data.data.metadata?.title || "TikTok Video";
-                        } else if (response.data.data.video_url) {
-                            videoUrl = response.data.data.video_url;
-                            title = response.data.data.metadata?.title || "TikTok Video";
-                        } else if (response.data.data.url) {
-                            videoUrl = response.data.data.url;
-                            title = response.data.data.metadata?.title || "TikTok Video";
-                        } else if (response.data.data.download_url) {
-                            videoUrl = response.data.data.download_url;
-                            title = response.data.data.metadata?.title || "TikTok Video";
-                        } else {
-                            throw new Error("No video URL found in Siputzx API response");
-                        }
-                    } else {
-                        throw new Error("No data field in Siputzx API response");
-                    }
-                } else {
-                    throw new Error("Invalid Siputzx API response");
+
+                const videoBuffer = Buffer.from(videoResponse.data);
+                if (!isValidVideoBuffer(videoBuffer)) {
+                    throw new Error("Downloaded content is not a valid video file");
                 }
-            } catch (apiError) {
-                console.error(`Siputzx API failed: ${apiError.message}`);
-            }
 
-            // If Siputzx API didn't work, try the original ttdl method
-            if (!videoUrl) {
-                try {
-                    let downloadData = await ttdl(url);
-                    if (downloadData && downloadData.data && downloadData.data.length > 0) {
-                        const mediaData = downloadData.data;
-                        for (let i = 0; i < Math.min(20, mediaData.length); i++) {
-                            const media = mediaData[i];
-                            const mediaUrl = media.url;
+                await sock.sendMessage(chatId, {
+                    video: videoBuffer,
+                    mimetype: "video/mp4",
+                    fileName: "tiktok.mp4",
+                    caption: formatTikTokBanner([
+                        `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
+                        `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
+                        "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
+                    ])
+                }, { quoted: message });
 
-                            // Check if URL ends with common video extensions
-                            const isVideo = /\.(mp4|mov|avi|mkv|webm)$/i.test(mediaUrl) || 
-                                          media.type === 'video';
-
-                            if (isVideo) {
-                                await sock.sendMessage(chatId, {
-                                    video: { url: mediaUrl },
-                                    mimetype: "video/mp4",
-                                    caption: "𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗘𝗗 𝗕𝗬 𝗞𝗡𝗜𝗚𝗛𝗧-𝗕𝗢𝗧"
-                                }, { quoted: message });
-                            } else {
-                                await sock.sendMessage(chatId, {
-                                    image: { url: mediaUrl },
-                                    caption: "𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗘𝗗 𝗕𝗬 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗"
-                                }, { quoted: message });
+                if (mediaInfo.audioUrl) {
+                    try {
+                        const audioResponse = await axios.get(mediaInfo.audioUrl, {
+                            responseType: "arraybuffer",
+                            timeout: 30000,
+                            headers: {
+                                "User-Agent": AXIOS_DEFAULTS.headers["User-Agent"],
+                                "Referer": "https://www.tiktok.com/"
                             }
-                        }
-                        return;
-                    }
-                } catch (ttdlError) {
-                    console.error("ttdl fallback also failed:", ttdlError.message);
-                }
-            }
-
-            // Send the video if we got a URL from the APIs
-            if (videoUrl) {
-                try {
-                    // Download video as buffer
-                    const videoResponse = await axios.get(videoUrl, {
-                        responseType: 'arraybuffer',
-                        timeout: 60000,
-                        maxContentLength: 100 * 1024 * 1024, // 100MB limit
-                        headers: {
-                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                            'Accept': 'video/mp4,video/*,*/*;q=0.9',
-                            'Accept-Language': 'en-US,en;q=0.9',
-                            'Accept-Encoding': 'gzip, deflate, br',
-                            'Connection': 'keep-alive',
-                            'Referer': 'https://www.tiktok.com/'
-                        }
-                    });
-                    
-                    const videoBuffer = Buffer.from(videoResponse.data);
-                    
-                    // Validate video buffer
-                    if (videoBuffer.length === 0) {
-                        throw new Error("Video buffer is empty");
-                    }
-                    
-                    // Check if it's a valid video file (starts with video file signatures)
-                    const isValidVideo = videoBuffer.length > 1000 && (
-                        videoBuffer.toString('hex', 0, 4) === '000001ba' || // MP4
-                        videoBuffer.toString('hex', 0, 4) === '000001b3' || // MP4
-                        videoBuffer.toString('hex', 0, 8) === '0000001866747970' || // MP4
-                        videoBuffer.toString('hex', 0, 4) === '1a45dfa3' // WebM
-                    );
-                    
-                    if (!isValidVideo && videoBuffer.length < 10000) {
-                        const bufferText = videoBuffer.toString('utf8', 0, 200);
-                        if (bufferText.includes('error') || bufferText.includes('blocked') || bufferText.includes('403')) {
-                            throw new Error("Received error page instead of video");
-                        }
-                    }
-                    
-                    const caption = title ? `𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗘𝗗 𝗕𝗬 𝗞𝗡𝗜𝗚𝗛𝗧-𝗕𝗢𝗧\n\n📝 Title: ${title}` : "𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗘𝗗 𝗕𝗬 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗";
-                    
-                    await sock.sendMessage(chatId, {
-                        video: videoBuffer,
-                        mimetype: "video/mp4",
-                        caption: caption
-                    }, { quoted: message });
-
-                    // If we have audio URL, download and send it as well
-                    if (audioUrl) {
-                        try {
-                            const audioResponse = await axios.get(audioUrl, {
-                                responseType: 'arraybuffer',
-                                timeout: 30000,
-                                headers: {
-                                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-                                }
-                            });
-                            
-                            const audioBuffer = Buffer.from(audioResponse.data);
-                            
+                        });
+                        const audioBuffer = Buffer.from(audioResponse.data);
+                        if (audioBuffer.length > 1024) {
                             await sock.sendMessage(chatId, {
                                 audio: audioBuffer,
-                                mimetype: "audio/mp3",
-                                caption: "🎵 Audio from TikTok"
+                                mimetype: "audio/mpeg",
+                                fileName: "tiktok-audio.mp3"
                             }, { quoted: message });
-                        } catch (audioError) {
-                            console.error(`Failed to download audio: ${audioError.message}`);
                         }
-                    }
-                    return;
-                } catch (downloadError) {
-                    console.error(`Failed to download video: ${downloadError.message}`);
-                    // Fallback to URL method
-                    try {
-                        const caption = title ? `𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗘𝗗 𝗕𝗬 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗\n\n📝 Title: ${title}` : "𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗𝗘𝗗 𝗕𝗬 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗";
-                        
-                        await sock.sendMessage(chatId, {
-                            video: { url: videoUrl },
-                            mimetype: "video/mp4",
-                            caption: caption
-                        }, { quoted: message });
-                        return;
-                    } catch (urlError) {
-                        console.error(`URL method also failed: ${urlError.message}`);
+                    } catch (audioError) {
+                        console.error(`[TIKTOK] Audio download failed: ${audioError.message}`);
                     }
                 }
-            }
 
-            // If we reach here, no method worked
-            return await sock.sendMessage(chatId, { 
-                text: "❌ Failed to download TikTok video. All download methods failed. Please try again with a different link or check if the video is available."
-            },{ quoted: message });
-        } catch (error) {
-            console.error('Error in TikTok download:', error);
-            await sock.sendMessage(chatId, { 
-                text: "Failed to download the TikTok video. Please try again with a different link."
-            },{ quoted: message });
+                return;
+            } catch (downloadError) {
+                console.error(`[TIKTOK] Buffer download failed: ${downloadError.message}`);
+                try {
+                    await sock.sendMessage(chatId, {
+                        video: { url: mediaInfo.videoUrl },
+                        mimetype: "video/mp4",
+                        caption: formatTikTokBanner([
+                            `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
+                            `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
+                            "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
+                        ])
+                    }, { quoted: message });
+                    return;
+                } catch (urlError) {
+                    console.error(`[TIKTOK] Direct URL send failed: ${urlError.message}`);
+                }
+            }
         }
+
+        // Fallback to ruhend-scraper ttdl
+        try {
+            const downloadData = await ttdl(url);
+            const items = downloadData?.data || [];
+            if (Array.isArray(items) && items.length > 0) {
+                for (let i = 0; i < Math.min(20, items.length); i++) {
+                    const media = items[i];
+                    if (!media?.url) continue;
+                    const isVideo = /\.(mp4|mov|avi|mkv|webm)$/i.test(media.url) || media.type === "video";
+                    if (isVideo) {
+                        await sock.sendMessage(chatId, {
+                            video: { url: media.url },
+                            mimetype: "video/mp4",
+                            caption: formatTikTokBanner([
+                                "𝐓𝐢𝐭𝐥𝐞 : 𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨",
+                                "𝐁𝐲    : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
+                            ])
+                        }, { quoted: message });
+                    } else {
+                        await sock.sendMessage(chatId, {
+                            image: { url: media.url },
+                            caption: formatTikTokBanner([
+                                "𝐓𝐢𝐭𝐥𝐞 : 𝐓𝐢𝐤𝐓𝐨𝐤 𝐌𝐞𝐝𝐢𝐚",
+                                "𝐁𝐲    : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
+                            ])
+                        }, { quoted: message });
+                    }
+                }
+                return;
+            }
+        } catch (ttdlError) {
+            console.error(`[TIKTOK] ttdl fallback failed: ${ttdlError.message}`);
+        }
+
+        return await sock.sendMessage(chatId, {
+            text: formatTikTokBanner([
+                "❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐓𝐢𝐤𝐓𝐨𝐤 𝐯𝐢𝐝𝐞𝐨.",
+                "𝐀𝐥𝐥 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐦𝐞𝐭𝐡𝐨𝐝𝐬 𝐟𝐚𝐢𝐥𝐞𝐝."
+            ])
+        }, { quoted: message });
     } catch (error) {
-        console.error('Error in TikTok command:', error);
-        await sock.sendMessage(chatId, { 
-            text: "An error occurred while processing the request. Please try again later."
-        },{ quoted: message });
+        console.error("[TIKTOK] Command Error:", error);
+        await sock.sendMessage(chatId, {
+            text: formatTikTokBanner([
+                "❌ 𝐀𝐧 𝐞𝐫𝐫𝐨𝐫 𝐨𝐜𝐜𝐮𝐫𝐫𝐞𝐝 𝐰𝐡𝐢𝐥𝐞 𝐩𝐫𝐨𝐜𝐞𝐬𝐬𝐢𝐧𝐠 𝐭𝐡𝐞 𝐓𝐢𝐤𝐓𝐨𝐤 𝐥𝐢𝐧𝐤."
+            ])
+        }, { quoted: message });
     }
 }
 
-module.exports = tiktokCommand; 
+module.exports = tiktokCommand;
