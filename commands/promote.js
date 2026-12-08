@@ -3,11 +3,15 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/promote.js
  * Description : Handles manual group member promotions (.promote) and automatic
- *               group participant promotion events in TRESFOR-XD banner style.
+ *               group participant promotion events in TRESFOR-XD banner style
+ *               without duplicate promotion announcements.
  * ============================================================================ */
 
 const isAdmin = require('../lib/isAdmin');
 const settings = require('../settings');
+
+const RECENT_PROMO_TTL_MS = 10000;
+const recentCommandPromotions = new Map();
 
 function formatPromoteBanner(lines, headerTag = '👑 𝐆𝐑𝐎𝐔𝐏 𝐏𝐑𝐎𝐌𝐎𝐓𝐈𝐎𝐍') {
     const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
@@ -32,8 +36,12 @@ function resolveJidString(raw) {
     return String(raw).trim();
 }
 
+function normalizeUserKey(jid) {
+    return resolveJidString(jid).split(':')[0].split('@')[0].trim();
+}
+
 function formatMentionTag(jid) {
-    const clean = resolveJidString(jid).split(':')[0].split('@')[0];
+    const clean = normalizeUserKey(jid);
     return clean ? `@${clean}` : '@user';
 }
 
@@ -41,6 +49,39 @@ function getBotJid(sock) {
     const rawId = resolveJidString(sock?.user?.id || sock?.user?.lid || '');
     if (!rawId) return '';
     return rawId.includes(':') ? `${rawId.split(':')[0]}@s.whatsapp.net` : rawId;
+}
+
+function cleanupExpiredPromotions(now = Date.now()) {
+    for (const [key, expiresAt] of recentCommandPromotions.entries()) {
+        if (expiresAt <= now) {
+            recentCommandPromotions.delete(key);
+        }
+    }
+}
+
+function markCommandPromotions(groupId, jids = []) {
+    const now = Date.now();
+    cleanupExpiredPromotions(now);
+    for (const jid of jids) {
+        const userKey = normalizeUserKey(jid);
+        if (userKey) {
+            recentCommandPromotions.set(`${groupId}:${userKey}`, now + RECENT_PROMO_TTL_MS);
+        }
+    }
+}
+
+function consumeRecentCommandPromotion(groupId, jid) {
+    const now = Date.now();
+    cleanupExpiredPromotions(now);
+    const userKey = normalizeUserKey(jid);
+    if (!userKey) return false;
+    const key = `${groupId}:${userKey}`;
+    const expiresAt = recentCommandPromotions.get(key);
+    if (expiresAt && expiresAt > now) {
+        recentCommandPromotions.delete(key);
+        return true;
+    }
+    return false;
 }
 
 // --- Manual Promotion Command (.promote) ---
@@ -106,6 +147,8 @@ async function promoteCommand(sock, chatId, mentionedJids, message) {
             return;
         }
 
+        // Record before updating so an immediate group-participants.update event is suppressed
+        markCommandPromotions(chatId, userToPromote);
         await sock.groupParticipantsUpdate(chatId, userToPromote, 'promote');
 
         const promoterJid = getBotJid(sock);
@@ -152,8 +195,16 @@ async function handlePromotionEvent(sock, groupId, participants, author) {
         const cleanParticipants = [...new Set(participants.map(resolveJidString).filter(Boolean))];
         if (cleanParticipants.length === 0) return;
 
-        const promotedLines = cleanParticipants.map((jid) => `• ${formatMentionTag(jid)}`);
-        const mentionList = [...cleanParticipants];
+        // Skip participants already announced by promoteCommand in the last few seconds
+        const unannouncedParticipants = cleanParticipants.filter(
+            (jid) => !consumeRecentCommandPromotion(groupId, jid)
+        );
+        if (unannouncedParticipants.length === 0) {
+            return;
+        }
+
+        const promotedLines = unannouncedParticipants.map((jid) => `• ${formatMentionTag(jid)}`);
+        const mentionList = [...unannouncedParticipants];
 
         const authorJid = resolveJidString(author);
         const promotedBy = authorJid ? formatMentionTag(authorJid) : '𝐒𝐲𝐬𝐭𝐞𝐦';
@@ -162,7 +213,7 @@ async function handlePromotionEvent(sock, groupId, participants, author) {
         }
 
         const bannerLines = [
-            `𝐏𝐫𝐨𝐦𝐨𝐭𝐞𝐝 (${cleanParticipants.length}) :`,
+            `𝐏𝐫𝐨𝐦𝐨𝐭𝐞𝐝 (${unannouncedParticipants.length}) :`,
             ...promotedLines,
             '',
             `𝐏𝐫𝐨𝐦𝐨𝐭𝐞𝐝 𝐁𝐲 : ${promotedBy}`,
