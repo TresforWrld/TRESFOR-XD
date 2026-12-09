@@ -1,7 +1,7 @@
 const settings = {
-  packname: 'TRESFOR-XD',
+  packname: '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
   author: '‎',
-  botName: "TRESFOR-XD",
+  botName: "𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃",
   botOwner: 'Tresfor Wrld', // Your name
   ownerNumber: '260769563483', //Set your number here without + symbol, just add country code & number without any space
   giphyApiKey: 'qnl7ssQChTdPjsKta2Ax2LMaGXz303tq',
