@@ -3,8 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/delete.js
  * Description : Deletes exact counts or all messages from a target user or
- *               recent group messages, provides strict all-link detection for
- *               antilink, and formats notices in TRESFOR-XD banner style.
+ *               recent group messages across Array/Map/Object stores and
+ *               JID/LID variants, plus exports antilink helpers.
  * ============================================================================ */
 
 const isAdmin = require('../lib/isAdmin');
@@ -37,21 +37,87 @@ function resolveJid(raw) {
     return String(raw).trim();
 }
 
-function extractUserNumber(jid) {
+function stripDeviceSuffix(jid) {
+    const clean = resolveJid(jid);
+    if (!clean) return '';
+    if (!clean.includes('@')) return clean.includes(':') ? clean.split(':')[0] : clean;
+    const [userPart, domainPart] = clean.split('@');
+    const cleanUser = userPart.includes(':') ? userPart.split(':')[0] : userPart;
+    return `${cleanUser}@${domainPart}`;
+}
+
+function extractDigits(jid) {
     const clean = resolveJid(jid);
     if (!clean) return '';
     const beforeAt = clean.includes('@') ? clean.split('@')[0] : clean;
-    return beforeAt.includes(':') ? beforeAt.split(':')[0] : beforeAt;
+    const beforeColon = beforeAt.includes(':') ? beforeAt.split(':')[0] : beforeAt;
+    return beforeColon.replace(/\D/g, '');
 }
 
-function sameParticipant(jidA, jidB) {
-    const cleanA = resolveJid(jidA);
-    const cleanB = resolveJid(jidB);
-    if (!cleanA || !cleanB) return false;
-    if (cleanA === cleanB) return true;
-    const numA = extractUserNumber(cleanA);
-    const numB = extractUserNumber(cleanB);
-    return Boolean(numA && numB && numA === numB);
+function buildUserIdentityKeys(msgOrJid) {
+    const keys = new Set();
+    const candidates = [];
+
+    if (typeof msgOrJid === 'string') {
+        candidates.push(msgOrJid);
+    } else if (msgOrJid && typeof msgOrJid === 'object') {
+        candidates.push(
+            msgOrJid?.key?.participant,
+            msgOrJid?.participant,
+            msgOrJid?.key?.remoteJid
+        );
+    }
+
+    for (const raw of candidates) {
+        const clean = resolveJid(raw);
+        if (!clean || clean.endsWith('@g.us')) continue;
+        keys.add(clean.toLowerCase());
+
+        const noDevice = stripDeviceSuffix(clean);
+        if (noDevice) keys.add(noDevice.toLowerCase());
+
+        const digits = extractDigits(clean);
+        if (digits) keys.add(`num:${digits}`);
+    }
+
+    return keys;
+}
+
+function sharesUserIdentity(targetKeys, candidateMsgOrJid) {
+    if (!targetKeys || targetKeys.size === 0) return false;
+    const candKeys = buildUserIdentityKeys(candidateMsgOrJid);
+    for (const k of candKeys) {
+        if (targetKeys.has(k)) return true;
+    }
+    return false;
+}
+
+// --- Convert Array / Map / Set / Object Store Into Message List ---
+function getChatMessagesFromStore(chatId) {
+    const rawBucket = store?.messages?.[chatId];
+    if (!rawBucket) return [];
+
+    if (Array.isArray(rawBucket)) {
+        return rawBucket.filter((m) => m && typeof m === 'object' && m?.key?.id);
+    }
+
+    if (rawBucket instanceof Map || rawBucket instanceof Set) {
+        return Array.from(rawBucket.values ? rawBucket.values() : rawBucket)
+            .filter((m) => m && typeof m === 'object' && m?.key?.id);
+    }
+
+    if (typeof rawBucket === 'object') {
+        if (Array.isArray(rawBucket.messages)) {
+            return rawBucket.messages.filter((m) => m && typeof m === 'object' && m?.key?.id);
+        }
+        if (rawBucket.array && Array.isArray(rawBucket.array)) {
+            return rawBucket.array.filter((m) => m && typeof m === 'object' && m?.key?.id);
+        }
+        return Object.values(rawBucket)
+            .filter((m) => m && typeof m === 'object' && m?.key?.id);
+    }
+
+    return [];
 }
 
 function extractMessageText(msgObj) {
@@ -86,7 +152,6 @@ function containsAnyLink(input) {
         .replace(/\[\.\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|\s+dot\s+/gi, '.')
         .replace(/https?\s*:\s*\/\s*\/\s*/gi, (match) => match.replace(/\s+/g, ''));
 
-    // Explicit scheme, www., or known messaging/shortener/social URLs
     if (/(?:https?:\/\/|ftp:\/\/|www\.)\S+/i.test(normalized)) {
         return true;
     }
@@ -95,7 +160,6 @@ function containsAnyLink(input) {
         return true;
     }
 
-    // Bare domain names (e.g. example.com, sub.domain.co.uk/path, site.xyz)
     const domainPattern = /(?:^|[\s([<"'`])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|edu|gov|mil|int|io|co|ai|app|dev|me|gg|tv|cc|xyz|info|biz|online|site|store|top|live|link|click|club|pro|tech|uk|us|ca|au|de|fr|in|za|zm|ng|ke|gh|tz|rw|ug)(?:[/:?#][^\s)\]>]*)?/i;
     return domainPattern.test(normalized);
 }
@@ -108,7 +172,7 @@ async function antilinkAutoDelete(sock, chatId, message) {
     const fullText = extractMessageText(message);
     if (!containsAnyLink(fullText)) return false;
 
-    const participant = resolveJid(
+    const participant = stripDeviceSuffix(
         message.key.participant || message.participant || (String(chatId).endsWith('@g.us') ? '' : chatId)
     );
 
@@ -217,9 +281,10 @@ async function deleteCommand(sock, chatId, message, senderId) {
             message.message?.videoMessage?.contextInfo ||
             {};
         const repliedParticipant = resolveJid(ctxInfo.participant || '');
-        const mentioned = Array.isArray(ctxInfo.mentionedJid) && ctxInfo.mentionedJid.length > 0
-            ? resolveJid(ctxInfo.mentionedJid[0])
-            : '';
+        const mentionedList = Array.isArray(ctxInfo.mentionedJid)
+            ? ctxInfo.mentionedJid.map(resolveJid).filter(Boolean)
+            : [];
+        const mentioned = mentionedList[0] || '';
 
         if (!deleteAll && countArg === null && (repliedParticipant || mentioned)) {
             countArg = 1;
@@ -231,8 +296,8 @@ async function deleteCommand(sock, chatId, message, senderId) {
                         '❌ 𝐒𝐩𝐞𝐜𝐢𝐟𝐲 𝐚 𝐜𝐨𝐮𝐧𝐭 𝐨𝐫 *𝐚𝐥𝐥*.',
                         '',
                         '𝐔𝐬𝐚𝐠𝐞 :',
-                        '• *.𝐝𝐞𝐥 𝟓* — 𝐃𝐞𝐥𝐞𝐭𝐞 𝐥𝐚𝐬𝐭 𝟓 𝐠𝐫𝐨𝐮𝐩 𝐦𝐞𝐬𝐬𝐚𝐠𝐞𝐬',
-                        '• *.𝐝𝐞𝐥 𝟑 @𝐮𝐬𝐞𝐫* — 𝐃𝐞𝐥𝐞𝐭𝐞 𝐥𝐚𝐬𝐭 𝟑 𝐦𝐞𝐬𝐬𝐚𝐠𝐞𝐬 𝐟𝐫𝐨𝐦 @𝐮𝐬𝐞𝐫',
+                        '• *.𝐝𝐞𝐥 𝟒* — 𝐃𝐞𝐥𝐞𝐭𝐞 𝐥𝐚𝐬𝐭 𝟒 𝐠𝐫𝐨𝐮𝐩 𝐦𝐞𝐬𝐬𝐚𝐠𝐞𝐬',
+                        '• *.𝐝𝐞𝐥 𝟒 @𝐮𝐬𝐞𝐫* — 𝐃𝐞𝐥𝐞𝐭𝐞 𝐥𝐚𝐬𝐭 𝟒 𝐦𝐞𝐬𝐬𝐚𝐠𝐞𝐬 𝐟𝐫𝐨𝐦 @𝐮𝐬𝐞𝐫',
                         '• *.𝐝𝐞𝐥 𝐚𝐥𝐥 @𝐮𝐬𝐞𝐫* — 𝐃𝐞𝐥𝐞𝐭𝐞 𝐚𝐥𝐥 𝐦𝐞𝐬𝐬𝐚𝐠𝐞𝐬 𝐟𝐫𝐨𝐦 @𝐮𝐬𝐞𝐫',
                         '• *.𝐝𝐞𝐥 𝐚𝐥𝐥* (𝐫𝐞𝐩𝐥𝐲) — 𝐃𝐞𝐥𝐞𝐭𝐞 𝐚𝐥𝐥 𝐦𝐞𝐬𝐬𝐚𝐠𝐞𝐬 𝐟𝐫𝐨𝐦 𝐫𝐞𝐩𝐥𝐢𝐞𝐝 𝐮𝐬𝐞𝐫',
                         '',
@@ -244,20 +309,23 @@ async function deleteCommand(sock, chatId, message, senderId) {
             return;
         }
 
-        let targetUser = '';
+        let targetIdentityKeys = new Set();
+        let fallbackParticipant = '';
         let repliedMsgId = '';
         let deleteGroupMessages = false;
 
         if (repliedParticipant) {
-            targetUser = repliedParticipant;
+            targetIdentityKeys = buildUserIdentityKeys(repliedParticipant);
+            fallbackParticipant = stripDeviceSuffix(repliedParticipant);
             repliedMsgId = ctxInfo.stanzaId ? String(ctxInfo.stanzaId).trim() : '';
         } else if (mentioned) {
-            targetUser = mentioned;
+            targetIdentityKeys = buildUserIdentityKeys(mentioned);
+            fallbackParticipant = stripDeviceSuffix(mentioned);
         } else {
             deleteGroupMessages = true;
         }
 
-        const chatMessages = Array.isArray(store?.messages?.[chatId]) ? store.messages[chatId] : [];
+        const chatMessages = getChatMessagesFromStore(chatId);
         const toDelete = [];
         const seenIds = new Set();
 
@@ -278,11 +346,9 @@ async function deleteCommand(sock, chatId, message, senderId) {
                 }
             }
         } else {
-            // If replying to a specific message, delete that replied message first
             if (repliedMsgId) {
                 const repliedInStore = chatMessages.find((m) => {
-                    const mPart = resolveJid(m?.key?.participant || m?.key?.remoteJid);
-                    return m?.key?.id === repliedMsgId && sameParticipant(mPart, targetUser);
+                    return m?.key?.id === repliedMsgId && sharesUserIdentity(targetIdentityKeys, m);
                 });
 
                 if (repliedInStore?.key?.id) {
@@ -298,7 +364,7 @@ async function deleteCommand(sock, chatId, message, senderId) {
                                 remoteJid: chatId,
                                 fromMe: false,
                                 id: repliedMsgId,
-                                participant: targetUser
+                                ...(fallbackParticipant ? { participant: fallbackParticipant } : {})
                             }
                         });
                         seenIds.add(repliedMsgId);
@@ -309,7 +375,6 @@ async function deleteCommand(sock, chatId, message, senderId) {
                 }
             }
 
-            // Collect exact countArg messages (or all matching messages when deleteAll is true)
             for (let i = chatMessages.length - 1; i >= 0; i--) {
                 if (!deleteAll && toDelete.length >= countArg) break;
 
@@ -317,8 +382,7 @@ async function deleteCommand(sock, chatId, message, senderId) {
                 const msgId = m?.key?.id;
                 if (!msgId || seenIds.has(msgId) || msgId === message.key.id) continue;
 
-                const participant = resolveJid(m?.key?.participant || m?.key?.remoteJid);
-                if (sameParticipant(participant, targetUser) && !m.message?.protocolMessage) {
+                if (!m.message?.protocolMessage && sharesUserIdentity(targetIdentityKeys, m)) {
                     toDelete.push(m);
                     seenIds.add(msgId);
                 }
@@ -346,9 +410,9 @@ async function deleteCommand(sock, chatId, message, senderId) {
         let deletedCount = 0;
         for (const m of toDelete) {
             try {
-                const msgParticipant = deleteGroupMessages
-                    ? resolveJid(m?.key?.participant || m?.key?.remoteJid)
-                    : resolveJid(m?.key?.participant || targetUser);
+                const msgParticipant = stripDeviceSuffix(
+                    m?.key?.participant || m?.participant || fallbackParticipant || ''
+                );
 
                 await sock.sendMessage(chatId, {
                     delete: {
