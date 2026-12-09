@@ -49,6 +49,7 @@ const { isSudo } = require('./lib/index');
 const isOwnerOrSudo = require('./lib/isOwner');
 const { autotypingCommand, isAutotypingEnabled, handleAutotypingForMessage, handleAutotypingForCommand, showTypingAfterCommand } = require('./commands/autotyping');
 const { autoreadCommand, isAutoreadEnabled, handleAutoread } = require('./commands/autoread');
+const { sendTresforLinkedNotice, attachIndependentLinking } = require('./lib/tresforLink');
 
 // ============================================================================
 // COMMAND & FEATURE IMPORTS
@@ -144,6 +145,8 @@ const { shayariCommand } = require('./commands/shayari');
 const { rosedayCommand } = require('./commands/roseday');
 const imagineCommand = require('./commands/imagine');
 const videoCommand = require('./commands/video');
+const yvideoCommand = require('./commands/yvideo');
+const toAudioCommand = require('./commands/toaudio');
 const sudoCommand = require('./commands/sudo');
 const { miscCommand, handleHeart } = require('./commands/misc');
 const { animeCommand } = require('./commands/anime');
@@ -935,6 +938,16 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 await songCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
+            case userMessage.startsWith('.yvideo'): {
+                const videoQuery = rawText.replace(/^\.yvideo\b/i, '').trim();
+                await yvideoCommand(sock, chatId, message, videoQuery);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.toaudio'):
+                await toAudioCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
             case userMessage.startsWith('.video') || userMessage.startsWith('.ytmp4'):
                 await videoCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -1479,5 +1492,7 @@ module.exports = {
     handleGroupParticipantUpdate,
     handleStatus: async (sock, status) => {
         await handleStatusUpdate(sock, status);
-    }
+    },
+    sendTresforLinkedNotice,
+    attachIndependentLinking
 };
