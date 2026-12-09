@@ -157,13 +157,6 @@ async function startMiniSession(phone, options = {}) {
     const nextGen = (sessionGenerations.get(cleanPhone) || 0) + 1;
     sessionGenerations.set(cleanPhone, nextGen);
 
-    if (options.wipeAuth && fs.existsSync(sessionDir)) {
-        fs.rmSync(sessionDir, { recursive: true, force: true });
-    }
-    if (!fs.existsSync(sessionDir)) {
-        fs.mkdirSync(sessionDir, { recursive: true });
-    }
-
     const existingSock = activeMiniSockets.get(cleanPhone);
     if (existingSock) {
         try {
@@ -171,6 +164,13 @@ async function startMiniSession(phone, options = {}) {
             else if (typeof existingSock.ws?.close === 'function') existingSock.ws.close();
         } catch {}
         activeMiniSockets.delete(cleanPhone);
+    }
+
+    if (options.wipeAuth && fs.existsSync(sessionDir)) {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
+    }
+    if (!fs.existsSync(sessionDir)) {
+        fs.mkdirSync(sessionDir, { recursive: true });
     }
 
     registry[cleanPhone] = {
@@ -196,11 +196,19 @@ async function startMiniSession(phone, options = {}) {
         logger: pino({ level: 'silent' }),
         printQRInTerminal: false,
         auth: state,
-        browser: ['TRESFOR-XD', 'Chrome', '2.0.0']
+        browser: ['Ubuntu', 'Chrome', '20.0.04'],
+        connectTimeoutMs: 60000,
+        defaultQueryTimeoutMs: 60000
     });
 
     activeMiniSockets.set(cleanPhone, miniSock);
     miniSock.ev.on('creds.update', saveCreds);
+
+    let resolveConnecting;
+    const connectingPromise = new Promise((resolve) => {
+        resolveConnecting = resolve;
+        setTimeout(resolve, 4000);
+    });
 
     if (typeof options.onSocketCreated === 'function') {
         options.onSocketCreated(miniSock, cleanPhone);
@@ -212,6 +220,13 @@ async function startMiniSession(phone, options = {}) {
         if (sessionGenerations.get(cleanPhone) !== nextGen) return;
 
         const { connection, lastDisconnect } = update;
+
+        if (connection === 'connecting' || connection === 'open') {
+            if (typeof resolveConnecting === 'function') {
+                resolveConnecting();
+                resolveConnecting = null;
+            }
+        }
 
         if (connection === 'open') {
             miniRuntimeStatus.set(cleanPhone, {
@@ -256,12 +271,12 @@ async function startMiniSession(phone, options = {}) {
 
     let pairingCode = null;
     if (options.requestCode && !miniSock.authState?.creds?.registered) {
-        await delay(2000);
+        await connectingPromise;
+        await delay(1000);
         if (typeof miniSock.requestPairingCode === 'function') {
             const rawCode = await miniSock.requestPairingCode(cleanPhone);
-            pairingCode = typeof rawCode === 'string'
-                ? rawCode.match(/.{1,4}/g)?.join('-') || rawCode
-                : rawCode;
+            const cleanedCode = String(rawCode || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+            pairingCode = cleanedCode.match(/.{1,4}/g)?.join('-') || rawCode;
         }
     }
 
