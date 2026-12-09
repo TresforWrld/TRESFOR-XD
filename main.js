@@ -3,8 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : main.js
  * Description : Core WhatsApp message router, command dispatcher, group event
- *               handler, status updater, game/fun/utility/contact/timeout
- *               hooks, and temp-folder ENOSPC guard.
+ *               handler, status updater, status saver, broadcast, silent join
+ *               history, command hourglass auto-react, and temp-folder guard.
  * ============================================================================ */
 
 // 🧹 Fix for ENOSPC / temp overflow in hosted panels
@@ -49,13 +49,15 @@ const { isSudo } = require('./lib/index');
 const isOwnerOrSudo = require('./lib/isOwner');
 const { autotypingCommand, isAutotypingEnabled, handleAutotypingForMessage, handleAutotypingForCommand, showTypingAfterCommand } = require('./commands/autotyping');
 const { autoreadCommand, isAutoreadEnabled, handleAutoread } = require('./commands/autoread');
-const { sendTresforLinkedNotice, attachIndependentLinking } = require('./lib/tresforLink');
+const { sendTresforLinkedNotice, attachTresforLinking } = require('./lib/tresforLink');
+const { reactHourglass, reactCommandDone } = require('./lib/commandReact');
 
 // ============================================================================
 // COMMAND & FEATURE IMPORTS
 // ============================================================================
 const tagAllCommand = require('./commands/tagall');
 const helpCommand = require('./commands/help');
+const { newCommandsCommand } = require('./commands/help');
 const banCommand = require('./commands/ban');
 const { promoteCommand } = require('./commands/promote');
 const { demoteCommand } = require('./commands/demote');
@@ -119,6 +121,10 @@ const { handleDemotionEvent } = require('./commands/demote');
 const viewOnceCommand = require('./commands/viewonce');
 const clearSessionCommand = require('./commands/clearsession');
 const { autoStatusCommand, handleStatusUpdate } = require('./commands/autostatus');
+const { cacheStatusMessage, saveStatusCommand } = require('./commands/save');
+const broadcastCommand = require('./commands/broadcast');
+const { historyCommand, recordGroupMessageForHistory, sendSilentJoinHistory } = require('./commands/history');
+const audioStickerCommand = require('./commands/audiosticker');
 const { simpCommand } = require('./commands/simp');
 const { stupidCommand } = require('./commands/stupid');
 const stickerTelegramCommand = require('./commands/stickertelegram');
@@ -145,8 +151,6 @@ const { shayariCommand } = require('./commands/shayari');
 const { rosedayCommand } = require('./commands/roseday');
 const imagineCommand = require('./commands/imagine');
 const videoCommand = require('./commands/video');
-const yvideoCommand = require('./commands/yvideo');
-const toAudioCommand = require('./commands/toaudio');
 const sudoCommand = require('./commands/sudo');
 const { miscCommand, handleHeart } = require('./commands/misc');
 const { animeCommand } = require('./commands/anime');
@@ -229,6 +233,16 @@ async function handleMessages(sock, messageUpdate, printLog) {
         if (!message?.message) return;
 
         chatId = message.key.remoteJid;
+
+        // Cache incoming statuses for .save / .savestatus
+        if (chatId === 'status@broadcast') {
+            cacheStatusMessage(message);
+        }
+
+        // Cache group messages for silent join history
+        if (chatId?.endsWith('@g.us')) {
+            recordGroupMessageForHistory(message);
+        }
 
         // Cache sender pushName / JID / LID early for .vcf lookups
         recordContactName(sock, message);
@@ -390,10 +404,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
         // ====================================================================
         // ADMIN & OWNER PERMISSION CHECKS
         // ====================================================================
-        const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.setgdesc', '.setgname', '.setgpp'];
+        const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.setgdesc', '.setgname', '.setgpp', '.history'];
         const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
 
-        const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker'];
+        const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc'];
         const isOwnerCommand = ownerCommands.some(cmd => userMessage.startsWith(cmd));
 
         let isSenderAdmin = false;
@@ -418,9 +432,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 userMessage.startsWith('.ban') ||
                 userMessage.startsWith('.unban') ||
                 userMessage.startsWith('.promote') ||
-                userMessage.startsWith('.demote')
+                userMessage.startsWith('.demote') ||
+                userMessage.startsWith('.history')
             ) {
-                if (!isSenderAdmin && !message.key.fromMe) {
+                if (!isSenderAdmin && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
                         text: 'Sorry, only group admins can use this command.',
                         ...channelInfo
@@ -435,6 +450,11 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 await sock.sendMessage(chatId, { text: '❌ This command is only available for the owner or sudo!' }, { quoted: message });
                 return;
             }
+        }
+
+        // React with hourglass while processing command
+        if (userMessage.startsWith('.')) {
+            await reactHourglass(sock, message);
         }
 
         // ====================================================================
@@ -454,6 +474,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             }
+            case userMessage.startsWith('.audiosticker') || userMessage.startsWith('.asticker'):
+                await audioStickerCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
             case userMessage === '.sticker' || userMessage === '.s':
                 await stickerCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -497,7 +521,25 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
 
-            // --- Group Moderation, Contacts & Management ---
+            // --- Group Moderation, Contacts, Status, History & Management ---
+            case userMessage.startsWith('.broadcast') || userMessage.startsWith('.bc'): {
+                const bcArgs = rawText.replace(/^\.(?:broadcast|bc)\b/i, '').trim();
+                await broadcastCommand(sock, chatId, message, bcArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.history'): {
+                const histArgs = rawText.replace(/^\.history\b/i, '').trim();
+                await historyCommand(sock, chatId, message, histArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.save') || userMessage.startsWith('.savestatus'): {
+                const saveArgs = rawText.replace(/^\.(?:save|savestatus)\b/i, '').trim();
+                await saveStatusCommand(sock, chatId, message, saveArgs);
+                commandExecuted = true;
+                break;
+            }
             case userMessage.startsWith('.add'): {
                 const addArgs = rawText.trim().split(/\s+/).slice(1);
                 await addCommand(sock, chatId, message, addArgs);
@@ -751,6 +793,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 break;
 
             // --- General, Info & Owner Controls ---
+            case userMessage === '.newcmds' || userMessage === '.new':
+                await newCommandsCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
             case userMessage === '.help' || userMessage === '.menu' || userMessage === '.bot' || userMessage === '.list':
                 await helpCommand(sock, chatId, message, global.channelLink);
                 commandExecuted = true;
@@ -938,16 +984,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 await songCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.yvideo'): {
-                const videoQuery = rawText.replace(/^\.yvideo\b/i, '').trim();
-                await yvideoCommand(sock, chatId, message, videoQuery);
-                commandExecuted = true;
-                break;
-            }
-            case userMessage.startsWith('.toaudio'):
-                await toAudioCommand(sock, chatId, message);
-                commandExecuted = true;
-                break;
             case userMessage.startsWith('.video') || userMessage.startsWith('.ytmp4'):
                 await videoCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -981,6 +1017,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
             case userMessage.startsWith('.translate') || userMessage.startsWith('.trt'): {
                 const commandLength = userMessage.startsWith('.translate') ? 10 : 4;
                 await handleTranslateCommand(sock, chatId, message, userMessage.slice(commandLength));
+                await reactCommandDone(sock, message, userMessage);
                 return;
             }
             case userMessage.startsWith('.ss') || userMessage.startsWith('.ssweb') || userMessage.startsWith('.screenshot'): {
@@ -1430,6 +1467,9 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
         if (commandExecuted !== false) {
             await showTypingAfterCommand(sock, chatId);
+            if (userMessage.startsWith('.')) {
+                await reactCommandDone(sock, message, userMessage);
+            }
         }
 
         if (userMessage.startsWith('.')) {
@@ -1477,6 +1517,7 @@ async function handleGroupParticipantUpdate(sock, update) {
 
         if (action === 'add') {
             await handleJoinEvent(sock, id, participants);
+            await sendSilentJoinHistory(sock, id, participants);
         }
 
         if (action === 'remove') {
@@ -1494,5 +1535,5 @@ module.exports = {
         await handleStatusUpdate(sock, status);
     },
     sendTresforLinkedNotice,
-    attachIndependentLinking
+    attachTresforLinking
 };
