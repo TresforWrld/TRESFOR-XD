@@ -1,8 +1,20 @@
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/chatbot.js
+ * Description : Manages per-chat chatbot toggle state, tracks lightweight user
+ *               memory, generates natural English replies, and formats status
+ *               banners in TRESFOR-XD style.
+ * ============================================================================ */
+
 const fs = require('fs');
 const path = require('path');
 const fetch = require('node-fetch');
+const settings = require('../settings');
 
 const USER_GROUP_DATA = path.join(__dirname, '../data/userGroupData.json');
+const AI_ENDPOINT = 'https://zellapi.autos/ai/chatbot';
+const REQUEST_TIMEOUT_MS = 15000;
 
 // In-memory storage for chat history and user info
 const chatMemory = {
@@ -10,22 +22,67 @@ const chatMemory = {
     userInfo: new Map()  // Stores user information
 };
 
-// Load user group data
+function getBrandTitle() {
+    return settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+}
+
+function formatChatbotBanner(statusText, headerTag = '🤖 𝐂𝐇𝐀𝐓𝐁𝐎𝐓') {
+    const brand = getBrandTitle();
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
+
+✩ 𝐅𝐞𝐚𝐭𝐮𝐫𝐞 : 𝐂𝐡𝐚𝐭𝐛𝐨𝐭
+✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : ${statusText}
+
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
+}
+
+function formatSetupBanner(prefix = '.') {
+    const brand = getBrandTitle();
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ 🤖 𝐂𝐇𝐀𝐓𝐁𝐎𝐓 𝐒𝐄𝐓𝐔𝐏
+┗━━━━━━━━━━━━━❥❥❥
+
+✩ *${prefix}chatbot on*  : 𝐄𝐧𝐚𝐛𝐥𝐞 𝐜𝐡𝐚𝐭𝐛𝐨𝐭
+✩ *${prefix}chatbot off* : 𝐃𝐢𝐬𝐚𝐛𝐥𝐞 𝐜𝐡𝐚𝐭𝐛𝐨𝐭
+
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
+}
+
+// --- Load User Group Data ---
 function loadUserGroupData() {
     try {
-        return JSON.parse(fs.readFileSync(USER_GROUP_DATA));
+        if (!fs.existsSync(USER_GROUP_DATA)) {
+            return { groups: [], chatbot: {} };
+        }
+        const parsed = JSON.parse(fs.readFileSync(USER_GROUP_DATA, 'utf8'));
+        return {
+            groups: Array.isArray(parsed?.groups) ? parsed.groups : [],
+            chatbot: parsed?.chatbot && typeof parsed.chatbot === 'object' ? parsed.chatbot : {}
+        };
     } catch (error) {
-        console.error('❌ Error loading user group data:', error.message);
+        console.error('[CHATBOT] Error loading user group data:', error?.message || error);
         return { groups: [], chatbot: {} };
     }
 }
 
-// Save user group data
+// --- Save User Group Data ---
 function saveUserGroupData(data) {
     try {
-        fs.writeFileSync(USER_GROUP_DATA, JSON.stringify(data, null, 2));
+        const dirPath = path.dirname(USER_GROUP_DATA);
+        if (!fs.existsSync(dirPath)) {
+            fs.mkdirSync(dirPath, { recursive: true });
+        }
+        fs.writeFileSync(USER_GROUP_DATA, JSON.stringify(data, null, 2), 'utf8');
     } catch (error) {
-        console.error('❌ Error saving user group data:', error.message);
+        console.error('[CHATBOT] Error saving user group data:', error?.message || error);
     }
 }
 
@@ -34,378 +91,391 @@ function getRandomDelay() {
     return Math.floor(Math.random() * 3000) + 2000;
 }
 
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 // Add typing indicator
 async function showTyping(sock, chatId) {
     try {
-        await sock.presenceSubscribe(chatId);
-        await sock.sendPresenceUpdate('composing', chatId);
-        await new Promise(resolve => setTimeout(resolve, getRandomDelay()));
+        if (!sock || !chatId) return;
+        if (typeof sock.presenceSubscribe === 'function') {
+            await sock.presenceSubscribe(chatId);
+        }
+        if (typeof sock.sendPresenceUpdate === 'function') {
+            await sock.sendPresenceUpdate('composing', chatId);
+        }
+        await sleep(getRandomDelay());
     } catch (error) {
-        console.error('Typing indicator error:', error);
+        console.warn('[CHATBOT] Typing indicator error:', error?.message || error);
     }
 }
 
-// Helper for formatted TRESFOR-XD chatbot status messages
-function formatChatbotBanner(statusText) {
-    return `
-┏━━━━━━━━━━━━━❥❥❥
-┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-┗━━━━━━━━━━━━━❥❥❥
-
-✩ 𝐅𝐞𝐚𝐭𝐮𝐫𝐞 : 𝐂𝐡𝐚𝐭𝐛𝐨𝐭
-✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : ${statusText}
-
-🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-`.trim();
+function stripDevice(jid) {
+    if (!jid || typeof jid !== 'string') return '';
+    const trimmed = jid.trim();
+    if (!trimmed.includes('@')) return trimmed.includes(':') ? trimmed.split(':')[0] : trimmed;
+    const [userPart, domainPart] = trimmed.split('@');
+    const cleanUser = userPart.includes(':') ? userPart.split(':')[0] : userPart;
+    return `${cleanUser}@${domainPart}`.toLowerCase();
 }
 
-// Extract user information from messages
+function extractNumberDigits(jid) {
+    const clean = stripDevice(jid);
+    if (!clean) return '';
+    return clean.split('@')[0].replace(/\D/g, '');
+}
+
+// --- Extract User Information From Messages ---
 function extractUserInfo(message) {
     const info = {};
+    const raw = String(message || '');
+    const lower = raw.toLowerCase();
 
-    // Extract name
-    if (message.toLowerCase().includes('my name is')) {
-        info.name = message.split('my name is')[1].trim().split(' ')[0];
+    if (lower.includes('my name is')) {
+        const match = raw.match(/my name is\s+([a-zA-Z0-9_-]+)/i);
+        if (match?.[1]) info.name = match[1].trim();
     }
 
-    // Extract age
-    if (message.toLowerCase().includes('i am') && message.toLowerCase().includes('years old')) {
-        info.age = message.match(/\d+/)?.[0];
+    if (lower.includes('i am') && lower.includes('years old')) {
+        const ageMatch = raw.match(/\b(\d{1,3})\s*years?\s*old\b/i);
+        if (ageMatch?.[1]) info.age = ageMatch[1];
     }
 
-    // Extract location
-    if (message.toLowerCase().includes('i live in') || message.toLowerCase().includes('i am from')) {
-        info.location = message.split(/(?:i live in|i am from)/i)[1].trim().split(/[.,!?]/)[0];
+    const locMatch = raw.match(/\b(?:i live in|i am from|i'm from)\s+([a-zA-Z0-9\s-]{2,40})/i);
+    if (locMatch?.[1]) {
+        info.location = locMatch[1].trim().split(/[.,!?\n]/)[0].trim();
     }
 
     return info;
 }
 
+// --- Chatbot Setup Command Handler ---
 async function handleChatbotCommand(sock, chatId, message, match) {
-    const normalizedMatch = (match || '').trim().toLowerCase();
+    try {
+        if (!sock || !chatId || !message?.key) return;
 
-    if (!normalizedMatch) {
-        await showTyping(sock, chatId);
-        const setupMessage = `
-┏━━━━━━━━━━━━━❥❥❥
-┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-┗━━━━━━━━━━━━━❥❥❥
+        const prefix = settings?.prefix || '.';
+        const rawMatch = typeof match === 'string'
+            ? match
+            : (message.message?.conversation || message.message?.extendedTextMessage?.text || '')
+                .replace(/^[.!#/\\]?chatbot\b/i, '');
+        const normalizedMatch = String(rawMatch || '').trim().toLowerCase();
 
-✩ 𝐂𝐡𝐚𝐭𝐛𝐨𝐭 𝐒𝐞𝐭𝐮𝐩
-✩ .𝐜𝐡𝐚𝐭𝐛𝐨𝐭 𝐨𝐧  : 𝐄𝐧𝐚𝐛𝐥𝐞 𝐜𝐡𝐚𝐭𝐛𝐨𝐭
-✩ .𝐜𝐡𝐚𝐭𝐛𝐨𝐭 𝐨𝐟𝐟 : 𝐃𝐢𝐬𝐚𝐛𝐥𝐞 𝐜𝐡𝐚𝐭𝐛𝐨𝐭
-
-🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-`.trim();
-        return sock.sendMessage(chatId, {
-            text: setupMessage,
-            quoted: message
-        });
-    }
-
-    const data = loadUserGroupData();
-
-    // Get bot's number
-    const botNumber = sock.user.id.split(':')[0] + '@s.whatsapp.net';
-
-    // Check if sender is bot owner
-    const senderId = message.key.participant || message.participant || message.pushName || message.key.remoteJid;
-    const isOwner = senderId === botNumber;
-
-    // For non-owners, check admin status
-    let isAdmin = false;
-    if (!isOwner && chatId.endsWith('@g.us')) {
-        try {
-            const groupMetadata = await sock.groupMetadata(chatId);
-            isAdmin = groupMetadata.participants.some(
-                p => p.id === senderId && (p.admin === 'admin' || p.admin === 'superadmin')
+        if (!normalizedMatch) {
+            await showTyping(sock, chatId);
+            return sock.sendMessage(
+                chatId,
+                { text: formatSetupBanner(prefix) },
+                { quoted: message }
             );
-        } catch (e) {
-            console.warn('⚠️ Could not fetch group metadata. Bot might not be admin.');
         }
-    }
 
-    if (!isAdmin && !isOwner) {
-        await showTyping(sock, chatId);
-        return sock.sendMessage(chatId, {
-            text: formatChatbotBanner('❌ 𝐎𝐧𝐥𝐲 𝐀𝐝𝐦𝐢𝐧𝐬 𝐎𝐫 𝐎𝐰𝐧𝐞𝐫'),
-            quoted: message
-        });
-    }
+        const data = loadUserGroupData();
+        const botJid = stripDevice(sock?.user?.id || '');
+        const botLid = stripDevice(sock?.user?.lid || '');
+        const botDigits = extractNumberDigits(sock?.user?.id || '');
 
-    if (normalizedMatch === 'on') {
-        await showTyping(sock, chatId);
-        if (data.chatbot[chatId]) {
-            return sock.sendMessage(chatId, {
-                text: formatChatbotBanner('🟢 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐄𝐧𝐚𝐛𝐥𝐞𝐝'),
-                quoted: message
-            });
+        const senderRaw = message.key.participant || message.participant || message.key.remoteJid || '';
+        const senderClean = stripDevice(senderRaw);
+        const senderDigits = extractNumberDigits(senderRaw);
+
+        const isOwner = Boolean(
+            message.key.fromMe ||
+            (botJid && senderClean === botJid) ||
+            (botLid && senderClean === botLid) ||
+            (botDigits && senderDigits && botDigits === senderDigits)
+        );
+
+        let isAdmin = false;
+        if (!isOwner && String(chatId).endsWith('@g.us')) {
+            try {
+                const groupMetadata = await sock.groupMetadata(chatId);
+                const participants = Array.isArray(groupMetadata?.participants) ? groupMetadata.participants : [];
+                isAdmin = participants.some((p) => {
+                    const roleOk = p?.admin === 'admin' || p?.admin === 'superadmin';
+                    if (!roleOk) return false;
+                    const pClean = stripDevice(p?.id || p?.jid || p?.lid || '');
+                    const pDigits = extractNumberDigits(p?.id || p?.jid || p?.lid || '');
+                    return (
+                        (pClean && senderClean && pClean === senderClean) ||
+                        (pDigits && senderDigits && pDigits === senderDigits)
+                    );
+                });
+            } catch (_) {
+                console.warn('[CHATBOT] Could not fetch group metadata. Bot might not be admin.');
+            }
         }
-        data.chatbot[chatId] = true;
-        saveUserGroupData(data);
-        console.log(`✅ Chatbot enabled for group ${chatId}`);
-        return sock.sendMessage(chatId, {
-            text: formatChatbotBanner('🟢 𝐄𝐧𝐚𝐛𝐥𝐞𝐝'),
-            quoted: message
-        });
-    }
 
-    if (normalizedMatch === 'off') {
-        await showTyping(sock, chatId);
-        if (!data.chatbot[chatId]) {
-            return sock.sendMessage(chatId, {
-                text: formatChatbotBanner('🔴 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝'),
-                quoted: message
-            });
+        if (!isAdmin && !isOwner) {
+            await showTyping(sock, chatId);
+            return sock.sendMessage(
+                chatId,
+                { text: formatChatbotBanner('❌ 𝐎𝐧𝐥𝐲 𝐀𝐝𝐦𝐢𝐧𝐬 𝐎𝐫 𝐎𝐰𝐧𝐞𝐫') },
+                { quoted: message }
+            );
         }
-        delete data.chatbot[chatId];
-        saveUserGroupData(data);
-        console.log(`✅ Chatbot disabled for group ${chatId}`);
-        return sock.sendMessage(chatId, {
-            text: formatChatbotBanner('🔴 𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝'),
-            quoted: message
-        });
-    }
 
-    await showTyping(sock, chatId);
-    return sock.sendMessage(chatId, {
-        text: formatChatbotBanner('⚠️ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 · 𝐔𝐬𝐞 .𝐜𝐡𝐚𝐭𝐛𝐨𝐭'),
-        quoted: message
-    });
+        if (normalizedMatch === 'on') {
+            await showTyping(sock, chatId);
+            if (data.chatbot[chatId]) {
+                return sock.sendMessage(
+                    chatId,
+                    { text: formatChatbotBanner('🟢 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐄𝐧𝐚𝐛𝐥𝐞𝐝') },
+                    { quoted: message }
+                );
+            }
+            data.chatbot[chatId] = true;
+            saveUserGroupData(data);
+            console.log(`[CHATBOT] Enabled for ${chatId}`);
+            return sock.sendMessage(
+                chatId,
+                { text: formatChatbotBanner('🟢 𝐄𝐧𝐚𝐛𝐥𝐞𝐝') },
+                { quoted: message }
+            );
+        }
+
+        if (normalizedMatch === 'off') {
+            await showTyping(sock, chatId);
+            if (!data.chatbot[chatId]) {
+                return sock.sendMessage(
+                    chatId,
+                    { text: formatChatbotBanner('🔴 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝') },
+                    { quoted: message }
+                );
+            }
+            delete data.chatbot[chatId];
+            saveUserGroupData(data);
+            console.log(`[CHATBOT] Disabled for ${chatId}`);
+            return sock.sendMessage(
+                chatId,
+                { text: formatChatbotBanner('🔴 𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝') },
+                { quoted: message }
+            );
+        }
+
+        await showTyping(sock, chatId);
+        return sock.sendMessage(
+            chatId,
+            { text: formatChatbotBanner(`⚠️ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 · 𝐔𝐬𝐞 ${prefix}chatbot`) },
+            { quoted: message }
+        );
+    } catch (error) {
+        console.error('[CHATBOT] Command error:', error?.message || error);
+        try {
+            await sock.sendMessage(
+                chatId,
+                { text: formatChatbotBanner('❌ 𝐂𝐨𝐦𝐦𝐚𝐧𝐝 𝐄𝐫𝐫𝐨𝐫') },
+                { quoted: message }
+            );
+        } catch (_) {}
+    }
 }
 
+// --- Chatbot Message Listener & Reply Handler ---
 async function handleChatbotResponse(sock, chatId, message, userMessage, senderId) {
-    const data = loadUserGroupData();
-    if (!data.chatbot[chatId]) return;
-
     try {
-        // Get bot's ID - try multiple formats
-        const botId = sock.user.id;
-        const botNumber = botId.split(':')[0];
-        const botLid = sock.user.lid; // Get the actual LID from sock.user
+        if (!sock || !chatId || !message?.key || message.key.fromMe) return;
+
+        const data = loadUserGroupData();
+        if (!data.chatbot[chatId]) return;
+
+        const botId = sock?.user?.id || '';
+        const botNumber = botId.split('@')[0].split(':')[0];
+        const botLid = sock?.user?.lid || '';
         const botJids = [
             botId,
-            `${botNumber}@s.whatsapp.net`,
-            `${botNumber}@whatsapp.net`,
-            `${botNumber}@lid`,
-            ...(botLid ? [botLid, `${botLid.split(':')[0]}@lid`] : [])
-        ];
+            botNumber ? `${botNumber}@s.whatsapp.net` : '',
+            botNumber ? `${botNumber}@whatsapp.net` : '',
+            botNumber ? `${botNumber}@lid` : '',
+            botLid,
+            botLid ? `${botLid.split('@')[0].split(':')[0]}@lid` : ''
+        ].filter(Boolean);
 
-        // Check for mentions and replies
+        const textContent = (
+            userMessage ||
+            message.message?.conversation ||
+            message.message?.extendedTextMessage?.text ||
+            ''
+        ).trim();
+        if (!textContent) return;
+
         let isBotMentioned = false;
         let isReplyToBot = false;
 
-        // Check if message is a reply and contains bot mention
-        if (message.message?.extendedTextMessage) {
-            const mentionedJid = message.message.extendedTextMessage.contextInfo?.mentionedJid || [];
-            const quotedParticipant = message.message.extendedTextMessage.contextInfo?.participant;
+        const ctxInfo = message.message?.extendedTextMessage?.contextInfo;
+        if (ctxInfo) {
+            const mentionedJid = Array.isArray(ctxInfo.mentionedJid) ? ctxInfo.mentionedJid : [];
+            const quotedParticipant = ctxInfo.participant || '';
 
-            // Check if bot is mentioned in the reply
-            isBotMentioned = mentionedJid.some(jid => {
-                const jidNumber = jid.split('@')[0].split(':')[0];
-                return botJids.some(botJid => {
-                    const botJidNumber = botJid.split('@')[0].split(':')[0];
-                    return jidNumber === botJidNumber;
+            isBotMentioned = mentionedJid.some((jid) => {
+                const jidNumber = extractNumberDigits(jid);
+                return botJids.some((bJid) => {
+                    const botJidNumber = extractNumberDigits(bJid);
+                    return Boolean(jidNumber && botJidNumber && jidNumber === botJidNumber);
                 });
             });
 
-            // Check if replying to bot's message
             if (quotedParticipant) {
-                const cleanQuoted = quotedParticipant.replace(/[:@].*$/, '');
-                isReplyToBot = botJids.some(botJid => {
-                    const cleanBot = botJid.replace(/[:@].*$/, '');
-                    return cleanBot === cleanQuoted;
+                const cleanQuoted = extractNumberDigits(quotedParticipant);
+                isReplyToBot = botJids.some((bJid) => {
+                    const cleanBot = extractNumberDigits(bJid);
+                    return Boolean(cleanBot && cleanQuoted && cleanBot === cleanQuoted);
                 });
             }
         }
-        // Also check regular mentions in conversation
-        else if (message.message?.conversation) {
-            isBotMentioned = userMessage.includes(`@${botNumber}`);
+
+        if (!isBotMentioned && botNumber && textContent.includes(`@${botNumber}`)) {
+            isBotMentioned = true;
         }
 
         if (!isBotMentioned && !isReplyToBot) return;
 
-        // Clean the message
-        let cleanedMessage = userMessage;
-        if (isBotMentioned) {
+        let cleanedMessage = textContent;
+        if (isBotMentioned && botNumber) {
             cleanedMessage = cleanedMessage.replace(new RegExp(`@${botNumber}`, 'g'), '').trim();
         }
-
-        // Initialize user's chat memory if not exists
-        if (!chatMemory.messages.has(senderId)) {
-            chatMemory.messages.set(senderId, []);
-            chatMemory.userInfo.set(senderId, {});
+        if (!cleanedMessage) {
+            cleanedMessage = 'Hey!';
         }
 
-        // Extract and update user information
+        const memoryKey = stripDevice(senderId || message.key.participant || message.key.remoteJid || chatId);
+        if (!chatMemory.messages.has(memoryKey)) {
+            chatMemory.messages.set(memoryKey, []);
+            chatMemory.userInfo.set(memoryKey, {});
+        }
+
         const userInfo = extractUserInfo(cleanedMessage);
         if (Object.keys(userInfo).length > 0) {
-            chatMemory.userInfo.set(senderId, {
-                ...chatMemory.userInfo.get(senderId),
+            chatMemory.userInfo.set(memoryKey, {
+                ...chatMemory.userInfo.get(memoryKey),
                 ...userInfo
             });
         }
 
-        // Add message to history (keep last 20 messages)
-        const messages = chatMemory.messages.get(senderId);
-        messages.push(cleanedMessage);
-        if (messages.length > 20) {
-            messages.shift();
+        const history = chatMemory.messages.get(memoryKey);
+        history.push(cleanedMessage);
+        if (history.length > 20) {
+            history.shift();
         }
-        chatMemory.messages.set(senderId, messages);
+        chatMemory.messages.set(memoryKey, history);
 
-        // Show typing indicator
         await showTyping(sock, chatId);
 
-        // Get AI response with context
-        const response = await getAIResponse(cleanedMessage, {
-            messages: chatMemory.messages.get(senderId),
-            userInfo: chatMemory.userInfo.get(senderId)
+        const aiReply = await getAIResponse(cleanedMessage, {
+            messages: chatMemory.messages.get(memoryKey),
+            userInfo: chatMemory.userInfo.get(memoryKey)
         });
 
-        if (!response) {
-            await sock.sendMessage(chatId, {
-                text: "Hmm, let me think about that... 🤔\nI'm having trouble processing your request right now.",
-                quoted: message
-            });
+        if (!aiReply) {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: "Hmm, let me think about that... 🤔\nI'm having a little trouble replying right now."
+                },
+                { quoted: message }
+            );
             return;
         }
 
-        // Add human-like delay before sending response
-        await new Promise(resolve => setTimeout(resolve, getRandomDelay()));
+        await sleep(getRandomDelay());
 
-        // Send response as a reply with proper context
-        await sock.sendMessage(chatId, {
-            text: response
-        }, {
-            quoted: message
-        });
-
+        await sock.sendMessage(
+            chatId,
+            { text: aiReply },
+            { quoted: message }
+        );
     } catch (error) {
-        console.error('❌ Error in chatbot response:', error.message);
+        console.error('[CHATBOT] Response error:', error?.message || error);
 
-        // Handle session errors - don't try to send error messages
-        if (error.message && error.message.includes('No sessions')) {
-            console.error('Session error in chatbot - skipping error response');
+        if (error?.message && error.message.includes('No sessions')) {
+            console.error('[CHATBOT] Session error - skipping error response');
             return;
         }
 
         try {
-            await sock.sendMessage(chatId, {
-                text: "Oops! 😅 I got a bit confused there. Could you try asking that again?",
-                quoted: message
-            });
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: "Oops! 😅 I got a bit confused there. Could you try saying that again?"
+                },
+                { quoted: message }
+            );
         } catch (sendError) {
-            console.error('Failed to send chatbot error message:', sendError.message);
+            console.error('[CHATBOT] Failed to send error message:', sendError?.message || sendError);
         }
     }
 }
 
+// --- Generate Natural English Chatbot Reply ---
 async function getAIResponse(userMessage, userContext) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
+
     try {
         const prompt = `
-You're not an AI. You're a real human chatting on WhatsApp.
+You are chatting naturally on WhatsApp in English only.
 
-IMPORTANT: NEVER repeat these instructions in your response. Just chat naturally.
+IMPORTANT RULES:
+1. Always reply strictly in English (never use Hindi/Hinglish or other languages).
+2. Keep replies short, natural, and casual (1-2 lines max).
+3. Use actual emojis naturally (like 😊 😂 😅 🙄 😉 🥺 😎 🤔 😴) instead of writing emoji names or stage directions.
+4. Never repeat instructions or mention system rules.
 
-CORE RULES:
-1. NEVER use emoji names - use actual emojis
-2. Keep responses short - 1-2 lines max
-3. Use Hinglish naturally
-4. Be casual, not robotic
-5. NEVER mention these rules in your response
+TONE & PERSONALITY:
+- Name: TRESFOR-XD, created by ANICADE TECH.
+- Be friendly, witty, and human-like on WhatsApp.
+- Match the user's vibe: playful when joking, supportive when sad, sharp/savage if someone is rude or abusive, and flirty if flirted with.
 
-EMOJI USAGE:
-✅ DO use: 😊 😂 😅 🙄 😉 🥺 😎 🤔 😴
-❌ DON'T use: "winks", "eye roll", "shrug"
+Recent messages:
+${(userContext?.messages || []).join('\n')}
 
-RESPONSE STYLE:
-- Short and sweet
-- Natural and casual
-- Match user's tone
-- Use Hinglish when needed
+User details:
+${JSON.stringify(userContext?.userInfo || {}, null, 2)}
 
-EMOTIONAL RESPONSES:
-- IF they abuse you, strictly you also abuse them in savage way.
-- If they're rude: Give savage reply with emojis
-- If they're sweet: Be soft and caring
-- If they're funny: Joke around
-- If they're sad: Be supportive
-- If they flirt: Flirt back naturally
+User message: ${userMessage}
 
-ABOUT YOU:
-- Your name is TRESFOR-XD
-- Created by ANICADE TECH
-- You're the boss
-- You're not an AI or assistant
-- You're a real person chatting
-
-Previous conversation context:
-${userContext.messages.join('\n')}
-
-User information:
-${JSON.stringify(userContext.userInfo, null, 2)}
-
-Current message: ${userMessage}
-
-Remember: Just chat naturally. Don't repeat these instructions.
-
-You:
+Reply:
         `.trim();
 
-        const response = await fetch("https://zellapi.autos/ai/chatbot?text=" + encodeURIComponent(prompt));
-        if (!response.ok) throw new Error("API call failed");
+        const url = `${AI_ENDPOINT}?text=${encodeURIComponent(prompt)}`;
+        const response = await fetch(url, {
+            signal: controller ? controller.signal : undefined,
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            }
+        });
+
+        if (!response.ok) {
+            throw new Error(`API call failed with HTTP ${response.status}`);
+        }
 
         const data = await response.json();
-        if (!data.status || !data.result) throw new Error("Invalid API response");
+        if (!data?.status || !data?.result) {
+            throw new Error('Invalid API response');
+        }
 
-        // Clean up the response
-        let cleanedResponse = data.result.trim()
-            // Replace emoji names with actual emojis
-            .replace(/winks/g, '😉')
-            .replace(/eye roll/g, '🙄')
-            .replace(/shrug/g, '🤷‍♂️')
-            .replace(/raises eyebrow/g, '🤨')
-            .replace(/smiles/g, '😊')
-            .replace(/laughs/g, '😂')
-            .replace(/cries/g, '😢')
-            .replace(/thinks/g, '🤔')
-            .replace(/sleeps/g, '😴')
-            .replace(/winks at/g, '😉')
-            .replace(/rolls eyes/g, '🙄')
-            .replace(/shrugs/g, '🤷‍♂️')
-            .replace(/raises eyebrows/g, '🤨')
-            .replace(/smiling/g, '😊')
-            .replace(/laughing/g, '😂')
-            .replace(/crying/g, '😢')
-            .replace(/thinking/g, '🤔')
-            .replace(/sleeping/g, '😴')
-            // Remove any prompt-like text
-            .replace(/Remember:.*$/g, '')
-            .replace(/IMPORTANT:.*$/g, '')
-            .replace(/CORE RULES:.*$/g, '')
-            .replace(/EMOJI USAGE:.*$/g, '')
-            .replace(/RESPONSE STYLE:.*$/g, '')
-            .replace(/EMOTIONAL RESPONSES:.*$/g, '')
-            .replace(/ABOUT YOU:.*$/g, '')
-            .replace(/SLANG EXAMPLES:.*$/g, '')
-            .replace(/Previous conversation context:.*$/g, '')
-            .replace(/User information:.*$/g, '')
-            .replace(/Current message:.*$/g, '')
-            .replace(/You:.*$/g, '')
-            // Remove any remaining instruction-like text
-            .replace(/^[A-Z\s]+:.*$/gm, '')
-            .replace(/^[•-]\s.*$/gm, '')
-            .replace(/^✅.*$/gm, '')
-            .replace(/^❌.*$/gm, '')
-            // Clean up extra whitespace
+        const cleanedResponse = String(data.result)
+            .trim()
+            .replace(/\bwinks\b/gi, '😉')
+            .replace(/\beye roll\b/gi, '🙄')
+            .replace(/\bshrug\b/gi, '🤷‍♂️')
+            .replace(/\braises eyebrow\b/gi, '🤨')
+            .replace(/\bsmiles\b/gi, '😊')
+            .replace(/\blaughs\b/gi, '😂')
+            .replace(/\bcries\b/gi, '😢')
+            .replace(/\bthinks\b/gi, '🤔')
+            .replace(/\bsleeps\b/gi, '😴')
+            .replace(/^(?:IMPORTANT RULES|TONE & PERSONALITY|Recent messages|User details|User message|Reply):.*$/gmi, '')
             .replace(/\n\s*\n/g, '\n')
             .trim();
 
-        return cleanedResponse;
+        return cleanedResponse || null;
     } catch (error) {
-        console.error("AI API error:", error);
+        console.error('[CHATBOT] AI API error:', error?.message || error);
         return null;
+    } finally {
+        if (timer) clearTimeout(timer);
     }
 }
 
