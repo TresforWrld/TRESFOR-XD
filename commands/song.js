@@ -20,6 +20,12 @@ const pendingSongSelections = new Map();
 const SELECTION_TTL_MS = 3 * 60 * 1000;
 const MIN_VALID_AUDIO_BYTES = 2048;
 
+const HUNTAPI_BASE_URL = process.env.HUNTAPI_BASE_URL || 'https://api.huntapi.com/v1';
+const HUNTAPI_KEY = process.env.HUNTAPI_KEY || settings?.huntApiKey || '';
+
+const BACKUP_AUDIO_API_URL = process.env.BACKUP_AUDIO_API_URL || settings?.backupAudioApiUrl || '';
+const BACKUP_AUDIO_API_KEY = process.env.BACKUP_AUDIO_API_KEY || settings?.backupAudioApiKey || '';
+
 const AXIOS_DEFAULTS = {
 	timeout: 60000,
 	maxRedirects: 5,
@@ -149,6 +155,7 @@ function extractUrlFromPayload(payload) {
 	const d = payload.data && typeof payload.data === 'object' ? payload.data : payload;
 	const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
 	const candidate =
+		r.response ||
 		payload.downloadURL ||
 		payload.download_url ||
 		payload.download ||
@@ -156,6 +163,7 @@ function extractUrlFromPayload(payload) {
 		payload.audio ||
 		payload.mp3 ||
 		payload.url ||
+		d.response ||
 		d.downloadURL ||
 		d.download_url ||
 		d.download ||
@@ -178,7 +186,8 @@ function extractTitleFromPayload(payload, fallback = '') {
 	if (!payload || typeof payload !== 'object') return fallback;
 	const d = payload.data && typeof payload.data === 'object' ? payload.data : {};
 	const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
-	return payload.title || d.title || r.title || fallback;
+	const meta = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+	return meta.title || payload.title || d.title || r.title || fallback;
 }
 
 function isLikelyHtmlOrJsonError(buf, contentType = '') {
@@ -273,6 +282,78 @@ async function fetchUrlEndpoint(name, templateUrl, youtubeUrl) {
 		}
 	}
 	throw new Error(`${name} returned no valid download URL`);
+}
+
+async function fetchJobAudioProvider(name, baseUrl, apiKey, youtubeUrl) {
+	if (!baseUrl || !apiKey) {
+		throw new Error(`${name} not configured`);
+	}
+
+	const cleanBase = baseUrl.replace(/\/+$/, '');
+	const headers = {
+		...AXIOS_DEFAULTS.headers,
+		'x-api-key': apiKey
+	};
+
+	const initRes = await tryRequest(() => axios.get(`${cleanBase}/audio/download`, {
+		...AXIOS_DEFAULTS,
+		headers,
+		params: {
+			query: youtubeUrl,
+			download_type: 'audio',
+			audio_format: 'mp3',
+			audio_quality: 'best'
+		}
+	}));
+
+	const initData = initRes?.data || {};
+	const immediateUrl = extractUrlFromPayload(initData);
+	if (immediateUrl && immediateUrl.startsWith('http')) {
+		const dlRes = await downloadBuffer(immediateUrl, 90000);
+		if (!isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
+			return {
+				buffer: dlRes.buffer,
+				title: extractTitleFromPayload(initData)
+			};
+		}
+	}
+
+	const jobId = initData?.job_id || initData?.result?.job_id;
+	if (!jobId) {
+		throw new Error(`${name} returned no job_id or download URL`);
+	}
+
+	for (let i = 0; i < 30; i += 1) {
+		await new Promise((r) => setTimeout(r, 3000));
+
+		const jobRes = await axios.get(`${cleanBase}/jobs/${jobId}`, {
+			...AXIOS_DEFAULTS,
+			headers
+		});
+
+		const jobData = jobRes?.data || {};
+		const status = jobData?.status;
+
+		if (status === 'CompletedJob' || status === 'completed' || status === 'done') {
+			const downloadLink = extractUrlFromPayload(jobData);
+			if (downloadLink && downloadLink.startsWith('http')) {
+				const dlRes = await downloadBuffer(downloadLink, 90000);
+				if (!isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
+					return {
+						buffer: dlRes.buffer,
+						title: extractTitleFromPayload(jobData)
+					};
+				}
+			}
+			throw new Error(`${name} completed job without valid audio buffer`);
+		}
+
+		if (status === 'Error' || status === 'NotFound' || status === 'BadRequest' || status === 'failed') {
+			throw new Error(`${name} job failed with status: ${status}`);
+		}
+	}
+
+	throw new Error(`${name} timed out waiting for job ${jobId}`);
 }
 
 function detectAudioFormat(audioBuffer) {
@@ -395,6 +476,14 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 				'https://api.ryzendesu.vip/api/downloader/ytmp3?url={url}',
 				video.url
 			)
+		},
+		{
+			name: 'HuntAPI',
+			run: () => fetchJobAudioProvider('HuntAPI', HUNTAPI_BASE_URL, HUNTAPI_KEY, video.url)
+		},
+		{
+			name: 'Backup-API',
+			run: () => fetchJobAudioProvider('Backup-API', BACKUP_AUDIO_API_URL, BACKUP_AUDIO_API_KEY, video.url)
 		}
 	];
 
