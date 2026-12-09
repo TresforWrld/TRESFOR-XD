@@ -14,6 +14,7 @@ const {
     useMultiFileAuthState,
     fetchLatestBaileysVersion,
     DisconnectReason,
+    Browsers,
     delay
 } = require('@whiskeysockets/baileys');
 
@@ -194,20 +195,17 @@ async function startMiniSession(phone, options = {}) {
     const miniSock = makeWASocket({
         version,
         logger: pino({ level: 'silent' }),
-        printQRInTerminal: false,
         auth: state,
-        browser: ['Ubuntu', 'Chrome', '20.0.04'],
+        browser: Browsers.ubuntu('Chrome'),
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000
     });
 
     activeMiniSockets.set(cleanPhone, miniSock);
-    miniSock.ev.on('creds.update', saveCreds);
 
-    let resolveConnecting;
-    const connectingPromise = new Promise((resolve) => {
-        resolveConnecting = resolve;
-        setTimeout(resolve, 4000);
+    let credsQueue = Promise.resolve();
+    miniSock.ev.on('creds.update', () => {
+        credsQueue = credsQueue.then(() => saveCreds()).catch(() => {});
     });
 
     if (typeof options.onSocketCreated === 'function') {
@@ -216,16 +214,45 @@ async function startMiniSession(phone, options = {}) {
         attachMiniBotRouter(miniSock, cleanPhone, messageHandlerCallback);
     }
 
+    let pairingCode = null;
+    let pairingCodeRequested = false;
+    let resolvePairingCode;
+    const pairingCodePromise = options.requestCode && !miniSock.authState?.creds?.registered
+        ? new Promise((resolve) => {
+            resolvePairingCode = resolve;
+            setTimeout(() => resolve(null), 12000);
+        })
+        : Promise.resolve(null);
+
+    const triggerPairingCode = async () => {
+        if (!options.requestCode || pairingCodeRequested || miniSock.authState?.creds?.registered) {
+            return;
+        }
+        pairingCodeRequested = true;
+        try {
+            if (typeof miniSock.requestPairingCode === 'function') {
+                const rawCode = await miniSock.requestPairingCode(cleanPhone);
+                const cleanedCode = String(rawCode || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+                pairingCode = cleanedCode.match(/.{1,4}/g)?.join('-') || rawCode;
+            }
+        } catch (err) {
+            console.error(`[MINIBOT:${cleanPhone}] requestPairingCode error:`, err?.message || err);
+            pairingCode = null;
+        } finally {
+            if (typeof resolvePairingCode === 'function') {
+                resolvePairingCode(pairingCode);
+                resolvePairingCode = null;
+            }
+        }
+    };
+
     miniSock.ev.on('connection.update', async (update) => {
         if (sessionGenerations.get(cleanPhone) !== nextGen) return;
 
-        const { connection, lastDisconnect } = update;
+        const { connection, lastDisconnect, qr } = update;
 
-        if (connection === 'connecting' || connection === 'open') {
-            if (typeof resolveConnecting === 'function') {
-                resolveConnecting();
-                resolveConnecting = null;
-            }
+        if (qr && options.requestCode && !miniSock.authState?.creds?.registered) {
+            await triggerPairingCode();
         }
 
         if (connection === 'open') {
@@ -242,8 +269,10 @@ async function startMiniSession(phone, options = {}) {
             }
             console.log(`[MINIBOT] Session active for ${cleanPhone}`);
         } else if (connection === 'close') {
+            await credsQueue;
             const statusCode = lastDisconnect?.error?.output?.statusCode;
             const loggedOut = statusCode === DisconnectReason.loggedOut;
+            const restartRequired = statusCode === DisconnectReason.restartRequired || statusCode === 515;
 
             if (activeMiniSockets.get(cleanPhone) === miniSock) {
                 activeMiniSockets.delete(cleanPhone);
@@ -256,6 +285,7 @@ async function startMiniSession(phone, options = {}) {
             });
 
             if (!loggedOut && !options.noAutoReconnect) {
+                const reconnectDelay = restartRequired ? 250 : 4000;
                 setTimeout(() => {
                     if (sessionGenerations.get(cleanPhone) !== nextGen) return;
                     startMiniSession(cleanPhone, {
@@ -264,20 +294,13 @@ async function startMiniSession(phone, options = {}) {
                     }).catch((e) => {
                         console.error(`[MINIBOT] Reconnect failed for ${cleanPhone}:`, e?.message || e);
                     });
-                }, 4000);
+                }, reconnectDelay);
             }
         }
     });
 
-    let pairingCode = null;
     if (options.requestCode && !miniSock.authState?.creds?.registered) {
-        await connectingPromise;
-        await delay(1000);
-        if (typeof miniSock.requestPairingCode === 'function') {
-            const rawCode = await miniSock.requestPairingCode(cleanPhone);
-            const cleanedCode = String(rawCode || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-            pairingCode = cleanedCode.match(/.{1,4}/g)?.join('-') || rawCode;
-        }
+        await pairingCodePromise;
     }
 
     return { phone: cleanPhone, pairingCode, sock: miniSock };
