@@ -13,7 +13,6 @@ const os = require("os");
 const settings = require("../settings");
 
 const SERVICE_BASE_URL = (settings?.knightApiBase || "https://knightbotapi.stream").replace(/\/+$/, "");
-const FB_ENDPOINT = `${SERVICE_BASE_URL}/api/download/facebook`;
 const API_TIMEOUT_MS = 120000;
 const VIDEO_TIMEOUT_MS = 180000;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
@@ -53,16 +52,18 @@ function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// --- Extract Direct Video Link From Payload ---
-function extractVideoUrl(data) {
+// --- Extract Downloadable MP4 Link From Response Result ---
+function extractDownloadUrl(data) {
     if (typeof data === "string") {
         const trimmed = data.trim();
-        return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+        if (!/^https?:\/\//i.test(trimmed)) return null;
+        if (/^https?:\/\/(?:www\.|m\.|web\.)?facebook\.com\//i.test(trimmed)) return null;
+        return trimmed;
     }
 
     if (Array.isArray(data)) {
         for (const item of data) {
-            const found = extractVideoUrl(item);
+            const found = extractDownloadUrl(item);
             if (found) return found;
         }
         return null;
@@ -70,29 +71,31 @@ function extractVideoUrl(data) {
 
     if (data && typeof data === "object") {
         const preferredKeys = [
-            "url",
             "download",
+            "dl_url",
+            "dl",
             "download_url",
-            "video",
             "video_url",
             "videoUrl",
             "video_hd",
             "hd",
             "sd",
+            "video",
             "link",
-            "media"
+            "media",
+            "url"
         ];
 
         for (const key of preferredKeys) {
             if (data[key] != null) {
-                const found = extractVideoUrl(data[key]);
+                const found = extractDownloadUrl(data[key]);
                 if (found) return found;
             }
         }
 
         for (const value of Object.values(data)) {
             if (value && typeof value === "object") {
-                const found = extractVideoUrl(value);
+                const found = extractDownloadUrl(value);
                 if (found) return found;
             }
         }
@@ -101,26 +104,27 @@ function extractVideoUrl(data) {
     return null;
 }
 
-// --- Request Facebook Video From Endpoint ---
+// --- Request Facebook Media Using Exact Query Format ---
 async function requestFacebookMedia(facebookUrl) {
     const apiKey = getServiceApiKey();
+    const requestUrl =
+        `${SERVICE_BASE_URL}/api/download/facebook` +
+        `?apikey=${encodeURIComponent(apiKey)}` +
+        `&url=${encodeURIComponent(facebookUrl)}`;
+
     const maxAttempts = 2;
     let lastError = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
-            const response = await axios.get(FB_ENDPOINT, {
-                params: {
-                    apikey: apiKey,
-                    url: facebookUrl
-                },
+            const response = await axios.get(requestUrl, {
                 responseType: "arraybuffer",
                 timeout: API_TIMEOUT_MS,
                 maxContentLength: MAX_VIDEO_BYTES,
                 maxBodyLength: MAX_VIDEO_BYTES,
                 headers: {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Accept": "application/json, */*"
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                    "Accept": "application/json, text/plain, */*"
                 }
             });
 
@@ -131,7 +135,7 @@ async function requestFacebookMedia(facebookUrl) {
 
             const contentType = String(response.headers?.["content-type"] || "").toLowerCase();
             if (contentType.startsWith("video/") || contentType.includes("application/octet-stream")) {
-                return { directBuffer: rawBuffer, videoUrl: null };
+                return { directBuffer: rawBuffer, downloadUrl: null };
             }
 
             const textBody = rawBuffer.toString("utf8").trim();
@@ -139,8 +143,9 @@ async function requestFacebookMedia(facebookUrl) {
             try {
                 parsed = JSON.parse(textBody);
             } catch (_) {
-                if (/^https?:\/\//i.test(textBody)) {
-                    return { directBuffer: null, videoUrl: textBody };
+                const plainUrl = extractDownloadUrl(textBody);
+                if (plainUrl) {
+                    return { directBuffer: null, downloadUrl: plainUrl };
                 }
                 throw new Error("Invalid response format.");
             }
@@ -150,10 +155,10 @@ async function requestFacebookMedia(facebookUrl) {
             }
 
             const resultPayload = parsed?.result ?? parsed?.data ?? parsed;
-            const extractedUrl = extractVideoUrl(resultPayload);
+            const extractedUrl = extractDownloadUrl(resultPayload);
 
             if (extractedUrl) {
-                return { directBuffer: null, videoUrl: extractedUrl };
+                return { directBuffer: null, downloadUrl: extractedUrl };
             }
 
             throw new Error("No downloadable video found.");
@@ -275,7 +280,7 @@ async function facebookCommand(sock, chatId, message) {
         let videoBuffer = mediaOutcome.directBuffer;
 
         if (!videoBuffer) {
-            videoBuffer = await downloadVideoToBuffer(mediaOutcome.videoUrl);
+            videoBuffer = await downloadVideoToBuffer(mediaOutcome.downloadUrl);
         }
 
         tempFile = path.join(
