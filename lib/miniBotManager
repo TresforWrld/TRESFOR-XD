@@ -1,7 +1,8 @@
 /**
  * TRESFOR-XD - Mini-Bot Session & Broadcast Relay Manager
  * Handles user pairing codes, session refresh, live active/linked tracking,
- * and forwarding main-bot broadcasts to active mini-bot groups.
+ * router attachment for user chats, and forwarding main-bot broadcasts
+ * to active mini-bot groups.
  * Author: Tresfor Wrld (ANICADE Tech)
  */
 
@@ -24,6 +25,8 @@ const REGISTRY_FILE = path.join(ROOT_DIR, 'data', 'mini_sessions.json');
 const activeMiniSockets = new Map();
 // Live health status keyed by normalized phone digits
 const miniRuntimeStatus = new Map();
+// Monotonic session generation per phone to cancel stale reconnect timers
+const sessionGenerations = new Map();
 
 let messageHandlerCallback = null;
 
@@ -73,11 +76,43 @@ function setMessageHandler(fn) {
     messageHandlerCallback = typeof fn === 'function' ? fn : null;
 }
 
+/**
+ * Attaches the main bot's message router to a mini-bot socket so users
+ * can run commands on their own chat while ignoring self-echoed messages.
+ */
+function attachMiniBotRouter(miniSock, phone, routeIncomingMessage) {
+    const handler = typeof routeIncomingMessage === 'function' ? routeIncomingMessage : messageHandlerCallback;
+    if (!miniSock || typeof handler !== 'function') return;
+
+    miniSock.ev.on('messages.upsert', async (upsert) => {
+        try {
+            const messages = Array.isArray(upsert?.messages) ? upsert.messages : [];
+            for (const msg of messages) {
+                if (!msg?.message) continue;
+                if (msg.key?.fromMe) continue;
+
+                const chatId = msg.key?.remoteJid;
+                if (!chatId || chatId === 'status@broadcast' || chatId.endsWith('@newsletter')) continue;
+
+                await handler(miniSock, msg, {
+                    isMiniBot: true,
+                    miniPhone: phone
+                });
+            }
+        } catch (err) {
+            console.error(`[MINIBOT:${phone}] Router error:`, err?.message || err);
+        }
+    });
+}
+
 function isSocketActive(phone) {
     const sock = activeMiniSockets.get(phone);
-    if (!sock) return false;
-    const isOpen = sock?.ws?.isOpen ?? sock?.ws?.readyState === 1 ?? true;
-    return Boolean(sock?.user?.id && isOpen);
+    if (!sock || !sock?.user?.id) return false;
+    const ws = sock?.ws;
+    if (!ws) return true;
+    if (typeof ws.isOpen === 'boolean') return ws.isOpen;
+    if (typeof ws.readyState === 'number') return ws.readyState === 1;
+    return true;
 }
 
 function getMiniBotPanelSummary() {
@@ -97,7 +132,8 @@ function getMiniBotPanelSummary() {
                 ? '🟡 𝐍𝐞𝐞𝐝𝐬 𝐑𝐞𝐟𝐫𝐞𝐬𝐡'
                 : '🔴 𝐎𝐟𝐟𝐥𝐢𝐧𝐞';
 
-        return `${phone} — ${stateLabel} (${meta.ownerJid ? `@${String(meta.ownerJid).split('@')[0]}` : '𝐒𝐞𝐥𝐟'})`;
+        const ownerTag = meta.ownerJid ? `@${String(meta.ownerJid).split('@')[0]}` : '𝐒𝐞𝐥𝐟';
+        return `${phone} — ${stateLabel} (${ownerTag})`;
     });
 
     return {
@@ -118,6 +154,9 @@ async function startMiniSession(phone, options = {}) {
     const registry = loadRegistry();
     const sessionDir = path.join(SESSIONS_ROOT, cleanPhone);
 
+    const nextGen = (sessionGenerations.get(cleanPhone) || 0) + 1;
+    sessionGenerations.set(cleanPhone, nextGen);
+
     if (options.wipeAuth && fs.existsSync(sessionDir)) {
         fs.rmSync(sessionDir, { recursive: true, force: true });
     }
@@ -127,7 +166,10 @@ async function startMiniSession(phone, options = {}) {
 
     const existingSock = activeMiniSockets.get(cleanPhone);
     if (existingSock) {
-        try { existingSock.end(undefined); } catch {}
+        try {
+            if (typeof existingSock.end === 'function') existingSock.end(undefined);
+            else if (typeof existingSock.ws?.close === 'function') existingSock.ws.close();
+        } catch {}
         activeMiniSockets.delete(cleanPhone);
     }
 
@@ -160,7 +202,15 @@ async function startMiniSession(phone, options = {}) {
     activeMiniSockets.set(cleanPhone, miniSock);
     miniSock.ev.on('creds.update', saveCreds);
 
+    if (typeof options.onSocketCreated === 'function') {
+        options.onSocketCreated(miniSock, cleanPhone);
+    } else if (messageHandlerCallback) {
+        attachMiniBotRouter(miniSock, cleanPhone, messageHandlerCallback);
+    }
+
     miniSock.ev.on('connection.update', async (update) => {
+        if (sessionGenerations.get(cleanPhone) !== nextGen) return;
+
         const { connection, lastDisconnect } = update;
 
         if (connection === 'open') {
@@ -180,7 +230,10 @@ async function startMiniSession(phone, options = {}) {
             const statusCode = lastDisconnect?.error?.output?.statusCode;
             const loggedOut = statusCode === DisconnectReason.loggedOut;
 
-            activeMiniSockets.delete(cleanPhone);
+            if (activeMiniSockets.get(cleanPhone) === miniSock) {
+                activeMiniSockets.delete(cleanPhone);
+            }
+
             miniRuntimeStatus.set(cleanPhone, {
                 status: loggedOut ? 'logged_out' : 'closed',
                 needsRefresh: loggedOut,
@@ -189,7 +242,11 @@ async function startMiniSession(phone, options = {}) {
 
             if (!loggedOut && !options.noAutoReconnect) {
                 setTimeout(() => {
-                    startMiniSession(cleanPhone, { ownerJid: registry[cleanPhone]?.ownerJid }).catch((e) => {
+                    if (sessionGenerations.get(cleanPhone) !== nextGen) return;
+                    startMiniSession(cleanPhone, {
+                        ownerJid: registry[cleanPhone]?.ownerJid,
+                        onSocketCreated: options.onSocketCreated
+                    }).catch((e) => {
                         console.error(`[MINIBOT] Reconnect failed for ${cleanPhone}:`, e?.message || e);
                     });
                 }, 4000);
@@ -197,33 +254,29 @@ async function startMiniSession(phone, options = {}) {
         }
     });
 
-    if (messageHandlerCallback) {
-        miniSock.ev.on('messages.upsert', async (m) => {
-            try {
-                await messageHandlerCallback(miniSock, m, { isMiniBot: true, miniPhone: cleanPhone });
-            } catch (err) {
-                console.error(`[MINIBOT:${cleanPhone}] Message handler error:`, err?.message || err);
-            }
-        });
-    }
-
     let pairingCode = null;
     if (options.requestCode && !miniSock.authState?.creds?.registered) {
-        await delay(1500);
-        pairingCode = await miniSock.requestPairingCode(cleanPhone);
+        await delay(2000);
+        if (typeof miniSock.requestPairingCode === 'function') {
+            const rawCode = await miniSock.requestPairingCode(cleanPhone);
+            pairingCode = typeof rawCode === 'string'
+                ? rawCode.match(/.{1,4}/g)?.join('-') || rawCode
+                : rawCode;
+        }
     }
 
     return { phone: cleanPhone, pairingCode, sock: miniSock };
 }
 
-async function restoreAllMiniSessions() {
+async function restoreAllMiniSessions(onSocketCreated) {
     const registry = loadRegistry();
     const phones = Object.keys(registry);
     for (const phone of phones) {
         try {
             await startMiniSession(phone, {
                 ownerJid: registry[phone]?.ownerJid,
-                requestCode: false
+                requestCode: false,
+                onSocketCreated
             });
             await delay(800);
         } catch (err) {
@@ -232,19 +285,20 @@ async function restoreAllMiniSessions() {
     }
 }
 
-async function refreshMiniSession(phone) {
+async function refreshMiniSession(phone, options = {}) {
     const cleanPhone = normalizePhone(phone);
     const registry = loadRegistry();
     if (!registry[cleanPhone]) {
-        throw new Error(`No linked mini session found for ${cleanPhone}. Use .pair ${cleanPhone} first.`);
+        throw new Error(`No linked mini session found for ${cleanPhone}. Use .minibot pair ${cleanPhone} first.`);
     }
 
     const runtime = miniRuntimeStatus.get(cleanPhone);
-    const needsFreshCode = Boolean(runtime?.needsRefresh);
+    const needsFreshCode = Boolean(options.forceCode || runtime?.needsRefresh);
     return await startMiniSession(cleanPhone, {
         ownerJid: registry[cleanPhone]?.ownerJid,
         requestCode: needsFreshCode,
-        wipeAuth: false
+        wipeAuth: needsFreshCode,
+        onSocketCreated: options.onSocketCreated
     });
 }
 
@@ -294,5 +348,6 @@ module.exports = {
     getMiniBotPanelSummary,
     broadcastToMiniBots,
     setMessageHandler,
+    attachMiniBotRouter,
     activeMiniSockets
 };
