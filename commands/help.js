@@ -67,6 +67,13 @@ function getMenuSections(prefix) {
             title: '👮 𝐆𝐑𝐎𝐔𝐏 & 𝐂𝐎𝐌𝐌𝐔𝐍𝐈𝐓𝐘 𝐀𝐃𝐌𝐈𝐍',
             commands: [
                 { cmd: `${prefix}add <number/@user>`, addedAt: '2026-12-09T00:00:00Z' },
+                { cmd: `${prefix}vcf`, addedAt: '2026-12-09T00:00:00Z' },
+                { cmd: `${prefix}vcf preview`, addedAt: '2026-12-09T00:00:00Z' },
+                { cmd: `${prefix}vcf delete`, addedAt: '2026-12-09T00:00:00Z' },
+                { cmd: `${prefix}timeout <@user/reply> [mins]`, addedAt: '2026-12-09T00:00:00Z' },
+                { cmd: `${prefix}untimeout <@user/reply>`, addedAt: '2026-12-09T00:00:00Z' },
+                { cmd: `${prefix}timeouts`, addedAt: '2026-12-09T00:00:00Z' },
+                { cmd: `${prefix}contact <@user/reply>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}ban @user` },
                 { cmd: `${prefix}unban @user` },
                 { cmd: `${prefix}kick @user` },
