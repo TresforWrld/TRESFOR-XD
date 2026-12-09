@@ -2,7 +2,7 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/wallpaper.js
- * Description : Fetches and sends anime wallpapers on demand.
+ * Description : Fetches and sends styled anime wallpapers on demand.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -19,6 +19,25 @@ function extractQuery(message) {
     ).trim();
     const parts = raw.split(/\s+/);
     return parts.slice(1).join(' ').trim();
+}
+
+function buildWallpaperCaption(query, resolution) {
+    const brand = settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ ❄️🌹${brand}🌹❄️`,
+        '┃ 🖼️ 𝐀𝐍𝐈𝐌𝐄 𝐖𝐀𝐋𝐋𝐏𝐀𝐏𝐄𝐑',
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '',
+        `✩ Theme      : ${query || 'Random Anime'}`,
+        `✩ Resolution : ${resolution}`,
+        '',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '',
+        '✩ Brought to you by ANICADE Tech',
+        '',
+        `🚘 ❄️🌹${brand}🌹❄️`
+    ].join('\n').trim();
 }
 
 async function fetchAnimeWallpaper(query = '') {
@@ -58,31 +77,46 @@ async function fetchAnimeWallpaper(query = '') {
 
     return {
         buffer: Buffer.from(imgRes.data),
-        resolution: chosen?.resolution || 'HD',
-        source: chosen?.url || imgUrl
+        resolution: chosen?.resolution || 'HD'
     };
 }
 
 async function wallpaperCommand(sock, chatId, message) {
     try {
         if (!sock || !chatId || !message?.key) return;
-        const brand = settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
         const query = extractQuery(message);
-
         const wp = await fetchAnimeWallpaper(query);
+
         await sock.sendMessage(
             chatId,
             {
                 image: wp.buffer,
-                caption: `🖼️ *${brand} — Anime Wallpaper*\n• Query: *${query || 'Random Anime'}*\n• Resolution: *${wp.resolution}*`
+                caption: buildWallpaperCaption(query, wp.resolution)
             },
             { quoted: message }
         );
     } catch (err) {
         console.error('[WALLPAPER] Error:', err?.message || err);
+        const brand = settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
         await sock.sendMessage(
             chatId,
-            { text: '❌ Could not fetch an anime wallpaper right now. Try another keyword.' },
+            {
+                text: [
+                    '┏━━━━━━━━━━━━━❥❥❥',
+                    `┃ ❄️🌹${brand}🌹❄️`,
+                    '┃ ⚠️ 𝐖𝐀𝐋𝐋𝐏𝐀𝐏𝐄𝐑 𝐄𝐑𝐑𝐎𝐑',
+                    '┗━━━━━━━━━━━━━❥❥❥',
+                    '',
+                    '✩ Could not fetch an anime wallpaper right now.',
+                    '✩ Try another keyword like *.wallpaper jujutsu*.',
+                    '',
+                    '━━━━━━━━━━━━━━━━━━━━',
+                    '',
+                    '✩ Brought to you by ANICADE Tech',
+                    '',
+                    `🚘 ❄️🌹${brand}🌹❄️`
+                ].join('\n').trim()
+            },
             { quoted: message }
         );
     }
