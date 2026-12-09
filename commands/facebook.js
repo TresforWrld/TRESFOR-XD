@@ -3,8 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/facebook.js
  * Description : Downloads Facebook videos and reels using primary and
- *               fallback endpoints, validates MP4 media, cleans up temp files,
- *               and formats WhatsApp output in TRESFOR-XD banner style.
+ *               fallback endpoints, validates real video data, streams to
+ *               WhatsApp cleanly, and formats output in TRESFOR-XD banner style.
  * ============================================================================ */
 
 const axios = require("axios");
@@ -14,10 +14,10 @@ const os = require("os");
 const settings = require("../settings");
 
 const SERVICE_BASE_URL = (settings?.knightApiBase || "https://knightbotapi.stream").replace(/\/+$/, "");
-const API_TIMEOUT_MS = 35000;
-const VIDEO_TIMEOUT_MS = 60000;
+const API_TIMEOUT_MS = 25000;
+const VIDEO_TIMEOUT_MS = 45000;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-const RETRY_5XX_DELAY_MS = 1200;
+const RETRY_5XX_DELAY_MS = 1000;
 
 function getBrandTitle() {
     return settings?.botName || "𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃";
@@ -45,6 +45,12 @@ function cleanupTempFile(filePath) {
     } catch (_) {}
 }
 
+function scheduleTempCleanup(filePath, delayMs = 15000) {
+    if (!filePath) return;
+    const timer = setTimeout(() => cleanupTempFile(filePath), delayMs);
+    if (typeof timer.unref === "function") timer.unref();
+}
+
 function getServiceApiKey() {
     return (
         settings?.knightApiKey ||
@@ -62,18 +68,30 @@ function isLikelyFacebookPageUrl(url) {
     return /^https?:\/\/(?:www\.|m\.|web\.|mbasic\.)?(?:facebook\.com|fb\.watch)\b/i.test(url);
 }
 
+// --- Verify Buffer Is Actual Video / Binary Media (Not HTML, JSON, or Text) ---
 function isValidVideoBuffer(buf) {
-    if (!Buffer.isBuffer(buf) || buf.length < 1024) return false;
-    const headText = buf.slice(0, 64).toString("utf8").trim().toLowerCase();
+    if (!Buffer.isBuffer(buf) || buf.length < 4096) return false;
+
+    const headText = buf.slice(0, 128).toString("utf8").trim().toLowerCase();
     if (
         headText.startsWith("<!doctype") ||
         headText.startsWith("<html") ||
+        headText.startsWith("<?xml") ||
         headText.startsWith("{") ||
-        headText.startsWith("[")
+        headText.startsWith("[") ||
+        headText.includes("error") ||
+        headText.includes("not found") ||
+        headText.includes("access denied")
     ) {
         return false;
     }
-    return true;
+
+    // Check MP4/MOV 'ftyp' box signature near bytes 4..12 or Matroska/WebM EBML header
+    const hasFtyp = buf.slice(4, 12).toString("ascii").includes("ftyp");
+    const isWebm = buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3;
+    const isFlv = buf[0] === 0x46 && buf[1] === 0x4C && buf[2] === 0x56;
+
+    return hasFtyp || isWebm || isFlv || buf.length > 65536;
 }
 
 // --- Extract Downloadable Video Link From Response Result ---
@@ -222,11 +240,12 @@ async function downloadVideoToBuffer(videoUrl) {
     const headerSets = [
         {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Referer": "https://www.facebook.com/",
             "Accept": "*/*"
         },
         {
             "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8"
+            "Accept": "*/*"
         }
     ];
 
@@ -241,14 +260,14 @@ async function downloadVideoToBuffer(videoUrl) {
                 headers
             });
 
-            const buf = Buffer.from(videoResponse.data);
-            if (!isValidVideoBuffer(buf)) {
-                throw new Error("Downloaded payload is empty or not a valid video.");
-            }
-
             const contentType = String(videoResponse.headers?.["content-type"] || "").toLowerCase();
             if (contentType.includes("text/html") || contentType.includes("application/json")) {
                 throw new Error(`Download target returned ${contentType} instead of video.`);
+            }
+
+            const buf = Buffer.from(videoResponse.data);
+            if (!isValidVideoBuffer(buf)) {
+                throw new Error("Downloaded payload is empty or not a valid video.");
             }
 
             return buf;
@@ -277,6 +296,15 @@ function extractFacebookUrlFromMessage(message) {
     return urlMatch ? urlMatch[0].trim() : "";
 }
 
+async function safeSendMessage(sock, chatId, content, options) {
+    try {
+        if (!sock || typeof sock.sendMessage !== "function") return null;
+        return await sock.sendMessage(chatId, content, options);
+    } catch (_) {
+        return null;
+    }
+}
+
 // --- Main Command Handler ---
 async function facebookCommand(sock, chatId, message) {
     const botName = getBrandTitle();
@@ -288,7 +316,8 @@ async function facebookCommand(sock, chatId, message) {
         const facebookUrl = extractFacebookUrlFromMessage(message);
 
         if (!facebookUrl) {
-            await sock.sendMessage(
+            await safeSendMessage(
+                sock,
                 chatId,
                 {
                     text: formatFacebookBanner([
@@ -303,7 +332,8 @@ async function facebookCommand(sock, chatId, message) {
         }
 
         if (!/^https?:\/\//i.test(facebookUrl) || !isLikelyFacebookPageUrl(facebookUrl)) {
-            await sock.sendMessage(
+            await safeSendMessage(
+                sock,
                 chatId,
                 {
                     text: formatFacebookBanner([
@@ -316,7 +346,8 @@ async function facebookCommand(sock, chatId, message) {
             return;
         }
 
-        await sock.sendMessage(
+        await safeSendMessage(
+            sock,
             chatId,
             {
                 text: formatFacebookBanner([
@@ -347,7 +378,7 @@ async function facebookCommand(sock, chatId, message) {
         await sock.sendMessage(
             chatId,
             {
-                video: { url: tempFile },
+                video: fs.createReadStream(tempFile),
                 mimetype: "video/mp4",
                 fileName: "TRESFOR-XD_Facebook_Video.mp4",
                 caption: formatFacebookBanner([
@@ -357,29 +388,31 @@ async function facebookCommand(sock, chatId, message) {
             },
             { quoted: message }
         );
+
+        scheduleTempCleanup(tempFile, 15000);
+        tempFile = null;
     } catch (error) {
+        cleanupTempFile(tempFile);
+        tempFile = null;
+
         const status = error?.response?.status;
         console.error("[FACEBOOK] Error:", status || "N/A", error?.message || error);
-        try {
-            const detailLine = status === 500
-                ? "𝐒𝐞𝐫𝐯𝐞𝐫 𝐞𝐫𝐫𝐨𝐫 (𝟓𝟎𝟎) 𝐰𝐡𝐢𝐥𝐞 𝐩𝐫𝐨𝐜𝐞𝐬𝐬𝐢𝐧𝐠 𝐭𝐡𝐢𝐬 𝐯𝐢𝐝𝐞𝐨."
-                : "𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐯𝐢𝐝𝐞𝐨. 𝐓𝐫𝐲 𝐚𝐧𝐨𝐭𝐡𝐞𝐫 𝐥𝐢𝐧𝐤.";
 
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatFacebookBanner([
-                        "❌ 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝",
-                        detailLine
-                    ], "⚠️ 𝐅𝐁 𝐄𝐑𝐑𝐎𝐑")
-                },
-                { quoted: message }
-            );
-        } catch (sendErr) {
-            console.error("[FACEBOOK] Reply error:", sendErr?.response?.status || "N/A", sendErr?.message || sendErr);
-        }
-    } finally {
-        cleanupTempFile(tempFile);
+        const detailLine = status === 500
+            ? "𝐒𝐞𝐫𝐯𝐞𝐫 𝐞𝐫𝐫𝐨𝐫 (𝟓𝟎𝟎) 𝐰𝐡𝐢𝐥𝐞 𝐩𝐫𝐨𝐜𝐞𝐬𝐬𝐢𝐧𝐠 𝐭𝐡𝐢𝐬 𝐯𝐢𝐝𝐞𝐨."
+            : "𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐯𝐢𝐝𝐞𝐨. 𝐓𝐫𝐲 𝐚𝐧𝐨𝐭𝐡𝐞𝐫 𝐥𝐢𝐧𝐤.";
+
+        await safeSendMessage(
+            sock,
+            chatId,
+            {
+                text: formatFacebookBanner([
+                    "❌ 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝",
+                    detailLine
+                ], "⚠️ 𝐅𝐁 𝐄𝐑𝐑𝐎𝐑")
+            },
+            { quoted: message }
+        );
     }
 }
 
