@@ -2,10 +2,10 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/song.js
- * Description : Searches YouTube tracks, shows interactive 1/2/3 format
- *               selection (MP3 Audio, Audio File/Doc, Voice Note PTT),
- *               converts playable audio safely, and formats output in
- *               TRESFOR-XD banner style.
+ * Description : Searches YouTube tracks, shows 1/2/3 format selection (MP3
+ *               Audio, Audio File/Doc, Voice Note PTT), validates audio bytes
+ *               for WhatsApp playback, and formats output in TRESFOR-XD
+ *               banner style.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -19,6 +19,7 @@ const processedMessages = new Set();
 const pendingSongSelections = new Map();
 
 const SELECTION_TTL_MS = 3 * 60 * 1000;
+const MIN_VALID_AUDIO_BYTES = 2048;
 
 const AXIOS_DEFAULTS = {
 	timeout: 60000,
@@ -156,12 +157,21 @@ function extractTitleFromPayload(payload, fallback = '') {
 }
 
 function isLikelyHtmlOrJsonError(buf, contentType = '') {
+	if (!Buffer.isBuffer(buf) || buf.length < MIN_VALID_AUDIO_BYTES) return true;
 	const ct = String(contentType || '').toLowerCase();
 	if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain')) {
 		return true;
 	}
-	const head = buf.slice(0, 64).toString('utf8').trimStart().toLowerCase();
-	return head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{') || head.startsWith('[');
+	const head = buf.slice(0, 128).toString('utf8').trimStart().toLowerCase();
+	return (
+		head.startsWith('<!doctype') ||
+		head.startsWith('<html') ||
+		head.startsWith('<?xml') ||
+		head.startsWith('{') ||
+		head.startsWith('[') ||
+		head.includes('error') ||
+		head.includes('not found')
+	);
 }
 
 async function downloadBuffer(url, timeout = 90000, maxBytes = 100 * 1024 * 1024) {
@@ -196,7 +206,7 @@ async function getKnightBotAudio(youtubeUrl) {
 	const rawBuf = Buffer.from(res.data || '');
 	const contentType = String(res.headers?.['content-type'] || '').toLowerCase();
 
-	if (rawBuf.length > 1024 && !isLikelyHtmlOrJsonError(rawBuf, contentType)) {
+	if (!isLikelyHtmlOrJsonError(rawBuf, contentType)) {
 		return {
 			buffer: rawBuf,
 			title: ''
@@ -213,7 +223,7 @@ async function getKnightBotAudio(youtubeUrl) {
 	const download = extractUrlFromPayload(parsed);
 	if (download && download.startsWith('http')) {
 		const dlRes = await downloadBuffer(download, 90000);
-		if (dlRes.buffer.length > 1024 && !isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
+		if (!isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
 			return {
 				buffer: dlRes.buffer,
 				title: extractTitleFromPayload(parsed)
@@ -230,7 +240,7 @@ async function fetchUrlEndpoint(name, templateUrl, youtubeUrl) {
 	const download = extractUrlFromPayload(res?.data);
 	if (download && download.startsWith('http')) {
 		const dlRes = await downloadBuffer(download, 90000);
-		if (dlRes.buffer.length > 1024 && !isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
+		if (!isLikelyHtmlOrJsonError(dlRes.buffer, dlRes.contentType)) {
 			return {
 				buffer: dlRes.buffer,
 				title: extractTitleFromPayload(res?.data)
@@ -241,6 +251,15 @@ async function fetchUrlEndpoint(name, templateUrl, youtubeUrl) {
 }
 
 function detectAudioFormat(audioBuffer) {
+	if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length < 4) {
+		return {
+			detectedFormat: 'Unknown',
+			actualMimetype: 'audio/mpeg',
+			fileExtension: 'mp3',
+			isKnownContainer: false
+		};
+	}
+
 	const firstBytes = audioBuffer.slice(0, 12);
 	const hexSignature = firstBytes.toString('hex');
 	const ftypBox = audioBuffer.length >= 8 ? audioBuffer.slice(4, 8).toString('ascii') : '';
@@ -249,7 +268,8 @@ function detectAudioFormat(audioBuffer) {
 		return {
 			detectedFormat: 'M4A/MP4',
 			actualMimetype: 'audio/mp4',
-			fileExtension: 'm4a'
+			fileExtension: 'm4a',
+			isKnownContainer: true
 		};
 	}
 
@@ -260,7 +280,8 @@ function detectAudioFormat(audioBuffer) {
 		return {
 			detectedFormat: 'MP3',
 			actualMimetype: 'audio/mpeg',
-			fileExtension: 'mp3'
+			fileExtension: 'mp3',
+			isKnownContainer: true
 		};
 	}
 
@@ -268,7 +289,8 @@ function detectAudioFormat(audioBuffer) {
 		return {
 			detectedFormat: 'OGG/Opus',
 			actualMimetype: 'audio/ogg; codecs=opus',
-			fileExtension: 'ogg'
+			fileExtension: 'ogg',
+			isKnownContainer: true
 		};
 	}
 
@@ -276,14 +298,16 @@ function detectAudioFormat(audioBuffer) {
 		return {
 			detectedFormat: 'WAV',
 			actualMimetype: 'audio/wav',
-			fileExtension: 'wav'
+			fileExtension: 'wav',
+			isKnownContainer: true
 		};
 	}
 
 	return {
-		detectedFormat: 'Unknown (defaulting to M4A)',
-		actualMimetype: 'audio/mp4',
-		fileExtension: 'm4a'
+		detectedFormat: 'Unknown',
+		actualMimetype: 'audio/mpeg',
+		fileExtension: 'mp3',
+		isKnownContainer: false
 	};
 }
 
@@ -330,6 +354,22 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 				'https://okatsu-rolezapiiz.vercel.app/downloader/ytmp3?url={url}',
 				video.url
 			)
+		},
+		{
+			name: 'Fallback-3',
+			run: () => fetchUrlEndpoint(
+				'Fallback-3',
+				'https://api.siputzx.my.id/api/d/ytmp3?url={url}',
+				video.url
+			)
+		},
+		{
+			name: 'Fallback-4',
+			run: () => fetchUrlEndpoint(
+				'Fallback-4',
+				'https://api.ryzendesu.vip/api/downloader/ytmp3?url={url}',
+				video.url
+			)
 		}
 	];
 
@@ -337,7 +377,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 	for (const source of sources) {
 		try {
 			const res = await source.run();
-			if (res?.buffer && res.buffer.length > 512) {
+			if (Buffer.isBuffer(res?.buffer) && res.buffer.length >= MIN_VALID_AUDIO_BYTES) {
 				audioResult = res;
 				break;
 			}
@@ -351,59 +391,59 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 		}
 	}
 
-	if (!audioResult?.buffer || audioResult.buffer.length === 0) {
+	if (!Buffer.isBuffer(audioResult?.buffer) || audioResult.buffer.length < MIN_VALID_AUDIO_BYTES) {
 		throw new Error('All download sources failed. The content may be unavailable or blocked in your region.');
 	}
 
-	const { detectedFormat, fileExtension } = detectAudioFormat(audioResult.buffer);
+	const initialInfo = detectAudioFormat(audioResult.buffer);
 
 	let finalBuffer = audioResult.buffer;
-	let finalMimetype = 'audio/mpeg';
-	let finalExtension = 'mp3';
+	let finalMimetype = initialInfo.actualMimetype;
+	let finalExtension = initialInfo.fileExtension;
 	let isVoiceNote = false;
 
 	if (targetMode === 'ptt') {
-		if (fileExtension === 'ogg') {
+		if (initialInfo.fileExtension === 'ogg') {
 			finalMimetype = 'audio/ogg; codecs=opus';
 			finalExtension = 'ogg';
 			isVoiceNote = true;
 		} else {
 			try {
 				const oggBuf = await toAudio(audioResult.buffer, 'ogg');
-				if (oggBuf && oggBuf.length > 512) {
+				const oggCheck = detectAudioFormat(oggBuf);
+				if (Buffer.isBuffer(oggBuf) && oggBuf.length >= MIN_VALID_AUDIO_BYTES && oggCheck.fileExtension === 'ogg') {
 					finalBuffer = oggBuf;
 					finalMimetype = 'audio/ogg; codecs=opus';
 					finalExtension = 'ogg';
 					isVoiceNote = true;
 				} else {
-					throw new Error('OGG conversion returned empty buffer');
+					throw new Error('OGG conversion did not produce a valid OGG stream');
 				}
 			} catch (convErr) {
-				console.warn('[SONG] OGG conversion failed, sending playable audio fallback:', convErr?.message || convErr);
-				if (fileExtension !== 'mp3') {
+				console.warn('[SONG] OGG voice note conversion unavailable, sending playable audio instead:', convErr?.message || convErr);
+				if (initialInfo.fileExtension !== 'mp3') {
 					try {
-						const mp3Buf = await toAudio(audioResult.buffer, fileExtension);
-						if (mp3Buf && mp3Buf.length > 512) {
+						const mp3Buf = await toAudio(audioResult.buffer, 'mp3');
+						if (Buffer.isBuffer(mp3Buf) && mp3Buf.length >= MIN_VALID_AUDIO_BYTES) {
 							finalBuffer = mp3Buf;
+							finalMimetype = 'audio/mpeg';
+							finalExtension = 'mp3';
 						}
 					} catch (_) {}
 				}
-				finalMimetype = 'audio/mpeg';
-				finalExtension = 'mp3';
 				isVoiceNote = false;
 			}
 		}
-	} else if (fileExtension !== 'mp3') {
+	} else if (initialInfo.fileExtension !== 'mp3') {
 		try {
-			const mp3Buf = await toAudio(audioResult.buffer, fileExtension);
-			if (!mp3Buf || mp3Buf.length === 0) {
-				throw new Error('Conversion returned empty buffer');
+			const mp3Buf = await toAudio(audioResult.buffer, 'mp3');
+			if (Buffer.isBuffer(mp3Buf) && mp3Buf.length >= MIN_VALID_AUDIO_BYTES) {
+				finalBuffer = mp3Buf;
+				finalMimetype = 'audio/mpeg';
+				finalExtension = 'mp3';
 			}
-			finalBuffer = mp3Buf;
-			finalMimetype = 'audio/mpeg';
-			finalExtension = 'mp3';
 		} catch (convErr) {
-			throw new Error(`Failed to convert ${detectedFormat} to MP3: ${convErr.message}`);
+			console.warn(`[SONG] MP3 conversion warning (${initialInfo.detectedFormat}), keeping original format:`, convErr?.message || convErr);
 		}
 	}
 
