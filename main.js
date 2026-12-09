@@ -53,6 +53,7 @@ const { autoreadCommand, isAutoreadEnabled, handleAutoread } = require('./comman
 const { sendTresforLinkedNotice, attachTresforLinking } = require('./lib/tresforLink');
 const { reactHourglass, reactCommandDone } = require('./lib/commandReact');
 const { formatCard, formatError } = require('./lib/uiFormat');
+const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
 
 // ============================================================================
 // COMMAND & FEATURE IMPORTS
@@ -292,7 +293,11 @@ async function handleMessages(sock, messageUpdate, printLog) {
     let chatId = null;
 
     try {
-        const { messages, type } = messageUpdate;
+        const isSingleMessage = Boolean(messageUpdate && messageUpdate.key && messageUpdate.message);
+        const messages = isSingleMessage
+            ? [messageUpdate]
+            : (Array.isArray(messageUpdate?.messages) ? messageUpdate.messages : []);
+        const type = isSingleMessage ? 'notify' : messageUpdate?.type;
         if (type !== 'notify') return;
 
         const message = messages?.[0];
@@ -1726,6 +1731,8 @@ async function handleGroupParticipantUpdate(sock, update) {
     }
 }
 
+setMessageHandler(handleMessages);
+
 module.exports = {
     handleMessages,
     handleGroupParticipantUpdate,
@@ -1733,5 +1740,6 @@ module.exports = {
         await handleStatusUpdate(sock, status);
     },
     sendTresforLinkedNotice,
-    attachTresforLinking
+    attachTresforLinking,
+    attachMiniBotRouter
 };
