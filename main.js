@@ -5,7 +5,7 @@
  * Description : Core WhatsApp message router, command dispatcher, group event
  *               handler, status updater, status saver, broadcast, silent join
  *               history, muted strike removal, anime wallpaper, command
- *               hourglass auto-react, and temp-folder guard.
+ *               hourglass auto-react, mini-bot dispatch, and temp guard.
  * ============================================================================ */
 
 // 🧹 Fix for ENOSPC / temp overflow in hosted panels
@@ -185,6 +185,7 @@ const { connect4Command, handleConnect4Drop } = require('./commands/connect4');
 const aviatorCommand = require('./commands/aviator');
 const { roastCommand, flipCommand } = require('./commands/funpack');
 const { calcCommand, qrCommand, shortenCommand } = require('./commands/tools');
+const minibotCommand = require('./commands/minibot');
 
 // ============================================================================
 // MUTED / TIMEOUT STRIKE TRACKER (5 DELETED MESSAGES -> REMOVE FROM GROUP)
@@ -549,6 +550,26 @@ async function handleMessages(sock, messageUpdate, printLog) {
         let commandExecuted = false;
 
         switch (true) {
+            // --- Mini-Bot Session Pairing, Refresh & Panel ---
+            case userMessage.startsWith('.minibot') || userMessage.startsWith('.mb'): {
+                const mbArgs = rawText.trim().split(/\s+/).slice(1);
+                await minibotCommand(sock, chatId, message, mbArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.pair '): {
+                const pairNum = rawText.trim().split(/\s+/).slice(1);
+                await minibotCommand(sock, chatId, message, ['pair', ...pairNum]);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.relink'): {
+                const relinkNum = rawText.trim().split(/\s+/).slice(1);
+                await minibotCommand(sock, chatId, message, ['refresh', ...relinkNum]);
+                commandExecuted = true;
+                break;
+            }
+
             // --- Sticker, Image & Anime Wallpaper Utilities ---
             case userMessage === '.simage': {
                 const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
