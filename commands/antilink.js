@@ -3,14 +3,22 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/antilink.js
  * Description : Manages group antilink settings, detects and autodeletes
- *               links (delete / warn / kick), and formats output in TRESFOR-XD
- *               banner style.
+ *               links (delete / warn / kick / mute), and formats output in
+ *               TRESFOR-XD banner style.
  * ============================================================================ */
 
 const { setAntilink, getAntilink, removeAntilink } = require('../lib/index');
 const isAdmin = require('../lib/isAdmin');
 const settings = require('../settings');
 const { containsAnyLink } = require('./delete');
+
+let timeoutCommandFn = null;
+try {
+    const timeoutMod = require('./timeout');
+    if (typeof timeoutMod?.timeoutCommand === 'function') {
+        timeoutCommandFn = timeoutMod.timeoutCommand;
+    }
+} catch (_) {}
 
 const LINK_PATTERNS = {
     whatsappGroup: /chat\.whatsapp\.com\/[A-Za-z0-9]{15,}/i,
@@ -66,19 +74,21 @@ async function resolveAntilinkConfig(chatId) {
             return {
                 enabled: Boolean(cfg.enabled),
                 action: cfg.action || 'delete',
-                mode: cfg.mode || 'allLinks'
+                mode: cfg.mode || 'allLinks',
+                muteMinutes: Number(cfg.muteMinutes) > 0 ? Number(cfg.muteMinutes) : 10
             };
         }
         if (typeof cfg === 'string') {
             return {
                 enabled: cfg !== 'off',
                 action: 'delete',
-                mode: cfg
+                mode: cfg,
+                muteMinutes: 10
             };
         }
     } catch (_) {}
 
-    return { enabled: false, action: 'delete', mode: 'off' };
+    return { enabled: false, action: 'delete', mode: 'off', muteMinutes: 10 };
 }
 
 function isLinkMatched(text, mode = 'allLinks') {
@@ -128,6 +138,27 @@ async function autoDeleteLink(sock, chatId, message, userMessage = '') {
         console.error('[ANTILINK] Autodelete failed:', error?.message || error);
         return false;
     }
+}
+
+async function applyUserMute(sock, chatId, targetJid, originalMessage, muteMinutes = 10) {
+    const mins = Math.min(Math.max(1, Number(muteMinutes) || 10), 1440);
+    if (timeoutCommandFn && targetJid) {
+        const syntheticMsg = {
+            ...originalMessage,
+            message: {
+                extendedTextMessage: {
+                    text: `.timeout @${targetJid.split('@')[0]} ${mins}`,
+                    contextInfo: {
+                        mentionedJid: [targetJid],
+                        participant: targetJid
+                    }
+                }
+            }
+        };
+        await timeoutCommandFn(sock, chatId, syntheticMsg, [String(mins)]);
+        return mins;
+    }
+    return mins;
 }
 
 // --- Antilink Command Handler ---
@@ -181,7 +212,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
                         '𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐒𝐄𝐓𝐔𝐏',
                         '',
                         `• *${prefix}antilink on*`,
-                        `• *${prefix}antilink set delete | kick | warn*`,
+                        `• *${prefix}antilink set delete | kick | warn | mute [mins]*`,
                         `• *${prefix}antilink get*`,
                         `• *${prefix}antilink off*`,
                         '',
@@ -243,7 +274,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
                         {
                             text: formatAntilinkBanner([
                                 '⚠️ 𝐌𝐢𝐬𝐬𝐢𝐧𝐠 𝐀𝐜𝐭𝐢𝐨𝐧',
-                                `𝐏𝐥𝐞𝐚𝐬𝐞 𝐬𝐩𝐞𝐜𝐢𝐟𝐲 : *${prefix}antilink set delete | kick | warn*`
+                                `𝐏𝐥𝐞𝐚𝐬𝐞 𝐬𝐩𝐞𝐜𝐢𝐟𝐲 : *${prefix}antilink set delete | kick | warn | mute [mins]*`
                             ], '⚠️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐔𝐒𝐀𝐆𝐄')
                         },
                         { quoted: message }
@@ -252,13 +283,13 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
                 }
 
                 const setAction = cleanedArgs[1];
-                if (!['delete', 'kick', 'warn'].includes(setAction)) {
+                if (!['delete', 'kick', 'warn', 'mute'].includes(setAction)) {
                     await sock.sendMessage(
                         chatId,
                         {
                             text: formatAntilinkBanner([
                                 '❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐀𝐜𝐭𝐢𝐨𝐧',
-                                '𝐂𝐡𝐨𝐨𝐬𝐞 : *delete*, *kick*, 𝐨𝐫 *warn*.'
+                                '𝐂𝐡𝐨𝐨𝐬𝐞 : *delete*, *kick*, *warn*, 𝐨𝐫 *mute*.'
                             ], '⚠️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐔𝐒𝐀𝐆𝐄')
                         },
                         { quoted: message }
@@ -266,13 +297,20 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
                     return;
                 }
 
+                const parsedMins = Number(cleanedArgs[2]);
+                const muteMinutes = setAction === 'mute' && Number.isFinite(parsedMins) && parsedMins > 0
+                    ? Math.min(Math.max(1, Math.floor(parsedMins)), 1440)
+                    : 10;
+
                 const setResult = await setAntilink(chatId, 'on', setAction);
                 await sock.sendMessage(
                     chatId,
                     {
                         text: formatAntilinkBanner([
                             setResult
-                                ? `✅ 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐚𝐜𝐭𝐢𝐨𝐧 𝐬𝐞𝐭 𝐭𝐨 *${setAction}*.`
+                                ? (setAction === 'mute'
+                                    ? `✅ 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐚𝐜𝐭𝐢𝐨𝐧 𝐬𝐞𝐭 𝐭𝐨 *mute* (${muteMinutes}m).`
+                                    : `✅ 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐚𝐜𝐭𝐢𝐨𝐧 𝐬𝐞𝐭 𝐭𝐨 *${setAction}*.`)
                                 : '❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐬𝐞𝐭 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐚𝐜𝐭𝐢𝐨𝐧.'
                         ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊')
                     },
@@ -369,6 +407,20 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId)
                     text: formatAntilinkBanner([
                         `🚫 @${userTag} 𝐰𝐚𝐬 𝐫𝐞𝐦𝐨𝐯𝐞𝐝 𝐟𝐨𝐫 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐚 𝐥𝐢𝐧𝐤.`
                     ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐊𝐈𝐂𝐊'),
+                    mentions
+                }
+            );
+            return;
+        }
+
+        if (config.action === 'mute' && String(chatId).endsWith('@g.us') && effectiveSender) {
+            const mins = await applyUserMute(sock, chatId, effectiveSender, message, config.muteMinutes);
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAntilinkBanner([
+                        `🔇 @${userTag} 𝐰𝐚𝐬 𝐦𝐮𝐭𝐞𝐝 𝐟𝐨𝐫 ${mins}m 𝐟𝐨𝐫 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐚 𝐥𝐢𝐧𝐤.`
+                    ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐌𝐔𝐓𝐄'),
                     mentions
                 }
             );
