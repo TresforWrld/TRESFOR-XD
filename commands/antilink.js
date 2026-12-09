@@ -1,141 +1,396 @@
-const { bots } = require('../lib/antilink');
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/antilink.js
+ * Description : Manages group antilink settings, detects and autodeletes
+ *               links (delete / warn / kick), and formats output in TRESFOR-XD
+ *               banner style.
+ * ============================================================================ */
+
 const { setAntilink, getAntilink, removeAntilink } = require('../lib/index');
 const isAdmin = require('../lib/isAdmin');
+const settings = require('../settings');
+const { containsAnyLink } = require('./delete');
 
-async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message) {
+const LINK_PATTERNS = {
+    whatsappGroup: /chat\.whatsapp\.com\/[A-Za-z0-9]{15,}/i,
+    whatsappChannel: /wa\.me\/channel\/[A-Za-z0-9]{15,}/i,
+    telegram: /(?:t\.me|telegram\.me|telegram\.dog)\/[A-Za-z0-9_]+/i,
+    // Matches full URLs, www., bare domains, and links attached to surrounding text
+    allLinks: /(?:https?:\/\/\S+|www\.\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s)\]>]*)?)/i
+};
+
+function formatAntilinkBanner(lines, headerTag = '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊') {
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function extractTextFromMessage(message, fallbackText = '') {
+    if (typeof fallbackText === 'string' && fallbackText.trim()) {
+        return fallbackText.trim();
+    }
+    const m = message?.message || {};
+    return (
+        m.conversation ||
+        m.extendedTextMessage?.text ||
+        m.extendedTextMessage?.matchedText ||
+        m.imageMessage?.caption ||
+        m.videoMessage?.caption ||
+        m.documentMessage?.caption ||
+        ''
+    ).trim();
+}
+
+function normalizeJid(jid) {
+    if (!jid || typeof jid !== 'string') return '';
+    const trimmed = jid.trim();
+    if (!trimmed.includes('@')) return trimmed;
+    const [userPart, domainPart] = trimmed.split('@');
+    const cleanUser = userPart.includes(':') ? userPart.split(':')[0] : userPart;
+    return `${cleanUser}@${domainPart}`;
+}
+
+async function resolveAntilinkConfig(chatId) {
     try {
-        if (!isSenderAdmin) {
-            await sock.sendMessage(chatId, { text: '```For Group Admins Only!```' }, { quoted: message });
+        const cfg = await getAntilink(chatId, 'on');
+        if (cfg && typeof cfg === 'object') {
+            return {
+                enabled: Boolean(cfg.enabled),
+                action: cfg.action || 'delete',
+                mode: cfg.mode || 'allLinks'
+            };
+        }
+        if (typeof cfg === 'string') {
+            return {
+                enabled: cfg !== 'off',
+                action: 'delete',
+                mode: cfg
+            };
+        }
+    } catch (_) {}
+
+    return { enabled: false, action: 'delete', mode: 'off' };
+}
+
+function isLinkMatched(text, mode = 'allLinks') {
+    if (!text || typeof text !== 'string') return false;
+
+    if (mode === 'whatsappGroup') {
+        return LINK_PATTERNS.whatsappGroup.test(text);
+    }
+    if (mode === 'whatsappChannel') {
+        return LINK_PATTERNS.whatsappChannel.test(text);
+    }
+    if (mode === 'telegram') {
+        return LINK_PATTERNS.telegram.test(text);
+    }
+
+    return LINK_PATTERNS.allLinks.test(text) || containsAnyLink(text);
+}
+
+// --- Autodelete Function For Any Detected Link ---
+async function autoDeleteLink(sock, chatId, message, userMessage = '') {
+    try {
+        if (!sock || !chatId || !message?.key) return false;
+        if (message.key.fromMe || message.message?.protocolMessage) return false;
+
+        const textToCheck = extractTextFromMessage(message, userMessage);
+        if (!textToCheck) return false;
+
+        const hasLink = LINK_PATTERNS.allLinks.test(textToCheck) || containsAnyLink(textToCheck);
+        if (!hasLink) return false;
+
+        const targetId = message.key.id;
+        const participant = normalizeJid(
+            message.key.participant || message.participant || (String(chatId).endsWith('@g.us') ? '' : chatId)
+        );
+
+        await sock.sendMessage(chatId, {
+            delete: {
+                remoteJid: chatId,
+                fromMe: false,
+                id: targetId,
+                ...(participant ? { participant } : {})
+            }
+        });
+
+        return true;
+    } catch (error) {
+        console.error('[ANTILINK] Autodelete failed:', error?.message || error);
+        return false;
+    }
+}
+
+// --- Antilink Command Handler ---
+async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message) {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+    const prefix = settings.prefix || '.';
+
+    try {
+        if (!sock || !chatId || !message?.key) return;
+
+        const effectiveSender = normalizeJid(
+            senderId || message?.key?.participant || message?.participant || ''
+        );
+        let senderAdmin = Boolean(isSenderAdmin);
+        if (!senderAdmin && String(chatId).endsWith('@g.us') && effectiveSender) {
+            try {
+                const adminCheck = await isAdmin(sock, chatId, effectiveSender);
+                senderAdmin = Boolean(adminCheck?.isSenderAdmin);
+            } catch (_) {}
+        }
+
+        if (!senderAdmin) {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAntilinkBanner([
+                        '🚫 𝐀𝐝𝐦𝐢𝐧 𝐎𝐧𝐥𝐲',
+                        '𝐅𝐨𝐫 𝐆𝐫𝐨𝐮𝐩 𝐀𝐝𝐦𝐢𝐧𝐬 𝐎𝐧𝐥𝐲!'
+                    ], '⚠️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐏𝐄𝐑𝐌𝐈𝐒𝐒𝐈𝐎𝐍')
+                },
+                { quoted: message }
+            );
             return;
         }
 
-        const prefix = '.';
-        const args = userMessage.slice(9).toLowerCase().trim().split(' ');
-        const action = args[0];
+        const rawText = extractTextFromMessage(message, userMessage);
+        const cleanedArgs = rawText
+            .replace(/^[.!#/\\]?antilink\b/i, '')
+            .trim()
+            .toLowerCase()
+            .split(/\s+/)
+            .filter(Boolean);
+
+        const action = cleanedArgs[0];
 
         if (!action) {
-            const usage = `\`\`\`ANTILINK SETUP\n\n${prefix}antilink on\n${prefix}antilink set delete | kick | warn\n${prefix}antilink off\n\`\`\``;
-            await sock.sendMessage(chatId, { text: usage }, { quoted: message });
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAntilinkBanner([
+                        '𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐒𝐄𝐓𝐔𝐏',
+                        '',
+                        `• *${prefix}antilink on*`,
+                        `• *${prefix}antilink set delete | kick | warn*`,
+                        `• *${prefix}antilink get*`,
+                        `• *${prefix}antilink off*`,
+                        '',
+                        `𝐁𝐲 : ${botName}`
+                    ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐒𝐄𝐓𝐔𝐏')
+                },
+                { quoted: message }
+            );
             return;
         }
 
         switch (action) {
-            case 'on':
-                const existingConfig = await getAntilink(chatId, 'on');
-                if (existingConfig?.enabled) {
-                    await sock.sendMessage(chatId, { text: '*_Antilink is already on_*' }, { quoted: message });
+            case 'on': {
+                const existingConfig = await resolveAntilinkConfig(chatId);
+                if (existingConfig.enabled) {
+                    await sock.sendMessage(
+                        chatId,
+                        {
+                            text: formatAntilinkBanner([
+                                '🛡️ 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐢𝐬 𝐚𝐥𝐫𝐞𝐚𝐝𝐲 𝐎𝐍.'
+                            ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊')
+                        },
+                        { quoted: message }
+                    );
                     return;
                 }
+
                 const result = await setAntilink(chatId, 'on', 'delete');
-                await sock.sendMessage(chatId, { 
-                    text: result ? '*_Antilink has been turned ON_*' : '*_Failed to turn on Antilink_*' 
-                },{ quoted: message });
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAntilinkBanner([
+                            result ? '✅ 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐡𝐚𝐬 𝐛𝐞𝐞𝐧 𝐭𝐮𝐫𝐧𝐞𝐝 𝐎𝐍.' : '❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐭𝐮𝐫𝐧 𝐨𝐧 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤.'
+                        ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊')
+                    },
+                    { quoted: message }
+                );
                 break;
+            }
 
-            case 'off':
+            case 'off': {
                 await removeAntilink(chatId, 'on');
-                await sock.sendMessage(chatId, { text: '*_Antilink has been turned OFF_*' }, { quoted: message });
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAntilinkBanner([
+                            '⭕ 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐡𝐚𝐬 𝐛𝐞𝐞𝐧 𝐭𝐮𝐫𝐧𝐞𝐝 𝐎𝐅𝐅.'
+                        ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊')
+                    },
+                    { quoted: message }
+                );
                 break;
+            }
 
-            case 'set':
-                if (args.length < 2) {
-                    await sock.sendMessage(chatId, { 
-                        text: `*_Please specify an action: ${prefix}antilink set delete | kick | warn_*` 
-                    }, { quoted: message });
+            case 'set': {
+                if (cleanedArgs.length < 2) {
+                    await sock.sendMessage(
+                        chatId,
+                        {
+                            text: formatAntilinkBanner([
+                                '⚠️ 𝐌𝐢𝐬𝐬𝐢𝐧𝐠 𝐀𝐜𝐭𝐢𝐨𝐧',
+                                `𝐏𝐥𝐞𝐚𝐬𝐞 𝐬𝐩𝐞𝐜𝐢𝐟𝐲 : *${prefix}antilink set delete | kick | warn*`
+                            ], '⚠️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐔𝐒𝐀𝐆𝐄')
+                        },
+                        { quoted: message }
+                    );
                     return;
                 }
-                const setAction = args[1];
+
+                const setAction = cleanedArgs[1];
                 if (!['delete', 'kick', 'warn'].includes(setAction)) {
-                    await sock.sendMessage(chatId, { 
-                        text: '*_Invalid action. Choose delete, kick, or warn._*' 
-                    }, { quoted: message });
+                    await sock.sendMessage(
+                        chatId,
+                        {
+                            text: formatAntilinkBanner([
+                                '❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐀𝐜𝐭𝐢𝐨𝐧',
+                                '𝐂𝐡𝐨𝐨𝐬𝐞 : *delete*, *kick*, 𝐨𝐫 *warn*.'
+                            ], '⚠️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐔𝐒𝐀𝐆𝐄')
+                        },
+                        { quoted: message }
+                    );
                     return;
                 }
+
                 const setResult = await setAntilink(chatId, 'on', setAction);
-                await sock.sendMessage(chatId, { 
-                    text: setResult ? `*_Antilink action set to ${setAction}_*` : '*_Failed to set Antilink action_*' 
-                }, { quoted: message });
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAntilinkBanner([
+                            setResult
+                                ? `✅ 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐚𝐜𝐭𝐢𝐨𝐧 𝐬𝐞𝐭 𝐭𝐨 *${setAction}*.`
+                                : '❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐬𝐞𝐭 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐚𝐜𝐭𝐢𝐨𝐧.'
+                        ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊')
+                    },
+                    { quoted: message }
+                );
                 break;
+            }
 
-            case 'get':
-                const status = await getAntilink(chatId, 'on');
-                const actionConfig = await getAntilink(chatId, 'on');
-                await sock.sendMessage(chatId, { 
-                    text: `*_Antilink Configuration:_*\nStatus: ${status ? 'ON' : 'OFF'}\nAction: ${actionConfig ? actionConfig.action : 'Not set'}` 
-                }, { quoted: message });
+            case 'get': {
+                const config = await resolveAntilinkConfig(chatId);
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAntilinkBanner([
+                            `𝐒𝐭𝐚𝐭𝐮𝐬 : ${config.enabled ? '𝐎𝐍' : '𝐎𝐅𝐅'}`,
+                            `𝐀𝐜𝐭𝐢𝐨𝐧 : ${config.enabled ? config.action.toUpperCase() : '𝐍𝐎𝐓 𝐒𝐄𝐓'}`
+                        ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐂𝐎𝐍𝐅𝐈𝐆')
+                    },
+                    { quoted: message }
+                );
                 break;
+            }
 
-            default:
-                await sock.sendMessage(chatId, { text: `*_Use ${prefix}antilink for usage._*` });
+            default: {
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAntilinkBanner([
+                            `⚠️ 𝐔𝐬𝐞 *${prefix}antilink* 𝐟𝐨𝐫 𝐮𝐬𝐚𝐠𝐞.`
+                        ], '⚠️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐔𝐒𝐀𝐆𝐄')
+                    },
+                    { quoted: message }
+                );
+            }
         }
     } catch (error) {
-        console.error('Error in antilink command:', error);
-        await sock.sendMessage(chatId, { text: '*_Error processing antilink command_*' });
+        console.error('[ANTILINK] Command error:', error?.message || error);
+        try {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAntilinkBanner([
+                        '❌ 𝐀𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐄𝐫𝐫𝐨𝐫',
+                        '𝐄𝐫𝐫𝐨𝐫 𝐩𝐫𝐨𝐜𝐞𝐬𝐬𝐢𝐧𝐠 𝐚𝐧𝐭𝐢𝐥𝐢𝐧𝐤 𝐜𝐨𝐦𝐦𝐚𝐧𝐝.'
+                    ], '⚠️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐄𝐑𝐑𝐎𝐑')
+                },
+                { quoted: message }
+            );
+        } catch (_) {}
     }
 }
 
+// --- Group Link Detection & Enforcement ---
 async function handleLinkDetection(sock, chatId, message, userMessage, senderId) {
-    const antilinkSetting = getAntilinkSetting(chatId);
-    if (antilinkSetting === 'off') return;
+    try {
+        if (!sock || !chatId || !message?.key) return;
+        if (message.key.fromMe || message.message?.protocolMessage) return;
 
-    console.log(`Antilink Setting for ${chatId}: ${antilinkSetting}`);
-    console.log(`Checking message for links: ${userMessage}`);
-    
-    // Log the full message object to diagnose message structure
-    console.log("Full message object: ", JSON.stringify(message, null, 2));
+        const config = await resolveAntilinkConfig(chatId);
+        if (!config.enabled || config.mode === 'off') return;
 
-    let shouldDelete = false;
+        const textToCheck = extractTextFromMessage(message, userMessage);
+        if (!textToCheck) return;
 
-    const linkPatterns = {
-        whatsappGroup: /chat\.whatsapp\.com\/[A-Za-z0-9]{20,}/i,
-        whatsappChannel: /wa\.me\/channel\/[A-Za-z0-9]{20,}/i,
-        telegram: /t\.me\/[A-Za-z0-9_]+/i,
-        // Matches:
-        // - Full URLs with protocol (http/https)
-        // - URLs starting with www.
-        // - Bare domains anywhere in the string, even when attached to text
-        //   e.g., "helloinstagram.comworld" or "testhttps://x.com"
-        allLinks: /https?:\/\/\S+|www\.\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?/i,
-    };
+        const matched = isLinkMatched(textToCheck, config.mode);
+        if (!matched) return;
 
-    // Detect WhatsApp Group links
-    if (antilinkSetting === 'whatsappGroup') {
-        console.log('WhatsApp group link protection is enabled.');
-        if (linkPatterns.whatsappGroup.test(userMessage)) {
-            console.log('Detected a WhatsApp group link!');
-            shouldDelete = true;
-        }
-    } else if (antilinkSetting === 'whatsappChannel' && linkPatterns.whatsappChannel.test(userMessage)) {
-        shouldDelete = true;
-    } else if (antilinkSetting === 'telegram' && linkPatterns.telegram.test(userMessage)) {
-        shouldDelete = true;
-    } else if (antilinkSetting === 'allLinks' && linkPatterns.allLinks.test(userMessage)) {
-        shouldDelete = true;
-    }
+        const effectiveSender = normalizeJid(
+            senderId || message?.key?.participant || message?.participant || ''
+        );
 
-    if (shouldDelete) {
-        const quotedMessageId = message.key.id; // Get the message ID to delete
-        const quotedParticipant = message.key.participant || senderId; // Get the participant ID
-
-        console.log(`Attempting to delete message with id: ${quotedMessageId} from participant: ${quotedParticipant}`);
-
-        try {
-            await sock.sendMessage(chatId, {
-                delete: { remoteJid: chatId, fromMe: false, id: quotedMessageId, participant: quotedParticipant },
-            });
-            console.log(`Message with ID ${quotedMessageId} deleted successfully.`);
-        } catch (error) {
-            console.error('Failed to delete message:', error);
+        if (String(chatId).endsWith('@g.us') && effectiveSender) {
+            try {
+                const adminCheck = await isAdmin(sock, chatId, effectiveSender);
+                if (adminCheck?.isSenderAdmin) return;
+            } catch (_) {}
         }
 
-        const mentionedJidList = [senderId];
-        await sock.sendMessage(chatId, { text: `Warning! @${senderId.split('@')[0]}, posting links is not allowed.`, mentions: mentionedJidList });
-    } else {
-        console.log('No link detected or protection not enabled for this type of link.');
+        // Always autodelete the offending link message first
+        const deleted = await autoDeleteLink(sock, chatId, message, textToCheck);
+        if (!deleted) return;
+
+        const userTag = effectiveSender ? effectiveSender.split('@')[0] : 'user';
+        const mentions = effectiveSender ? [effectiveSender] : [];
+
+        if (config.action === 'kick' && String(chatId).endsWith('@g.us') && effectiveSender) {
+            try {
+                await sock.groupParticipantsUpdate(chatId, [effectiveSender], 'remove');
+            } catch (_) {}
+
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAntilinkBanner([
+                        `🚫 @${userTag} 𝐰𝐚𝐬 𝐫𝐞𝐦𝐨𝐯𝐞𝐝 𝐟𝐨𝐫 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐚 𝐥𝐢𝐧𝐤.`
+                    ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐊𝐈𝐂𝐊'),
+                    mentions
+                }
+            );
+            return;
+        }
+
+        await sock.sendMessage(
+            chatId,
+            {
+                text: formatAntilinkBanner([
+                    `⚠️ 𝐖𝐚𝐫𝐧𝐢𝐧𝐠! @${userTag}, 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐥𝐢𝐧𝐤𝐬 𝐢𝐬 𝐧𝐨𝐭 𝐚𝐥𝐥𝐨𝐰𝐞𝐝.`
+                ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐖𝐀𝐑𝐍𝐈𝐍𝐆'),
+                mentions
+            }
+        );
+    } catch (error) {
+        console.error('[ANTILINK] Detection error:', error?.message || error);
     }
 }
 
 module.exports = {
     handleAntilinkCommand,
     handleLinkDetection,
+    autoDeleteLink
 };
