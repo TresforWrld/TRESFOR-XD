@@ -83,7 +83,11 @@ function setMessageHandler(fn) {
  */
 function attachMiniBotRouter(miniSock, phone, routeIncomingMessage) {
     const handler = typeof routeIncomingMessage === 'function' ? routeIncomingMessage : messageHandlerCallback;
-    if (!miniSock || typeof handler !== 'function') return;
+    if (!miniSock) return;
+    if (typeof handler !== 'function') {
+        console.warn(`[MINIBOT:${phone}] No message router callback registered; incoming commands will be ignored.`);
+        return;
+    }
 
     miniSock.ev.on('messages.upsert', async (upsert) => {
         try {
@@ -97,7 +101,9 @@ function attachMiniBotRouter(miniSock, phone, routeIncomingMessage) {
 
                 await handler(miniSock, msg, {
                     isMiniBot: true,
-                    miniPhone: phone
+                    miniPhone: phone,
+                    miniJid: miniSock.user?.id || '',
+                    upsertType: upsert?.type || 'notify'
                 });
             }
         } catch (err) {
