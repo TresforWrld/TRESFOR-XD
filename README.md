@@ -31,7 +31,7 @@
 
 </div>
 
-**TRESFOR-XD** (now at **Version 2.0**) is a multi-device WhatsApp automation bot packed with 400+ commands across media downloading, group moderation, AI tools, and interactive utilities. Originally built on foundations inspired by Imran Khan and Hassan Brovhi, **Version 2.0** refines stability, banner styling, media delivery, and command reliability under **Tresfor Wrld**.
+**TRESFOR-XD** (now at **Version 2.0**) is a multi-device WhatsApp automation bot packed with 400+ commands across media downloading, group moderation, AI tools, and interactive utilities. Originaly built as TRESFOR-XD, **Version 2.0** refines stability, enhanced styling, media delivery, and command reliability.
 
 <div align="center">
 
@@ -39,7 +39,7 @@
 
 **Tresfor Wrld** — leading **TRESFOR-XD v2.0** with fresh vision, clean architecture, and signature style.
 
-🔥 **This is Version 2.0 — faster, cleaner, and built to scale.** 🔥  
+🔥 **This is Version 2.0 — new and improved, faster, cleaner, and built to scale.** 🔥  
 🚀✨ **Forever grateful!** ✨🚀
 
 </div>
