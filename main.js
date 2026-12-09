@@ -3,8 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : main.js
  * Description : Core WhatsApp message router, command dispatcher, group event
- *               handler, status updater, game/fun/utility hooks, and
- *               temp-folder ENOSPC guard.
+ *               handler, status updater, game/fun/utility/contact/timeout
+ *               hooks, and temp-folder ENOSPC guard.
  * ============================================================================ */
 
 // 🧹 Fix for ENOSPC / temp overflow in hosted panels
@@ -161,6 +161,14 @@ const waifuCommand = require('./commands/waifu');
 const { handleWaifuClaim } = require('./commands/waifu');
 const addCommand = require('./commands/add');
 const infoCommand = require('./commands/info');
+const vcfCommand = require('./commands/vcf');
+const {
+    timeoutCommand,
+    untimeoutCommand,
+    listTimeoutsCommand,
+    sendContactCardCommand,
+    handleTimedOutMessage
+} = require('./commands/timeout');
 const { connect4Command, handleConnect4Drop } = require('./commands/connect4');
 const aviatorCommand = require('./commands/aviator');
 const { roastCommand, flipCommand } = require('./commands/funpack');
@@ -328,8 +336,11 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
         if (!message.key.fromMe) incrementMessageCount(chatId, senderId);
 
-        // Group badword & antilink checks
+        // Group timeout enforcement, badword & antilink checks
         if (isGroup) {
+            const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
+            if (wasTimedOut) return;
+
             if (userMessage) {
                 await handleBadwordDetection(sock, chatId, message, userMessage, senderId);
             }
@@ -372,7 +383,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         // ====================================================================
         // ADMIN & OWNER PERMISSION CHECKS
         // ====================================================================
-        const adminCommands = ['.add', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.setgdesc', '.setgname', '.setgpp'];
+        const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.setgdesc', '.setgname', '.setgpp'];
         const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
 
         const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker'];
@@ -393,6 +404,8 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
             if (
                 userMessage.startsWith('.add') ||
+                userMessage.startsWith('.timeout') ||
+                userMessage.startsWith('.untimeout') ||
                 userMessage.startsWith('.mute') ||
                 userMessage === '.unmute' ||
                 userMessage.startsWith('.ban') ||
@@ -477,13 +490,35 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
 
-            // --- Group Moderation & Management ---
+            // --- Group Moderation, Contacts & Management ---
             case userMessage.startsWith('.add'): {
                 const addArgs = rawText.trim().split(/\s+/).slice(1);
                 await addCommand(sock, chatId, message, addArgs);
                 commandExecuted = true;
                 break;
             }
+            case userMessage.startsWith('.vcf'):
+                await vcfCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.timeout') && !userMessage.startsWith('.timeouts'): {
+                const tArgs = rawText.trim().split(/\s+/).slice(1);
+                await timeoutCommand(sock, chatId, message, tArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.untimeout'):
+                await untimeoutCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.timeouts':
+                await listTimeoutsCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.contact'):
+                await sendContactCardCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
             case userMessage.startsWith('.kick'): {
                 const mentionedJidListKick = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
                 await kickCommand(sock, chatId, senderId, mentionedJidListKick, message);
