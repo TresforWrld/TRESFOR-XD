@@ -2,17 +2,18 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/add.js
- * Description : Adds new members to a WhatsApp group or community sub-group
- *               using a phone number or mentioned/quoted user.
+ * Description : Adds members to a WhatsApp group or community sub-group by
+ *               verifying WhatsApp existence via onWhatsApp() to avoid 404s,
+ *               with invite-link fallback for 403/404 cases.
  * ============================================================================ */
 
 const settings = require('../settings');
 const { formatCatTime } = require('../lib/time');
 
-function normalizePhoneToJid(rawInput) {
+function extractPhoneDigits(rawInput) {
     const digits = String(rawInput || '').replace(/\D+/g, '');
     if (digits.length < 7 || digits.length > 15) return null;
-    return `${digits}@s.whatsapp.net`;
+    return digits;
 }
 
 async function addCommand(sock, chatId, message, args = []) {
@@ -26,7 +27,7 @@ async function addCommand(sock, chatId, message, args = []) {
             await sock.sendMessage(
                 chatId,
                 {
-                    text: `❌ This command can only be used inside a group or community chat.\n\nBrought to you by ANICADE Tech • ${brand}`
+                    text: `❌ This command can only be used inside a group or community chat.\n\nBrought to you by ANICADE Tech`
                 },
                 { quoted: message }
             );
@@ -37,38 +38,95 @@ async function addCommand(sock, chatId, message, args = []) {
         const mentioned = Array.isArray(ctx.mentionedJid) ? ctx.mentionedJid : [];
         const quotedParticipant = ctx.participant ? [ctx.participant] : [];
 
-        const argCandidates = (Array.isArray(args) ? args : [])
-            .map((item) => normalizePhoneToJid(item))
+        const rawNumbers = (Array.isArray(args) ? args : [])
+            .map((item) => extractPhoneDigits(item))
             .filter(Boolean);
 
-        const targets = [...new Set([...mentioned, ...quotedParticipant, ...argCandidates])];
+        const resolvedTargets = [];
+        const invalidNumbers = [];
 
-        if (!targets.length) {
+        for (const digits of rawNumbers) {
+            try {
+                const checks = await sock.onWhatsApp(digits);
+                const found = Array.isArray(checks) ? checks.find((c) => c?.exists && c?.jid) : null;
+                if (found?.jid) {
+                    resolvedTargets.push({ jid: found.jid, digits });
+                } else {
+                    invalidNumbers.push(digits);
+                }
+            } catch (_) {
+                resolvedTargets.push({ jid: `${digits}@s.whatsapp.net`, digits });
+            }
+        }
+
+        for (const jid of [...mentioned, ...quotedParticipant]) {
+            if (jid && !resolvedTargets.some((t) => t.jid === jid)) {
+                resolvedTargets.push({ jid, digits: String(jid).split('@')[0] });
+            }
+        }
+
+        if (!resolvedTargets.length && !invalidNumbers.length) {
             await sock.sendMessage(
                 chatId,
                 {
-                    text: `⚠️ Usage: *${prefix}add <phone_number>* (e.g. *${prefix}add 260970000000*) or reply/mention a user.\n\nBrought to you by ANICADE Tech • ${brand}`
+                    text: `⚠️ Usage: *${prefix}add <phone_number>* (e.g. *${prefix}add 260970000000*) or reply/mention a user.\n\nBrought to you by ANICADE Tech`
                 },
                 { quoted: message }
             );
             return;
         }
 
-        const response = await sock.groupParticipantsUpdate(chatId, targets, 'add');
-        const results = Array.isArray(response) ? response : [];
+        const lines = [];
+        const mentionJids = [];
+        let needsInviteLink = false;
 
-        const lines = targets.map((jid) => {
-            const match = results.find((r) => r?.jid === jid || String(r?.jid || '').split('@')[0] === jid.split('@')[0]);
-            const statusCode = Number(match?.status ?? 200);
-            const phoneLabel = `@${jid.split('@')[0]}`;
-            if (statusCode === 200) {
-                return `✩ ✅ Added ${phoneLabel}`;
+        for (const num of invalidNumbers) {
+            lines.push(`✩ ❌ +${num} is not registered on WhatsApp (404)`);
+            needsInviteLink = true;
+        }
+
+        if (resolvedTargets.length) {
+            const jidList = resolvedTargets.map((t) => t.jid);
+            const response = await sock.groupParticipantsUpdate(chatId, jidList, 'add');
+            const results = Array.isArray(response) ? response : [];
+
+            for (const target of resolvedTargets) {
+                const match = results.find(
+                    (r) =>
+                        r?.jid === target.jid ||
+                        String(r?.jid || '').split('@')[0] === String(target.jid).split('@')[0]
+                );
+                const statusCode = Number(match?.status ?? 200);
+                const label = target.jid.endsWith('@s.whatsapp.net') || target.jid.endsWith('@lid')
+                    ? `@${String(target.jid).split('@')[0]}`
+                    : `+${target.digits}`;
+
+                if (statusCode === 200) {
+                    lines.push(`✩ ✅ Added ${label}`);
+                    if (target.jid.includes('@')) mentionJids.push(target.jid);
+                } else if (statusCode === 404) {
+                    lines.push(`✩ ⚠️ Could not directly add ${label} (404 — number/LID not directly addable or not on WA)`);
+                    needsInviteLink = true;
+                } else if (statusCode === 403) {
+                    lines.push(`✩ 🔒 ${label} blocks direct group adds (403 privacy setting)`);
+                    needsInviteLink = true;
+                } else {
+                    lines.push(`✩ ⚠️ Failed adding ${label} (status ${statusCode})`);
+                    needsInviteLink = true;
+                }
             }
-            if (statusCode === 403) {
-                return `✩ 🔒 ${phoneLabel} has privacy settings blocking direct adds`;
+        }
+
+        if (needsInviteLink) {
+            try {
+                const code = await sock.groupInviteCode(chatId);
+                if (code) {
+                    lines.push(`✩ 🔗 Invite Link : https://chat.whatsapp.com/${code}`);
+                }
+            } catch (_) {
+                // Ignore if invite code cannot be fetched
             }
-            return `✩ ⚠️ Could not add ${phoneLabel} (status ${statusCode})`;
-        });
+        }
 
         const text = `
 ┏━━━━━━━━━━━━━❥❥❥
@@ -86,7 +144,7 @@ ${lines.join('\n')}
 
         await sock.sendMessage(
             chatId,
-            { text, mentions: targets },
+            { text, mentions: [...new Set(mentionJids)] },
             { quoted: message }
         );
     } catch (err) {
@@ -94,7 +152,7 @@ ${lines.join('\n')}
         await sock.sendMessage(
             chatId,
             {
-                text: '❌ Failed to add member. Make sure the bot is a group admin and the number/user is valid.'
+                text: '❌ Failed to add member. Make sure the bot is a group admin and try again.'
             },
             { quoted: message }
         );
