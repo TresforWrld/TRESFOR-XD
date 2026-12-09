@@ -4,7 +4,8 @@
  * File        : main.js
  * Description : Core WhatsApp message router, command dispatcher, group event
  *               handler, status updater, status saver, broadcast, silent join
- *               history, command hourglass auto-react, and temp-folder guard.
+ *               history, muted strike removal, anime wallpaper, command
+ *               hourglass auto-react, and temp-folder guard.
  * ============================================================================ */
 
 // 🧹 Fix for ENOSPC / temp overflow in hosted panels
@@ -125,6 +126,7 @@ const { cacheStatusMessage, saveStatusCommand } = require('./commands/save');
 const broadcastCommand = require('./commands/broadcast');
 const { historyCommand, recordGroupMessageForHistory, sendSilentJoinHistory } = require('./commands/history');
 const audioStickerCommand = require('./commands/audiosticker');
+const wallpaperCommand = require('./commands/wallpaper');
 const { simpCommand } = require('./commands/simp');
 const { stupidCommand } = require('./commands/stupid');
 const stickerTelegramCommand = require('./commands/stickertelegram');
@@ -181,6 +183,56 @@ const { connect4Command, handleConnect4Drop } = require('./commands/connect4');
 const aviatorCommand = require('./commands/aviator');
 const { roastCommand, flipCommand } = require('./commands/funpack');
 const { calcCommand, qrCommand, shortenCommand } = require('./commands/tools');
+
+// ============================================================================
+// MUTED / TIMEOUT STRIKE TRACKER (5 DELETED MESSAGES -> REMOVE FROM GROUP)
+// ============================================================================
+const MAX_MUTED_STRIKES = 5;
+const mutedStrikeCounts = new Map();
+
+function getMutedStrikeKey(groupId, userId) {
+    const cleanUser = String(userId || '').split('@')[0].split(':')[0];
+    return `${groupId}::${cleanUser}`;
+}
+
+async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimedOut) {
+    if (!wasTimedOut || !chatId?.endsWith('@g.us') || !senderId || message?.key?.fromMe) {
+        return false;
+    }
+
+    try {
+        if (message?.key) {
+            await sock.sendMessage(chatId, { delete: message.key });
+        }
+    } catch (_) {}
+
+    const key = getMutedStrikeKey(chatId, senderId);
+    const nextCount = (mutedStrikeCounts.get(key) || 0) + 1;
+    mutedStrikeCounts.set(key, nextCount);
+
+    const mentionJid = String(senderId).includes('@') ? senderId : `${senderId}@s.whatsapp.net`;
+    const userTag = `@${String(senderId).split('@')[0].split(':')[0]}`;
+
+    if (nextCount >= MAX_MUTED_STRIKES) {
+        mutedStrikeCounts.delete(key);
+        try {
+            await sock.groupParticipantsUpdate(chatId, [mentionJid], 'remove');
+            await sock.sendMessage(chatId, {
+                text: `🚫 ${userTag} had *${MAX_MUTED_STRIKES}/${MAX_MUTED_STRIKES}* messages deleted while muted/on timeout and has been removed from the group.`,
+                mentions: [mentionJid]
+            });
+        } catch (kickErr) {
+            console.warn('[TIMEOUT-STRIKE] Failed to remove user:', kickErr?.message || kickErr);
+        }
+        return true;
+    }
+
+    await sock.sendMessage(chatId, {
+        text: `⚠️ ${userTag}, you are muted/on timeout! Message deleted (*${nextCount}/${MAX_MUTED_STRIKES}* warnings — removal at *${MAX_MUTED_STRIKES}*).`,
+        mentions: [mentionJid]
+    });
+    return true;
+}
 
 // ============================================================================
 // GLOBAL SETTINGS & FORWARDED MESSAGE CONTEXT
@@ -357,10 +409,13 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
         if (!message.key.fromMe) incrementMessageCount(chatId, senderId);
 
-        // Group timeout enforcement, badword & antilink checks
+        // Group timeout enforcement (with 5-strike removal), badword & antilink checks
         if (isGroup) {
             const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
-            if (wasTimedOut) return;
+            if (wasTimedOut) {
+                await enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimedOut);
+                return;
+            }
 
             if (userMessage) {
                 await handleBadwordDetection(sock, chatId, message, userMessage, senderId);
@@ -463,7 +518,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         let commandExecuted = false;
 
         switch (true) {
-            // --- Sticker & Image Utilities ---
+            // --- Sticker, Image & Anime Wallpaper Utilities ---
             case userMessage === '.simage': {
                 const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
                 if (quotedMessage?.stickerMessage) {
@@ -474,6 +529,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             }
+            case userMessage.startsWith('.wallpaper') || userMessage.startsWith('.animewall') || userMessage.startsWith('.awall'):
+                await wallpaperCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
             case userMessage.startsWith('.audiosticker') || userMessage.startsWith('.asticker'):
                 await audioStickerCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -1470,10 +1529,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
             if (userMessage.startsWith('.')) {
                 await reactCommandDone(sock, message, userMessage);
             }
-        }
-
-        if (userMessage.startsWith('.')) {
-            await addCommandReaction(sock, message);
         }
     } catch (error) {
         console.error('❌ Error in message handler:', error.message);
