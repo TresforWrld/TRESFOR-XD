@@ -2,13 +2,44 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/broadcast.js
- * Description : Allows bot owner and sudo users to broadcast messages to
- *               multiple inboxes, groups, and WhatsApp status.
+ * Description : Allows bot owner and sudo users to broadcast text and images
+ *               with a live self-editing progress card and percentage counter.
  * ============================================================================ */
 
+const fs = require('fs');
+const path = require('path');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const isOwnerOrSudo = require('../lib/isOwner');
 const settings = require('../settings');
+
+function getBrand() {
+    return settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+}
+
+function buildFrame(tag, lines = []) {
+    const brand = getBrand();
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ ❄️🌹${brand}🌹❄️`,
+        `┃ ${tag}`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '',
+        body,
+        '',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '',
+        '✩ Brought to you by ANICADE Tech',
+        '',
+        `🚘 ❄️🌹${brand}🌹❄️`
+    ].join('\n').trim();
+}
+
+function buildProgressBar(pct) {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    const filled = Math.round(clamped / 10);
+    return `${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)}`;
+}
 
 async function downloadMediaBuffer(mediaObj, mediaType) {
     const stream = await downloadContentFromMessage(mediaObj, mediaType);
@@ -111,28 +142,54 @@ async function collectTargets(sock, scope = 'all') {
     return targets;
 }
 
-async function buildBroadcastContent(quotedMsg, textBody) {
-    const brand = settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
-    const header = textBody ? `📣 *${brand} Broadcast*\n\n${textBody}` : `📣 *${brand} Broadcast*`;
+function getFallbackBroadcastImage() {
+    const candidates = [
+        settings?.broadcastImage,
+        path.join(__dirname, '../assets/broadcast_image.jpg'),
+        path.join(__dirname, '../assets/bot_image.jpg')
+    ].filter(Boolean);
 
-    if (quotedMsg?.imageMessage) {
-        const buffer = await downloadMediaBuffer(quotedMsg.imageMessage, 'image');
+    for (const imgPath of candidates) {
+        try {
+            if (fs.existsSync(imgPath)) {
+                return fs.readFileSync(imgPath);
+            }
+        } catch (_) {}
+    }
+    return null;
+}
+
+async function buildBroadcastContent(message, quotedMsg, textBody) {
+    const brand = getBrand();
+    const headerLines = [
+        '📡 *OFFICIAL BROADCAST*',
+        `✩ From : ${brand}`,
+        ''
+    ];
+    if (textBody) {
+        headerLines.push(textBody);
+    }
+    const baseHeader = headerLines.join('\n').trim();
+
+    const directImage = message?.message?.imageMessage;
+    const targetImage = quotedMsg?.imageMessage || directImage;
+
+    if (targetImage) {
+        const buffer = await downloadMediaBuffer(targetImage, 'image');
+        const mediaCaption = targetImage.caption ? `\n\n${targetImage.caption}` : '';
         return {
             image: buffer,
-            caption: quotedMsg.imageMessage.caption
-                ? `${header}\n\n${quotedMsg.imageMessage.caption}`
-                : header
+            caption: `${baseHeader}${mediaCaption}`.trim()
         };
     }
 
     if (quotedMsg?.videoMessage) {
         const buffer = await downloadMediaBuffer(quotedMsg.videoMessage, 'video');
+        const mediaCaption = quotedMsg.videoMessage.caption ? `\n\n${quotedMsg.videoMessage.caption}` : '';
         return {
             video: buffer,
             mimetype: quotedMsg.videoMessage.mimetype || 'video/mp4',
-            caption: quotedMsg.videoMessage.caption
-                ? `${header}\n\n${quotedMsg.videoMessage.caption}`
-                : header
+            caption: `${baseHeader}${mediaCaption}`.trim()
         };
     }
 
@@ -146,20 +203,55 @@ async function buildBroadcastContent(quotedMsg, textBody) {
     }
 
     if (!textBody) return null;
-    return { text: header };
+
+    const defaultImg = getFallbackBroadcastImage();
+    if (defaultImg) {
+        return {
+            image: defaultImg,
+            caption: baseHeader
+        };
+    }
+
+    return { text: baseHeader };
+}
+
+function formatProgressText(scope, processed, total, sentCount, failedCount, statusLabel = 'Sending...', done = false) {
+    const pct = total > 0 ? Math.round((processed / total) * 100) : 100;
+    const bar = buildProgressBar(pct);
+    const tag = done ? '✅ 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓 𝐃𝐎𝐍𝐄' : '📡 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓 𝐏𝐑𝐎𝐆𝐑𝐄𝐒𝐒';
+
+    return buildFrame(tag, [
+        `Status     : ${statusLabel}`,
+        `Scope      : ${scope}`,
+        `Progress   : ${bar} *${pct}%* (${processed}/${total})`,
+        `Delivered  : ${sentCount}`,
+        `Failed     : ${failedCount}`
+    ]);
+}
+
+async function updateProgressMessage(sock, chatId, progressMsg, text) {
+    if (!progressMsg?.key) return;
+    try {
+        await sock.sendMessage(chatId, {
+            text,
+            edit: progressMsg.key
+        });
+    } catch (_) {}
 }
 
 async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
     try {
         if (!sock || !chatId || !message?.key) return;
 
-        console.log(`[BROADCAST] Triggered in ${chatId} with args: "${rawArgsText}"`);
-
         const allowed = await isAuthorizedBroadcaster(sock, chatId, message);
         if (!allowed) {
             await sock.sendMessage(
                 chatId,
-                { text: '❌ Only the bot owner or sudo users can use *.broadcast*.' },
+                {
+                    text: buildFrame('🔒 𝐀𝐂𝐂𝐄𝐒𝐒 𝐃𝐄𝐍𝐈𝐄𝐃', [
+                        'Only the bot owner or sudo users can run *.broadcast*.'
+                    ])
+                },
                 { quoted: message }
             );
             return;
@@ -181,13 +273,19 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
             message.message?.videoMessage?.contextInfo?.quotedMessage ||
             null;
 
-        const payload = await buildBroadcastContent(quotedMsg, messageText);
+        const payload = await buildBroadcastContent(message, quotedMsg, messageText);
 
         if (!payload) {
             await sock.sendMessage(
                 chatId,
                 {
-                    text: '❌ Provide a broadcast message or reply to media.\n\nUsage:\n*.broadcast <message>*\n*.broadcast inboxes <message>*\n*.broadcast groups <message>*\n*.broadcast status <message>*'
+                    text: buildFrame('📡 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓 𝐔𝐒𝐀𝐆𝐄', [
+                        'Provide a message or reply to an image/media.',
+                        '*.broadcast <message>*',
+                        '*.broadcast inboxes <message>*',
+                        '*.broadcast groups <message>*',
+                        '*.broadcast status <message>*'
+                    ])
                 },
                 { quoted: message }
             );
@@ -204,17 +302,34 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
                         ? []
                         : [...targets.inboxes, ...targets.groups];
 
+        const totalSteps = chatRecipients.length + (targets.includeStatus ? 1 : 0);
+        let processed = 0;
         let sentCount = 0;
         let failedCount = 0;
+
+        const progressMsg = await sock.sendMessage(
+            chatId,
+            {
+                text: formatProgressText(scope, 0, Math.max(totalSteps, 1), 0, 0, 'Starting broadcast...', false)
+            },
+            { quoted: message }
+        );
 
         for (const jid of chatRecipients) {
             try {
                 await sock.sendMessage(jid, payload);
                 sentCount += 1;
-                await new Promise((r) => setTimeout(r, 350));
             } catch (_) {
                 failedCount += 1;
             }
+            processed += 1;
+            await updateProgressMessage(
+                sock,
+                chatId,
+                progressMsg,
+                formatProgressText(scope, processed, Math.max(totalSteps, 1), sentCount, failedCount, 'Dispatching messages...', false)
+            );
+            await new Promise((r) => setTimeout(r, 350));
         }
 
         let statusPosted = false;
@@ -225,12 +340,14 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
                 if (payload.text) {
                     await sock.sendMessage('status@broadcast', { text: payload.text }, statusOpts);
                     statusPosted = true;
+                    sentCount += 1;
                 } else if (payload.image) {
                     await sock.sendMessage('status@broadcast', {
                         image: payload.image,
                         caption: payload.caption || ''
                     }, statusOpts);
                     statusPosted = true;
+                    sentCount += 1;
                 } else if (payload.video) {
                     await sock.sendMessage('status@broadcast', {
                         video: payload.video,
@@ -238,25 +355,37 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
                         caption: payload.caption || ''
                     }, statusOpts);
                     statusPosted = true;
+                    sentCount += 1;
                 }
             } catch (stErr) {
                 console.warn('[BROADCAST] Status post failed:', stErr?.message || stErr);
                 failedCount += 1;
             }
+            processed += 1;
         }
 
-        await sock.sendMessage(
-            chatId,
-            {
-                text: `✅ *Broadcast Complete*\n• Scope: *${scope}*\n• Delivered chats: *${sentCount}*\n• Status posted: *${statusPosted ? 'Yes' : 'No'}*\n• Failed: *${failedCount}*`
-            },
-            { quoted: message }
-        );
+        const finalText = buildFrame('✅ 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄', [
+            `Scope       : ${scope}`,
+            `Progress    : ${buildProgressBar(100)} *100%* (${processed}/${Math.max(totalSteps, 1)})`,
+            `Delivered   : ${sentCount}`,
+            `Status Post : ${statusPosted ? 'Yes' : 'No'}`,
+            `Failed      : ${failedCount}`
+        ]);
+
+        if (progressMsg?.key) {
+            await updateProgressMessage(sock, chatId, progressMsg, finalText);
+        } else {
+            await sock.sendMessage(chatId, { text: finalText }, { quoted: message });
+        }
     } catch (err) {
         console.error('[BROADCAST] Error:', err?.message || err);
         await sock.sendMessage(
             chatId,
-            { text: `❌ Broadcast failed: ${err?.message || 'Unknown error'}` },
+            {
+                text: buildFrame('❌ 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓 𝐄𝐑𝐑𝐎𝐑', [
+                    err?.message || 'Broadcast failed.'
+                ])
+            },
             { quoted: message }
         );
     }
