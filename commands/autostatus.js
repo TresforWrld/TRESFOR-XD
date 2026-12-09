@@ -1,261 +1,346 @@
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/autostatus.js
+ * Description : Manages auto status viewing and auto status reactions for the
+ *               owner/sudo, processes status@broadcast updates, and formats
+ *               command output in TRESFOR-XD banner style.
+ * ============================================================================ */
+
 const fs = require('fs');
 const path = require('path');
 const isOwnerOrSudo = require('../lib/isOwner');
+const settings = require('../settings');
 
-const channelInfo = {
-    contextInfo: {
-        forwardingScore: 1,
-        isForwarded: true,
-        forwardedNewsletterMessageInfo: {
-            newsletterJid: '',
-            newsletterName: '',
-            serverMessageId: -1
-        }
-    }
-};
-
-// Path to store auto status configuration
 const configPath = path.join(__dirname, '../data/autoStatus.json');
 
-// Initialize config file if it doesn't exist
-if (!fs.existsSync(configPath)) {
-    fs.writeFileSync(configPath, JSON.stringify({ 
-        enabled: false, 
-        reactOn: false 
-    }));
+function getBrandTitle() {
+    return settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
 }
 
+function formatAutoStatusBanner(lines, headerTag = '📱 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒') {
+    const brand = getBrandTitle();
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
+}
+
+// --- Load & Save Auto Status Config ---
+function loadAutoStatusConfig() {
+    try {
+        const dirPath = path.dirname(configPath);
+        if (!fs.existsSync(dirPath)) {
+            fs.mkdirSync(dirPath, { recursive: true });
+        }
+
+        if (!fs.existsSync(configPath)) {
+            const initial = { enabled: false, reactOn: false };
+            fs.writeFileSync(configPath, JSON.stringify(initial, null, 2), 'utf8');
+            return initial;
+        }
+
+        const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        return {
+            enabled: Boolean(parsed?.enabled),
+            reactOn: Boolean(parsed?.reactOn)
+        };
+    } catch (error) {
+        console.error('[AUTOSTATUS] Config load error:', error?.message || error);
+        return { enabled: false, reactOn: false };
+    }
+}
+
+function saveAutoStatusConfig(config) {
+    const dirPath = path.dirname(configPath);
+    if (!fs.existsSync(dirPath)) {
+        fs.mkdirSync(dirPath, { recursive: true });
+    }
+    const clean = {
+        enabled: Boolean(config?.enabled),
+        reactOn: Boolean(config?.reactOn)
+    };
+    fs.writeFileSync(configPath, JSON.stringify(clean, null, 2), 'utf8');
+    return clean;
+}
+
+function resolveArgs(msg, args) {
+    if (Array.isArray(args) && args.length > 0) {
+        return args.map((a) => String(a || '').trim()).filter(Boolean);
+    }
+    const m = msg?.message || {};
+    const rawText = (
+        m.conversation ||
+        m.extendedTextMessage?.text ||
+        m.imageMessage?.caption ||
+        m.videoMessage?.caption ||
+        ''
+    ).trim();
+    if (!rawText) return [];
+    return rawText.split(/\s+/).filter(Boolean).slice(1);
+}
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// --- Auto Status Command Handler ---
 async function autoStatusCommand(sock, chatId, msg, args) {
     try {
+        if (!sock || !chatId || !msg?.key) return;
+
         const senderId = msg.key.participant || msg.key.remoteJid;
         const isOwner = await isOwnerOrSudo(senderId, sock, chatId);
-        
+
         if (!msg.key.fromMe && !isOwner) {
-            await sock.sendMessage(chatId, { 
-                text: '❌ This command can only be used by the owner!',
-                ...channelInfo
-            });
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAutoStatusBanner([
+                        '🚫 𝐎𝐰𝐧𝐞𝐫 𝐎𝐧𝐥𝐲',
+                        '𝐓𝐡𝐢𝐬 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 𝐜𝐚𝐧 𝐨𝐧𝐥𝐲 𝐛𝐞 𝐮𝐬𝐞𝐝 𝐛𝐲 𝐭𝐡𝐞 𝐨𝐰𝐧𝐞𝐫!'
+                    ], '⚠️ 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒 𝐏𝐄𝐑𝐌𝐈𝐒𝐒𝐈𝐎𝐍')
+                },
+                { quoted: msg }
+            );
             return;
         }
 
-        // Read current config
-        let config = JSON.parse(fs.readFileSync(configPath));
+        let config = loadAutoStatusConfig();
+        const cmdArgs = resolveArgs(msg, args);
 
-        // If no arguments, show current status
-        if (!args || args.length === 0) {
-            const status = config.enabled ? 'enabled' : 'disabled';
-            const reactStatus = config.reactOn ? 'enabled' : 'disabled';
-            await sock.sendMessage(chatId, { 
-                text: `🔄 *Auto Status Settings*\n\n📱 *Auto Status View:* ${status}\n💫 *Status Reactions:* ${reactStatus}\n\n*Commands:*\n.autostatus on - Enable auto status view\n.autostatus off - Disable auto status view\n.autostatus react on - Enable status reactions\n.autostatus react off - Disable status reactions`,
-                ...channelInfo
-            });
+        if (cmdArgs.length === 0) {
+            const viewLabel = config.enabled ? '𝐄𝐧𝐚𝐛𝐥𝐞𝐝' : '𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝';
+            const reactLabel = config.reactOn ? '𝐄𝐧𝐚𝐛𝐥𝐞𝐝' : '𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝';
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAutoStatusBanner([
+                        '𝐀𝐮𝐭𝐨 𝐒𝐭𝐚𝐭𝐮𝐬 𝐒𝐞𝐭𝐭𝐢𝐧𝐠𝐬',
+                        `📱 𝐀𝐮𝐭𝐨 𝐒𝐭𝐚𝐭𝐮𝐬 𝐕𝐢𝐞𝐰 : ${viewLabel}`,
+                        `💫 𝐒𝐭𝐚𝐭𝐮𝐬 𝐑𝐞𝐚𝐜𝐭𝐢𝐨𝐧𝐬 : ${reactLabel}`,
+                        '',
+                        '𝐂𝐨𝐦𝐦𝐚𝐧𝐝𝐬 :',
+                        '• *.𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐨𝐧* — 𝐄𝐧𝐚𝐛𝐥𝐞 𝐚𝐮𝐭𝐨 𝐬𝐭𝐚𝐭𝐮𝐬 𝐯𝐢𝐞𝐰',
+                        '• *.𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐨𝐟𝐟* — 𝐃𝐢𝐬𝐚𝐛𝐥𝐞 𝐚𝐮𝐭𝐨 𝐬𝐭𝐚𝐭𝐮𝐬 𝐯𝐢𝐞𝐰',
+                        '• *.𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭 𝐨𝐧* — 𝐄𝐧𝐚𝐛𝐥𝐞 𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭𝐢𝐨𝐧𝐬',
+                        '• *.𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭 𝐨𝐟𝐟* — 𝐃𝐢𝐬𝐚𝐛𝐥𝐞 𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭𝐢𝐨𝐧𝐬',
+                        '',
+                        `𝐁𝐲 : ${getBrandTitle()}`
+                    ], '📱 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒')
+                },
+                { quoted: msg }
+            );
             return;
         }
 
-        // Handle on/off commands
-        const command = args[0].toLowerCase();
-        
+        const command = cmdArgs[0].toLowerCase();
+
         if (command === 'on') {
-            config.enabled = true;
-            fs.writeFileSync(configPath, JSON.stringify(config));
-            await sock.sendMessage(chatId, { 
-                text: '✅ Auto status view has been enabled!\nBot will now automatically view all contact statuses.',
-                ...channelInfo
-            });
+            config = saveAutoStatusConfig({ ...config, enabled: true });
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAutoStatusBanner([
+                        '✅ 𝐀𝐮𝐭𝐨 𝐬𝐭𝐚𝐭𝐮𝐬 𝐯𝐢𝐞𝐰 𝐡𝐚𝐬 𝐛𝐞𝐞𝐧 𝐞𝐧𝐚𝐛𝐥𝐞𝐝!',
+                        '𝐁𝐨𝐭 𝐰𝐢𝐥𝐥 𝐧𝐨𝐰 𝐚𝐮𝐭𝐨𝐦𝐚𝐭𝐢𝐜𝐚𝐥𝐥𝐲 𝐯𝐢𝐞𝐰 𝐚𝐥𝐥 𝐜𝐨𝐧𝐭𝐚𝐜𝐭 𝐬𝐭𝐚𝐭𝐮𝐬𝐞𝐬.'
+                    ], '📱 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒')
+                },
+                { quoted: msg }
+            );
         } else if (command === 'off') {
-            config.enabled = false;
-            fs.writeFileSync(configPath, JSON.stringify(config));
-            await sock.sendMessage(chatId, { 
-                text: '❌ Auto status view has been disabled!\nBot will no longer automatically view statuses.',
-                ...channelInfo
-            });
+            config = saveAutoStatusConfig({ ...config, enabled: false });
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAutoStatusBanner([
+                        '❌ 𝐀𝐮𝐭𝐨 𝐬𝐭𝐚𝐭𝐮𝐬 𝐯𝐢𝐞𝐰 𝐡𝐚𝐬 𝐛𝐞𝐞𝐧 𝐝𝐢𝐬𝐚𝐛𝐥𝐞𝐝!',
+                        '𝐁𝐨𝐭 𝐰𝐢𝐥𝐥 𝐧𝐨 𝐥𝐨𝐧𝐠𝐞𝐫 𝐚𝐮𝐭𝐨𝐦𝐚𝐭𝐢𝐜𝐚𝐥𝐥𝐲 𝐯𝐢𝐞𝐰 𝐬𝐭𝐚𝐭𝐮𝐬𝐞𝐬.'
+                    ], '📱 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒')
+                },
+                { quoted: msg }
+            );
         } else if (command === 'react') {
-            // Handle react subcommand
-            if (!args[1]) {
-                await sock.sendMessage(chatId, { 
-                    text: '❌ Please specify on/off for reactions!\nUse: .autostatus react on/off',
-                    ...channelInfo
-                });
+            if (!cmdArgs[1]) {
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAutoStatusBanner([
+                            '❌ 𝐏𝐥𝐞𝐚𝐬𝐞 𝐬𝐩𝐞𝐜𝐢𝐟𝐲 𝐨𝐧/𝐨𝐟𝐟 𝐟𝐨𝐫 𝐫𝐞𝐚𝐜𝐭𝐢𝐨𝐧𝐬!',
+                            '𝐔𝐬𝐞 : *.𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭 𝐨𝐧/𝐨𝐟𝐟*'
+                        ], '⚠️ 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒 𝐔𝐒𝐀𝐆𝐄')
+                    },
+                    { quoted: msg }
+                );
                 return;
             }
-            
-            const reactCommand = args[1].toLowerCase();
+
+            const reactCommand = cmdArgs[1].toLowerCase();
             if (reactCommand === 'on') {
-                config.reactOn = true;
-                fs.writeFileSync(configPath, JSON.stringify(config));
-                await sock.sendMessage(chatId, { 
-                    text: '💫 Status reactions have been enabled!\nBot will now react to status updates.',
-                    ...channelInfo
-                });
+                config = saveAutoStatusConfig({ ...config, reactOn: true });
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAutoStatusBanner([
+                            '💫 𝐒𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭𝐢𝐨𝐧𝐬 𝐡𝐚𝐯𝐞 𝐛𝐞𝐞𝐧 𝐞𝐧𝐚𝐛𝐥𝐞𝐝!',
+                            '𝐁𝐨𝐭 𝐰𝐢𝐥𝐥 𝐧𝐨𝐰 𝐫𝐞𝐚𝐜𝐭 𝐭𝐨 𝐬𝐭𝐚𝐭𝐮𝐬 𝐮𝐩𝐝𝐚𝐭𝐞𝐬.'
+                        ], '📱 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒')
+                    },
+                    { quoted: msg }
+                );
             } else if (reactCommand === 'off') {
-                config.reactOn = false;
-                fs.writeFileSync(configPath, JSON.stringify(config));
-                await sock.sendMessage(chatId, { 
-                    text: '❌ Status reactions have been disabled!\nBot will no longer react to status updates.',
-                    ...channelInfo
-                });
+                config = saveAutoStatusConfig({ ...config, reactOn: false });
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAutoStatusBanner([
+                            '❌ 𝐒𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭𝐢𝐨𝐧𝐬 𝐡𝐚𝐯𝐞 𝐛𝐞𝐞𝐧 𝐝𝐢𝐬𝐚𝐛𝐥𝐞𝐝!',
+                            '𝐁𝐨𝐭 𝐰𝐢𝐥𝐥 𝐧𝐨 𝐥𝐨𝐧𝐠𝐞𝐫 𝐫𝐞𝐚𝐜𝐭 𝐭𝐨 𝐬𝐭𝐚𝐭𝐮𝐬 𝐮𝐩𝐝𝐚𝐭𝐞𝐬.'
+                        ], '📱 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒')
+                    },
+                    { quoted: msg }
+                );
             } else {
-                await sock.sendMessage(chatId, { 
-                    text: '❌ Invalid reaction command! Use: .autostatus react on/off',
-                    ...channelInfo
-                });
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAutoStatusBanner([
+                            '❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐫𝐞𝐚𝐜𝐭𝐢𝐨𝐧 𝐜𝐨𝐦𝐦𝐚𝐧𝐝!',
+                            '𝐔𝐬𝐞 : *.𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭 𝐨𝐧/𝐨𝐟𝐟*'
+                        ], '⚠️ 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒 𝐔𝐒𝐀𝐆𝐄')
+                    },
+                    { quoted: msg }
+                );
             }
         } else {
-            await sock.sendMessage(chatId, { 
-                text: '❌ Invalid command! Use:\n.autostatus on/off - Enable/disable auto status view\n.autostatus react on/off - Enable/disable status reactions',
-                ...channelInfo
-            });
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAutoStatusBanner([
+                        '❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐜𝐨𝐦𝐦𝐚𝐧𝐝!',
+                        '𝐔𝐬𝐞 :',
+                        '• *.𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐨𝐧/𝐨𝐟𝐟* — 𝐄𝐧𝐚𝐛𝐥𝐞/𝐝𝐢𝐬𝐚𝐛𝐥𝐞 𝐚𝐮𝐭𝐨 𝐬𝐭𝐚𝐭𝐮𝐬 𝐯𝐢𝐞𝐰',
+                        '• *.𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭 𝐨𝐧/𝐨𝐟𝐟* — 𝐄𝐧𝐚𝐛𝐥𝐞/𝐝𝐢𝐬𝐚𝐛𝐥𝐞 𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭𝐢𝐨𝐧𝐬'
+                    ], '⚠️ 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒 𝐔𝐒𝐀𝐆𝐄')
+                },
+                { quoted: msg }
+            );
         }
-
     } catch (error) {
-        console.error('Error in autostatus command:', error);
-        await sock.sendMessage(chatId, { 
-            text: '❌ Error occurred while managing auto status!\n' + error.message,
-            ...channelInfo
-        });
+        console.error('[AUTOSTATUS] Error in autostatus command:', error?.message || error);
+        try {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAutoStatusBanner([
+                        '❌ 𝐀𝐮𝐭𝐨 𝐒𝐭𝐚𝐭𝐮𝐬 𝐄𝐫𝐫𝐨𝐫',
+                        error?.message || '𝐄𝐫𝐫𝐨𝐫 𝐨𝐜𝐜𝐮𝐫𝐫𝐞𝐝 𝐰𝐡𝐢𝐥𝐞 𝐦𝐚𝐧𝐚𝐠𝐢𝐧𝐠 𝐚𝐮𝐭𝐨 𝐬𝐭𝐚𝐭𝐮𝐬!'
+                    ], '⚠️ 𝐀𝐔𝐓𝐎 𝐒𝐓𝐀𝐓𝐔𝐒 𝐄𝐑𝐑𝐎𝐑')
+                },
+                { quoted: msg }
+            );
+        } catch (_) {}
     }
 }
 
-// Function to check if auto status is enabled
 function isAutoStatusEnabled() {
-    try {
-        const config = JSON.parse(fs.readFileSync(configPath));
-        return config.enabled;
-    } catch (error) {
-        console.error('Error checking auto status config:', error);
-        return false;
-    }
+    return loadAutoStatusConfig().enabled;
 }
 
-// Function to check if status reactions are enabled
 function isStatusReactionEnabled() {
-    try {
-        const config = JSON.parse(fs.readFileSync(configPath));
-        return config.reactOn;
-    } catch (error) {
-        console.error('Error checking status reaction config:', error);
-        return false;
-    }
+    return loadAutoStatusConfig().reactOn;
 }
 
-// Function to react to status using proper method
+// --- React to Status Broadcast ---
 async function reactToStatus(sock, statusKey) {
     try {
-        if (!isStatusReactionEnabled()) {
-            return;
-        }
+        if (!isStatusReactionEnabled() || !sock || !statusKey?.id) return;
 
-        // Use the proper relayMessage method for status reactions
-        await sock.relayMessage(
-            'status@broadcast',
-            {
-                reactionMessage: {
-                    key: {
-                        remoteJid: 'status@broadcast',
-                        id: statusKey.id,
-                        participant: statusKey.participant || statusKey.remoteJid,
-                        fromMe: false
-                    },
-                    text: '💚'
+        const participant = statusKey.participant || statusKey.remoteJid;
+        if (typeof sock.relayMessage === 'function') {
+            await sock.relayMessage(
+                'status@broadcast',
+                {
+                    reactionMessage: {
+                        key: {
+                            remoteJid: 'status@broadcast',
+                            id: statusKey.id,
+                            participant,
+                            fromMe: false
+                        },
+                        text: '💚'
+                    }
+                },
+                {
+                    messageId: statusKey.id,
+                    statusJidList: ['status@broadcast', participant].filter(Boolean)
                 }
-            },
-            {
-                messageId: statusKey.id,
-                statusJidList: [statusKey.remoteJid, statusKey.participant || statusKey.remoteJid]
-            }
-        );
-        
-        // Removed success log - only keep errors
+            );
+        }
     } catch (error) {
-        console.error('❌ Error reacting to status:', error.message);
+        console.error('[AUTOSTATUS] Error reacting to status:', error?.message || error);
     }
 }
 
-// Function to handle status updates
+function extractStatusKey(status) {
+    if (!status || typeof status !== 'object') return null;
+
+    if (Array.isArray(status.messages) && status.messages.length > 0) {
+        const msg = status.messages[0];
+        if (msg?.key?.remoteJid === 'status@broadcast') {
+            return msg.key;
+        }
+    }
+
+    if (status?.key?.remoteJid === 'status@broadcast') {
+        return status.key;
+    }
+
+    if (status?.reaction?.key?.remoteJid === 'status@broadcast') {
+        return status.reaction.key;
+    }
+
+    return null;
+}
+
+// --- Status Update Handler ---
 async function handleStatusUpdate(sock, status) {
     try {
-        if (!isAutoStatusEnabled()) {
-            return;
-        }
+        if (!isAutoStatusEnabled() || !sock) return;
 
-        // Add delay to prevent rate limiting
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        const statusKey = extractStatusKey(status);
+        if (!statusKey) return;
 
-        // Handle status from messages.upsert
-        if (status.messages && status.messages.length > 0) {
-            const msg = status.messages[0];
-            if (msg.key && msg.key.remoteJid === 'status@broadcast') {
-                try {
-                    await sock.readMessages([msg.key]);
-                    const sender = msg.key.participant || msg.key.remoteJid;
-                    
-                    // React to status if enabled
-                    await reactToStatus(sock, msg.key);
-                    
-                    // Removed success log - only keep errors
-                } catch (err) {
-                    if (err.message?.includes('rate-overlimit')) {
-                        console.log('⚠️ Rate limit hit, waiting before retrying...');
-                        await new Promise(resolve => setTimeout(resolve, 2000));
-                        await sock.readMessages([msg.key]);
-                    } else {
-                        throw err;
-                    }
-                }
-                return;
-            }
-        }
+        await sleep(1000);
 
-        // Handle direct status updates
-        if (status.key && status.key.remoteJid === 'status@broadcast') {
+        if (typeof sock.readMessages === 'function') {
             try {
-                await sock.readMessages([status.key]);
-                const sender = status.key.participant || status.key.remoteJid;
-                
-                // React to status if enabled
-                await reactToStatus(sock, status.key);
-                
-                // Removed success log - only keep errors
+                await sock.readMessages([statusKey]);
             } catch (err) {
-                if (err.message?.includes('rate-overlimit')) {
-                    console.log('⚠️ Rate limit hit, waiting before retrying...');
-                    await new Promise(resolve => setTimeout(resolve, 2000));
-                    await sock.readMessages([status.key]);
+                if (err?.message && err.message.includes('rate-overlimit')) {
+                    console.warn('[AUTOSTATUS] Rate limit hit, waiting before retrying...');
+                    await sleep(2000);
+                    await sock.readMessages([statusKey]);
                 } else {
                     throw err;
                 }
             }
-            return;
         }
 
-        // Handle status in reactions
-        if (status.reaction && status.reaction.key.remoteJid === 'status@broadcast') {
-            try {
-                await sock.readMessages([status.reaction.key]);
-                const sender = status.reaction.key.participant || status.reaction.key.remoteJid;
-                
-                // React to status if enabled
-                await reactToStatus(sock, status.reaction.key);
-                
-                // Removed success log - only keep errors
-            } catch (err) {
-                if (err.message?.includes('rate-overlimit')) {
-                    console.log('⚠️ Rate limit hit, waiting before retrying...');
-                    await new Promise(resolve => setTimeout(resolve, 2000));
-                    await sock.readMessages([status.reaction.key]);
-                } else {
-                    throw err;
-                }
-            }
-            return;
-        }
-
+        await reactToStatus(sock, statusKey);
     } catch (error) {
-        console.error('❌ Error in auto status view:', error.message);
+        console.error('[AUTOSTATUS] Error in auto status view:', error?.message || error);
     }
 }
 
 module.exports = {
     autoStatusCommand,
     handleStatusUpdate
-}; 
+};
