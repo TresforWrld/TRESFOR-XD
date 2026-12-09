@@ -2,10 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/song.js
- * Description : Searches YouTube tracks, shows 1/2/3 format selection (MP3
- *               Audio, Audio File/Doc, Voice Note PTT), validates audio bytes
- *               for WhatsApp playback, and formats output in TRESFOR-XD
- *               banner style.
+ * Description : Searches YouTube tracks, renders a bold 🎶 NOW QUEUED card
+ *               with song details and music emojis, handles 1/2/3 format
+ *               selection, and delivers validated WhatsApp audio/voice notes.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -44,6 +43,32 @@ function formatSongBanner(lines, headerTag = '🎶 𝐌𝐔𝐒𝐈𝐂 𝐒𝐓
 ┗━━━━━━━━━━━━━❥❥❥
 
 ${body}
+
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
+}
+
+function formatNowQueuedCard(video) {
+	const brand = getBrandTitle();
+	const title = video?.title || 'Unknown Title';
+	const artist = video?.author?.name || 'YouTube Artist';
+	const duration = video?.timestamp || 'N/A';
+
+	return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ 🎶 𝐍𝐎𝐖 𝐐𝐔𝐄𝐔𝐄𝐃 🎵
+┗━━━━━━━━━━━━━❥❥❥
+
+🎼 *${title}* 🎶
+🎤 *${artist}* 🎵
+⏱ *${duration}* 🎼
+
+🎶 *1 · 🎧 𝐀𝐮𝐝𝐢𝐨 𝐌𝐏𝟑*
+🎵 *2 · 📁 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 / 𝐃𝐨𝐜*
+🎼 *3 · 🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐍𝐨𝐭𝐞 (𝐏𝐓𝐓)*
+
+🎧 *𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 (𝟑 𝐦𝐢𝐧𝐬)* 🎶
 
 🚘 ❄️🌹${brand}🌹❄️
 `.trim();
@@ -553,10 +578,10 @@ async function handleSongReply(sock, chatId, message) {
 		if (choice === '1') {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞',
-					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
-					'🎧 𝐌𝐏𝟑 𝐚𝐮𝐝𝐢𝐨 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰...',
+					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
+					`🎼 𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`⏱ 𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
+					'🎧 𝐌𝐏𝟑 𝐚𝐮𝐝𝐢𝐨 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰... 🎵',
 					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
 				], '🎧 𝐀𝐔𝐃𝐈𝐎 𝐏𝐋𝐀𝐘𝐄𝐑')
 			}, { quoted: message });
@@ -574,10 +599,10 @@ async function handleSongReply(sock, chatId, message) {
 		if (choice === '2') {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞',
-					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`𝐅𝐢𝐥𝐞         : ${audioInfo.fileName}`,
-					'📁 𝐀𝐮𝐝𝐢𝐨 𝐟𝐢𝐥𝐞 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰...',
+					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
+					`🎼 𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`📁 𝐅𝐢𝐥𝐞         : ${audioInfo.fileName}`,
+					'💿 𝐀𝐮𝐝𝐢𝐨 𝐟𝐢𝐥𝐞 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰... 🎵',
 					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
 				], '💿 𝐌𝐔𝐒𝐈𝐂 𝐕𝐀𝐔𝐋𝐓')
 			}, { quoted: message });
@@ -594,10 +619,10 @@ async function handleSongReply(sock, chatId, message) {
 		if (choice === '3') {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞',
-					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
-					audioInfo.ptt ? '🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐧𝐨𝐭𝐞 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰...' : '🎧 𝐏𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰...',
+					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
+					`🎼 𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`⏱ 𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
+					audioInfo.ptt ? '🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐧𝐨𝐭𝐞 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰... 🎵' : '🎧 𝐏𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰... 🎵',
 					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
 				], '🎙️ 𝐕𝐎𝐈𝐂𝐄 𝐍𝐎𝐓𝐄')
 			}, { quoted: message });
@@ -614,7 +639,7 @@ async function handleSongReply(sock, chatId, message) {
 	} catch (err) {
 		console.error(`[SONG] Selection ${choice} failed:`, err?.message || err);
 
-		const errorLines = ['❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝'];
+		const errorLines = ['❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝 🎵'];
 		if (err?.message && err.message.includes('blocked')) {
 			errorLines.push('𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐛𝐥𝐨𝐜𝐤𝐞𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐫𝐞𝐠𝐢𝐨𝐧 𝐨𝐫 𝐛𝐲 𝐫𝐞𝐬𝐭𝐫𝐢𝐜𝐭𝐢𝐨𝐧𝐬.');
 		} else if (err?.response?.status === 451 || err?.status === 451) {
@@ -666,8 +691,8 @@ async function songCommand(sock, chatId, message) {
 		if (!query) {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'⚠️ 𝐔𝐬𝐚𝐠𝐞 : *.𝐬𝐨𝐧𝐠 <𝐭𝐢𝐭𝐥𝐞 𝐨𝐫 𝐘𝐨𝐮𝐓𝐮𝐛𝐞 𝐥𝐢𝐧𝐤>*',
-					'𝐄𝐱𝐚𝐦𝐩𝐥𝐞 : *.𝐬𝐨𝐧𝐠 𝐬𝐡𝐚𝐩𝐞 𝐨𝐟 𝐲𝐨𝐮*'
+					'⚠️ 𝐔𝐬𝐚𝐠𝐞 : *.𝐬𝐨𝐧𝐠 <𝐭𝐢𝐭𝐥𝐞 𝐨𝐫 𝐘𝐨𝐮𝐓𝐮𝐛𝐞 𝐥𝐢𝐧𝐤>* 🎶',
+					'𝐄𝐱𝐚𝐦𝐩𝐥𝐞 : *.𝐬𝐨𝐧𝐠 𝐬𝐡𝐚𝐩𝐞 𝐨𝐟 𝐲𝐨𝐮* 🎵'
 				], '🎶 𝐌𝐔𝐒𝐈𝐂 𝐒𝐓𝐔𝐃𝐈𝐎')
 			}, { quoted: message });
 			return;
@@ -681,7 +706,7 @@ async function songCommand(sock, chatId, message) {
 			if (!search || !Array.isArray(search.videos) || !search.videos.length) {
 				await sock.sendMessage(chatId, {
 					text: formatSongBanner([
-						'❌ 𝐍𝐨 𝐓𝐫𝐚𝐜𝐤𝐬 𝐅𝐨𝐮𝐧𝐝',
+						'❌ 𝐍𝐨 𝐓𝐫𝐚𝐜𝐤𝐬 𝐅𝐨𝐮𝐧𝐝 🎵',
 						`𝐐𝐮𝐞𝐫𝐲 : ${query}`
 					], '🎶 𝐌𝐔𝐒𝐈𝐂 𝐒𝐓𝐔𝐃𝐈𝐎')
 				}, { quoted: message });
@@ -700,14 +725,7 @@ async function songCommand(sock, chatId, message) {
 			}
 		}
 
-		const menuText = formatSongBanner([
-			`♪ 𝐓𝐫𝐚𝐜𝐤 : ${video.title || 'Unknown Title'}`,
-			`⏱ 𝐋𝐞𝐧𝐠𝐭𝐡 : ${video.timestamp || 'N/A'}`,
-			'𝟏 · 🎧 𝐀𝐮𝐝𝐢𝐨 𝐌𝐏𝟑',
-			'𝟐 · 📁 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 / 𝐃𝐨𝐜',
-			'𝟑 · 🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐍𝐨𝐭𝐞 (𝐏𝐓𝐓)',
-			'𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 (𝟑 𝐦𝐢𝐧𝐬)'
-		], '🎶 𝐍𝐎𝐖 𝐐𝐔𝐄𝐔𝐄𝐃');
+		const menuText = formatNowQueuedCard(video);
 
 		let sentMenu = null;
 		if (video.thumbnail) {
@@ -742,7 +760,7 @@ async function songCommand(sock, chatId, message) {
 		try {
 			await sock.sendMessage(chatId, {
 				text: formatSongBanner([
-					'❌ 𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐩𝐫𝐨𝐜𝐞𝐬𝐬 𝐲𝐨𝐮𝐫 𝐬𝐨𝐧𝐠 𝐫𝐞𝐪𝐮𝐞𝐬𝐭.',
+					'❌ 𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐩𝐫𝐨𝐜𝐞𝐬𝐬 𝐲𝐨𝐮𝐫 𝐬𝐨𝐧𝐠 𝐫𝐞𝐪𝐮𝐞𝐬𝐭. 🎵',
 					'𝐏𝐥𝐞𝐚𝐬𝐞 𝐭𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐬𝐡𝐨𝐫𝐭𝐥𝐲.'
 				], '⚠️ 𝐏𝐋𝐀𝐘𝐄𝐑 𝐄𝐑𝐑𝐎𝐑')
 			}, { quoted: message });
