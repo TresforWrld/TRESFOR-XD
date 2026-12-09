@@ -1,219 +1,260 @@
-/**
- * Knight Bot - A WhatsApp Bot
- * Autotyping Command - Shows fake typing status
- */
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/autotyping.js
+ * Description : Manages per-bot autotyping toggle state and displays fake
+ *               typing presence indicators for messages and commands in
+ *               TRESFOR-XD banner style.
+ * ============================================================================ */
 
 const fs = require('fs');
 const path = require('path');
 const isOwnerOrSudo = require('../lib/isOwner');
+const settings = require('../settings');
 
-// Path to store the configuration
 const configPath = path.join(__dirname, '..', 'data', 'autotyping.json');
 
-// Initialize configuration file if it doesn't exist
-function initConfig() {
-    if (!fs.existsSync(configPath)) {
-        fs.writeFileSync(configPath, JSON.stringify({ enabled: false }, null, 2));
-    }
-    return JSON.parse(fs.readFileSync(configPath));
+function getBrandTitle() {
+    return settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
 }
 
-// Toggle autotyping feature
+function formatAutotypingBanner(lines, headerTag = '⌨️ 𝐀𝐔𝐓𝐎𝐓𝐘𝐏𝐈𝐍𝐆') {
+    const brand = getBrandTitle();
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
+}
+
+// --- Initialize or Read Autotyping Config ---
+function initConfig() {
+    try {
+        const dirPath = path.dirname(configPath);
+        if (!fs.existsSync(dirPath)) {
+            fs.mkdirSync(dirPath, { recursive: true });
+        }
+
+        if (!fs.existsSync(configPath)) {
+            const initial = { enabled: false };
+            fs.writeFileSync(configPath, JSON.stringify(initial, null, 2), 'utf8');
+            return initial;
+        }
+
+        const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        return {
+            enabled: Boolean(parsed?.enabled)
+        };
+    } catch (error) {
+        console.error('[AUTOTYPING] Config init/read error:', error?.message || error);
+        return { enabled: false };
+    }
+}
+
+function saveConfig(config) {
+    const dirPath = path.dirname(configPath);
+    if (!fs.existsSync(dirPath)) {
+        fs.mkdirSync(dirPath, { recursive: true });
+    }
+    fs.writeFileSync(configPath, JSON.stringify({ enabled: Boolean(config?.enabled) }, null, 2), 'utf8');
+}
+
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function extractCommandArgs(message) {
+    const m = message?.message || {};
+    const rawText = (
+        m.conversation ||
+        m.extendedTextMessage?.text ||
+        m.imageMessage?.caption ||
+        m.videoMessage?.caption ||
+        ''
+    ).trim();
+
+    if (!rawText) return [];
+    const parts = rawText.split(/\s+/).filter(Boolean);
+    return parts.slice(1);
+}
+
+// --- Toggle Autotyping Command Handler ---
 async function autotypingCommand(sock, chatId, message) {
     try {
+        if (!sock || !chatId || !message?.key) return;
+
         const senderId = message.key.participant || message.key.remoteJid;
         const isOwner = await isOwnerOrSudo(senderId, sock, chatId);
-        
+
         if (!message.key.fromMe && !isOwner) {
-            await sock.sendMessage(chatId, {
-                text: '❌ This command is only available for the owner!',
-                contextInfo: {
-                    forwardingScore: 1,
-                    isForwarded: true,
-                    forwardedNewsletterMessageInfo: {
-                        newsletterJid: '',
-                        newsletterName: 'TRESFOR-XD',
-                        serverMessageId: -1
-                    }
-                }
-            });
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAutotypingBanner([
+                        '🚫 𝐎𝐰𝐧𝐞𝐫 𝐎𝐧𝐥𝐲',
+                        '𝐓𝐡𝐢𝐬 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 𝐢𝐬 𝐨𝐧𝐥𝐲 𝐚𝐯𝐚𝐢𝐥𝐚𝐛𝐥𝐞 𝐟𝐨𝐫 𝐭𝐡𝐞 𝐨𝐰𝐧𝐞𝐫!'
+                    ], '⚠️ 𝐀𝐔𝐓𝐎𝐓𝐘𝐏𝐈𝐍𝐆 𝐏𝐄𝐑𝐌𝐈𝐒𝐒𝐈𝐎𝐍')
+                },
+                { quoted: message }
+            );
             return;
         }
 
-        // Get command arguments
-        const args = message.message?.conversation?.trim().split(' ').slice(1) || 
-                    message.message?.extendedTextMessage?.text?.trim().split(' ').slice(1) || 
-                    [];
-        
-        // Initialize or read config
+        const args = extractCommandArgs(message);
         const config = initConfig();
-        
-        // Toggle based on argument or toggle current state if no argument
+
         if (args.length > 0) {
-            const action = args[0].toLowerCase();
+            const action = String(args[0] || '').toLowerCase();
             if (action === 'on' || action === 'enable') {
                 config.enabled = true;
             } else if (action === 'off' || action === 'disable') {
                 config.enabled = false;
             } else {
-                await sock.sendMessage(chatId, {
-                    text: '❌ Invalid option! Use: .autotyping on/off',
-                    contextInfo: {
-                        forwardingScore: 1,
-                        isForwarded: true,
-                        forwardedNewsletterMessageInfo: {
-                            newsletterJid: '',
-                            newsletterName: '',
-                            serverMessageId: -1
-                        }
-                    }
-                });
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAutotypingBanner([
+                            '❌ 𝐈𝐧𝐯𝐚𝐥𝐢𝐝 𝐎𝐩𝐭𝐢𝐨𝐧',
+                            '𝐔𝐬𝐞 : *.𝐚𝐮𝐭𝐨𝐭𝐲𝐩𝐢𝐧𝐠 𝐨𝐧/𝐨𝐟𝐟*'
+                        ], '⚠️ 𝐀𝐔𝐓𝐎𝐓𝐘𝐏𝐈𝐍𝐆 𝐔𝐒𝐀𝐆𝐄')
+                    },
+                    { quoted: message }
+                );
                 return;
             }
         } else {
-            // Toggle current state
             config.enabled = !config.enabled;
         }
-        
-        // Save updated configuration
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-        
-        // Send confirmation message
-        await sock.sendMessage(chatId, {
-            text: `✅ Auto-typing has been ${config.enabled ? 'enabled' : 'disabled'}!`,
-            contextInfo: {
-                forwardingScore: 1,
-                isForwarded: true,
-                forwardedNewsletterMessageInfo: {
-                    newsletterJid: '',
-                    newsletterName: '',
-                    serverMessageId: -1
-                }
-            }
-        });
-        
+
+        saveConfig(config);
+
+        await sock.sendMessage(
+            chatId,
+            {
+                text: formatAutotypingBanner([
+                    `✅ 𝐀𝐮𝐭𝐨-𝐭𝐲𝐩𝐢𝐧𝐠 𝐡𝐚𝐬 𝐛𝐞𝐞𝐧 *${config.enabled ? '𝐞𝐧𝐚𝐛𝐥𝐞𝐝' : '𝐝𝐢𝐬𝐚𝐛𝐥𝐞𝐝'}*!`,
+                    `𝐁𝐲 : ${getBrandTitle()}`
+                ], '⌨️ 𝐀𝐔𝐓𝐎𝐓𝐘𝐏𝐈𝐍𝐆')
+            },
+            { quoted: message }
+        );
     } catch (error) {
-        console.error('Error in autotyping command:', error);
-        await sock.sendMessage(chatId, {
-            text: '❌ Error processing command!',
-            contextInfo: {
-                forwardingScore: 1,
-                isForwarded: true,
-                forwardedNewsletterMessageInfo: {
-                    newsletterJid: '',
-                    newsletterName: '',
-                    serverMessageId: -1
-                }
-            }
-        });
+        console.error('[AUTOTYPING] Error in autotyping command:', error?.message || error);
+        try {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatAutotypingBanner([
+                        '❌ 𝐂𝐨𝐦𝐦𝐚𝐧𝐝 𝐄𝐫𝐫𝐨𝐫',
+                        '𝐄𝐫𝐫𝐨𝐫 𝐩𝐫𝐨𝐜𝐞𝐬𝐬𝐢𝐧𝐠 𝐜𝐨𝐦𝐦𝐚𝐧𝐝!'
+                    ], '⚠️ 𝐀𝐔𝐓𝐎𝐓𝐘𝐏𝐈𝐍𝐆 𝐄𝐑𝐑𝐎𝐑')
+                },
+                { quoted: message }
+            );
+        } catch (_) {}
     }
 }
 
-// Function to check if autotyping is enabled
+// --- Check Autotyping State ---
 function isAutotypingEnabled() {
     try {
         const config = initConfig();
-        return config.enabled;
+        return Boolean(config?.enabled);
     } catch (error) {
-        console.error('Error checking autotyping status:', error);
+        console.error('[AUTOTYPING] Error checking status:', error?.message || error);
         return false;
     }
 }
 
-// Function to handle autotyping for regular messages
-async function handleAutotypingForMessage(sock, chatId, userMessage) {
-    if (isAutotypingEnabled()) {
-        try {
-            // First subscribe to presence updates for this chat
+// --- Fake Typing For Regular Messages ---
+async function handleAutotypingForMessage(sock, chatId, userMessage = '') {
+    if (!isAutotypingEnabled()) return false;
+    if (!sock || !chatId) return false;
+
+    try {
+        if (typeof sock.presenceSubscribe === 'function') {
             await sock.presenceSubscribe(chatId);
-            
-            // Send available status first
-            await sock.sendPresenceUpdate('available', chatId);
-            await new Promise(resolve => setTimeout(resolve, 500));
-            
-            // Then send the composing status
-            await sock.sendPresenceUpdate('composing', chatId);
-            
-            // Simulate typing time based on message length with increased minimum time
-            const typingDelay = Math.max(3000, Math.min(8000, userMessage.length * 150));
-            await new Promise(resolve => setTimeout(resolve, typingDelay));
-            
-            // Send composing again to ensure it stays visible
-            await sock.sendPresenceUpdate('composing', chatId);
-            await new Promise(resolve => setTimeout(resolve, 1500));
-            
-            // Finally send paused status
-            await sock.sendPresenceUpdate('paused', chatId);
-            
-            return true; // Indicates typing was shown
-        } catch (error) {
-            console.error('❌ Error sending typing indicator:', error);
-            return false; // Indicates typing failed
         }
+
+        if (typeof sock.sendPresenceUpdate === 'function') {
+            await sock.sendPresenceUpdate('available', chatId);
+            await sleep(500);
+
+            await sock.sendPresenceUpdate('composing', chatId);
+            const msgLen = typeof userMessage === 'string' ? userMessage.length : 20;
+            const typingDelay = Math.max(3000, Math.min(8000, msgLen * 150));
+            await sleep(typingDelay);
+
+            await sock.sendPresenceUpdate('composing', chatId);
+            await sleep(1500);
+
+            await sock.sendPresenceUpdate('paused', chatId);
+        }
+
+        return true;
+    } catch (error) {
+        console.error('[AUTOTYPING] Error sending typing indicator:', error?.message || error);
+        return false;
     }
-    return false; // Autotyping is disabled
 }
 
-// Function to handle autotyping for commands - BEFORE command execution (not used anymore)
+// --- Fake Typing For Commands (Before Execution) ---
 async function handleAutotypingForCommand(sock, chatId) {
-    if (isAutotypingEnabled()) {
-        try {
-            // First subscribe to presence updates for this chat
+    if (!isAutotypingEnabled()) return false;
+    if (!sock || !chatId) return false;
+
+    try {
+        if (typeof sock.presenceSubscribe === 'function') {
             await sock.presenceSubscribe(chatId);
-            
-            // Send available status first
-            await sock.sendPresenceUpdate('available', chatId);
-            await new Promise(resolve => setTimeout(resolve, 500));
-            
-            // Then send the composing status
-            await sock.sendPresenceUpdate('composing', chatId);
-            
-            // Keep typing indicator active for commands with increased duration
-            const commandTypingDelay = 3000;
-            await new Promise(resolve => setTimeout(resolve, commandTypingDelay));
-            
-            // Send composing again to ensure it stays visible
-            await sock.sendPresenceUpdate('composing', chatId);
-            await new Promise(resolve => setTimeout(resolve, 1500));
-            
-            // Finally send paused status
-            await sock.sendPresenceUpdate('paused', chatId);
-            
-            return true; // Indicates typing was shown
-        } catch (error) {
-            console.error('❌ Error sending command typing indicator:', error);
-            return false; // Indicates typing failed
         }
+
+        if (typeof sock.sendPresenceUpdate === 'function') {
+            await sock.sendPresenceUpdate('available', chatId);
+            await sleep(500);
+
+            await sock.sendPresenceUpdate('composing', chatId);
+            await sleep(3000);
+
+            await sock.sendPresenceUpdate('composing', chatId);
+            await sleep(1500);
+
+            await sock.sendPresenceUpdate('paused', chatId);
+        }
+
+        return true;
+    } catch (error) {
+        console.error('[AUTOTYPING] Error sending command typing indicator:', error?.message || error);
+        return false;
     }
-    return false; // Autotyping is disabled
 }
 
-// Function to show typing status AFTER command execution
+// --- Brief Typing Status After Command Execution ---
 async function showTypingAfterCommand(sock, chatId) {
-    if (isAutotypingEnabled()) {
-        try {
-            // This function runs after the command has been executed and response sent
-            // So we just need to show a brief typing indicator
-            
-            // Subscribe to presence updates
+    if (!isAutotypingEnabled()) return false;
+    if (!sock || !chatId) return false;
+
+    try {
+        if (typeof sock.presenceSubscribe === 'function') {
             await sock.presenceSubscribe(chatId);
-            
-            // Show typing status briefly
-            await sock.sendPresenceUpdate('composing', chatId);
-            
-            // Keep typing visible for a short time
-            await new Promise(resolve => setTimeout(resolve, 1000));
-            
-            // Then pause
-            await sock.sendPresenceUpdate('paused', chatId);
-            
-            return true;
-        } catch (error) {
-            console.error('❌ Error sending post-command typing indicator:', error);
-            return false;
         }
+
+        if (typeof sock.sendPresenceUpdate === 'function') {
+            await sock.sendPresenceUpdate('composing', chatId);
+            await sleep(1000);
+            await sock.sendPresenceUpdate('paused', chatId);
+        }
+
+        return true;
+    } catch (error) {
+        console.error('[AUTOTYPING] Error sending post-command typing indicator:', error?.message || error);
+        return false;
     }
-    return false; // Autotyping is disabled
 }
 
 module.exports = {
