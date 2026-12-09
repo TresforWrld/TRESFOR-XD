@@ -3,7 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : index.js
  * Description : Initializes the WhatsApp Baileys socket, pairing/auth state,
- *               event listeners, memory guards, and TRESFOR-XD banners.
+ *               event listeners, memory guards, mini-bot session restoration,
+ *               and TRESFOR-XD banners.
  * ============================================================================ */
 
 require('./settings');
@@ -31,6 +32,9 @@ const { handleMessages, handleGroupParticipantUpdate, handleStatus } = require('
 const { smsg } = require('./lib/myfunc');
 const store = require('./lib/lightweight_store');
 const settings = require('./settings');
+const { restoreAllMiniSessions, attachMiniBotRouter } = require('./lib/miniBotManager');
+
+let miniSessionsRestored = false;
 
 function getBrandTitle() {
     return global.botname || settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
@@ -109,6 +113,39 @@ const question = (promptText) => {
     return Promise.resolve(settings.ownerNumber || phoneNumber);
 };
 
+async function processUpsertOnSocket(targetSock, chatUpdate) {
+    const messages = Array.isArray(chatUpdate?.messages) ? chatUpdate.messages : [];
+    const mek = messages[0];
+    if (!mek?.message || !mek?.key) return;
+
+    if (Object.keys(mek.message)[0] === 'ephemeralMessage') {
+        mek.message = mek.message.ephemeralMessage.message;
+    }
+
+    if (mek.key.remoteJid === 'status@broadcast') {
+        await handleStatus(targetSock, chatUpdate);
+        return;
+    }
+
+    if (!targetSock.public && !mek.key.fromMe && chatUpdate.type === 'notify') {
+        const isGroup = String(mek.key.remoteJid || '').endsWith('@g.us');
+        if (!isGroup) return;
+    }
+
+    const msgId = String(mek.key.id || '');
+    if (msgId.startsWith('BAE5') && msgId.length === 16) return;
+
+    if (targetSock?.msgRetryCounterCache && typeof targetSock.msgRetryCounterCache.clear === 'function') {
+        targetSock.msgRetryCounterCache.clear();
+    }
+
+    try {
+        await handleMessages(targetSock, chatUpdate, true);
+    } catch (err) {
+        console.error('[HANDLE_MESSAGES ERROR]:', err?.message || err);
+    }
+}
+
 // --- Start TRESFOR-XD WhatsApp Socket ---
 async function startXeonBotInc() {
     try {
@@ -156,37 +193,7 @@ async function startXeonBotInc() {
         // Single unified messages.upsert handler (no duplicate error reply on handled commands)
         sock.ev.on('messages.upsert', async (chatUpdate) => {
             try {
-                const messages = Array.isArray(chatUpdate?.messages) ? chatUpdate.messages : [];
-                const mek = messages[0];
-                if (!mek?.message || !mek?.key) return;
-
-                if (Object.keys(mek.message)[0] === 'ephemeralMessage') {
-                    mek.message = mek.message.ephemeralMessage.message;
-                }
-
-                if (mek.key.remoteJid === 'status@broadcast') {
-                    await handleStatus(sock, chatUpdate);
-                    return;
-                }
-
-                if (!sock.public && !mek.key.fromMe && chatUpdate.type === 'notify') {
-                    const isGroup = String(mek.key.remoteJid || '').endsWith('@g.us');
-                    if (!isGroup) return;
-                }
-
-                const msgId = String(mek.key.id || '');
-                if (msgId.startsWith('BAE5') && msgId.length === 16) return;
-
-                if (sock?.msgRetryCounterCache && typeof sock.msgRetryCounterCache.clear === 'function') {
-                    sock.msgRetryCounterCache.clear();
-                }
-
-                try {
-                    await handleMessages(sock, chatUpdate, true);
-                } catch (err) {
-                    // Log to console without sending an extra chat error message
-                    console.error('[HANDLE_MESSAGES ERROR]:', err?.message || err);
-                }
+                await processUpsertOnSocket(sock, chatUpdate);
             } catch (err) {
                 console.error('[MESSAGES.UPSERT ERROR]:', err?.message || err);
             }
@@ -307,6 +314,25 @@ async function startXeonBotInc() {
             if (connection === 'open') {
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
 
+                if (!miniSessionsRestored) {
+                    miniSessionsRestored = true;
+                    restoreAllMiniSessions((miniSock, phone) => {
+                        miniSock.public = true;
+                        miniSock.decodeJid = sock.decodeJid;
+                        miniSock.getName = sock.getName;
+                        miniSock.serializeM = (m) => smsg(miniSock, m, store);
+
+                        attachMiniBotRouter(miniSock, phone, async (mSock, singleMsg) => {
+                            await processUpsertOnSocket(mSock, {
+                                messages: [singleMsg],
+                                type: 'notify'
+                            });
+                        });
+                    }).catch((err) => {
+                        console.error('[MINIBOT RESTORE ERROR]:', err?.message || err);
+                    });
+                }
+
                 try {
                     const botNumber = String(sock.user?.id || '').split(':')[0] + '@s.whatsapp.net';
                     if (botNumber && botNumber !== '@s.whatsapp.net') {
@@ -342,7 +368,7 @@ async function startXeonBotInc() {
 
                 if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
                     try {
-                        if (existsSync('./session')) {
+                        if (fs.existsSync('./session')) {
                             fs.rmSync('./session', { recursive: true, force: true });
                             console.log(chalk.yellow('Session folder deleted. Please re-authenticate.'));
                         }
