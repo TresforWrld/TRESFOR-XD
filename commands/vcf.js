@@ -2,8 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/vcf.js
- * Description : Exports all group participants with names and phone numbers
- *               into a downloadable .vcf (vCard) file for easy saving.
+ * Description : Exports group participants into a downloadable .vcf (vCard)
+ *               file using their actual names, or their phone number as-is
+ *               when no name is available.
  * ============================================================================ */
 
 const settings = require('../settings');
@@ -19,6 +20,41 @@ function sanitizeVcardValue(val) {
 function formatInternationalPhone(jidOrPhone) {
     const digits = String(jidOrPhone || '').split('@')[0].replace(/\D+/g, '');
     return digits ? `+${digits}` : '';
+}
+
+function lookupContactName(sock, participant, digits) {
+    const directName = sanitizeVcardValue(
+        participant?.notify ||
+        participant?.verifiedName ||
+        participant?.name ||
+        ''
+    );
+    if (directName) return directName;
+
+    const candidateKeys = [
+        participant?.id,
+        participant?.jid,
+        participant?.lid,
+        participant?.phoneNumber,
+        digits ? `${digits}@s.whatsapp.net` : ''
+    ].filter(Boolean);
+
+    const stores = [
+        sock?.contacts,
+        sock?.store?.contacts
+    ].filter(Boolean);
+
+    for (const store of stores) {
+        for (const key of candidateKeys) {
+            const entry = typeof store.get === 'function' ? store.get(key) : store[key];
+            const cachedName = sanitizeVcardValue(
+                entry?.name || entry?.notify || entry?.verifiedName || ''
+            );
+            if (cachedName) return cachedName;
+        }
+    }
+
+    return '';
 }
 
 async function vcfCommand(sock, chatId, message) {
@@ -56,22 +92,22 @@ async function vcfCommand(sock, chatId, message) {
 
         for (let i = 0; i < participants.length; i++) {
             const p = participants[i];
-            const rawId = p?.phoneNumber || p?.id || '';
+            const rawId = p?.phoneNumber || p?.jid || p?.id || '';
             const digits = String(rawId).split('@')[0].replace(/\D+/g, '');
             if (!digits || digits.length < 6) continue;
 
-            // Skip @lid internal IDs that don't represent real dialable phone numbers
-            if (String(p?.id || '').endsWith('@lid') && !p?.phoneNumber) continue;
+            // Skip @lid internal IDs that don't have a real phone number
+            if (String(p?.id || '').endsWith('@lid') && !p?.phoneNumber && !p?.jid) continue;
 
             const intlPhone = formatInternationalPhone(digits);
-            const pushName = sanitizeVcardValue(p?.notify || p?.name || `Member ${i + 1}`);
-            const fullName = sanitizeVcardValue(`${pushName} (${groupName})`);
+            const contactName = lookupContactName(sock, p, digits);
+            const displayLabel = contactName || intlPhone;
 
             const card = [
                 'BEGIN:VCARD',
                 'VERSION:3.0',
-                `FN:${fullName}`,
-                `N:${fullName};;;;`,
+                `FN:${displayLabel}`,
+                `N:${displayLabel};;;;`,
                 `ORG:${groupName}`,
                 `TEL;TYPE=CELL,VOICE,WA:${intlPhone}`,
                 'END:VCARD'
@@ -85,7 +121,7 @@ async function vcfCommand(sock, chatId, message) {
             await sock.sendMessage(
                 chatId,
                 {
-                    text: '⚠️ Could not extract phone numbers from group participants (some accounts may use hidden LIDs).'
+                    text: '⚠️ Could not extract phone numbers from group participants.'
                 },
                 { quoted: message }
             );
