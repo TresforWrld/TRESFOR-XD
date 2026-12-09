@@ -32,7 +32,7 @@ const { handleMessages, handleGroupParticipantUpdate, handleStatus } = require('
 const { smsg } = require('./lib/myfunc');
 const store = require('./lib/lightweight_store');
 const settings = require('./settings');
-const { restoreAllMiniSessions, attachMiniBotRouter } = require('./lib/miniBotManager');
+const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotManager');
 
 let miniSessionsRestored = false;
 
@@ -113,6 +113,14 @@ const question = (promptText) => {
     return Promise.resolve(settings.ownerNumber || phoneNumber);
 };
 
+function decorateMiniSocket(miniSock, mainSock) {
+    if (!miniSock) return;
+    miniSock.public = true;
+    if (mainSock?.decodeJid) miniSock.decodeJid = mainSock.decodeJid;
+    if (mainSock?.getName) miniSock.getName = mainSock.getName;
+    miniSock.serializeM = (m) => smsg(miniSock, m, store);
+}
+
 async function processUpsertOnSocket(targetSock, chatUpdate) {
     const messages = Array.isArray(chatUpdate?.messages) ? chatUpdate.messages : [];
     const mek = messages[0];
@@ -127,7 +135,7 @@ async function processUpsertOnSocket(targetSock, chatUpdate) {
         return;
     }
 
-    if (!targetSock.public && !mek.key.fromMe && chatUpdate.type === 'notify') {
+    if (targetSock.public === false && !mek.key.fromMe && chatUpdate.type === 'notify') {
         const isGroup = String(mek.key.remoteJid || '').endsWith('@g.us');
         if (!isGroup) return;
     }
@@ -145,6 +153,14 @@ async function processUpsertOnSocket(targetSock, chatUpdate) {
         console.error('[HANDLE_MESSAGES ERROR]:', err?.message || err);
     }
 }
+
+setMessageHandler(async (mSock, singleMsg, meta = {}) => {
+    decorateMiniSocket(mSock, global.__mainWhatsAppSock);
+    await processUpsertOnSocket(mSock, {
+        messages: [singleMsg],
+        type: meta?.upsertType || 'notify'
+    });
+});
 
 // --- Start TRESFOR-XD WhatsApp Socket ---
 async function startXeonBotInc() {
@@ -184,6 +200,7 @@ async function startXeonBotInc() {
         });
 
         sock.public = true;
+        global.__mainWhatsAppSock = sock;
         sock.ev.on('creds.update', saveCreds);
 
         try {
@@ -316,18 +333,8 @@ async function startXeonBotInc() {
 
                 if (!miniSessionsRestored) {
                     miniSessionsRestored = true;
-                    restoreAllMiniSessions((miniSock, phone) => {
-                        miniSock.public = true;
-                        miniSock.decodeJid = sock.decodeJid;
-                        miniSock.getName = sock.getName;
-                        miniSock.serializeM = (m) => smsg(miniSock, m, store);
-
-                        attachMiniBotRouter(miniSock, phone, async (mSock, singleMsg) => {
-                            await processUpsertOnSocket(mSock, {
-                                messages: [singleMsg],
-                                type: 'notify'
-                            });
-                        });
+                    restoreAllMiniSessions((miniSock) => {
+                        decorateMiniSocket(miniSock, sock);
                     }).catch((err) => {
                         console.error('[MINIBOT RESTORE ERROR]:', err?.message || err);
                     });
