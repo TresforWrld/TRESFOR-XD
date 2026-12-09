@@ -3,14 +3,28 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/info.js
  * Description : Beginner-friendly guide explaining what a WhatsApp bot is,
- *               what TRESFOR-XD is (loaded from README.md), and GitHub
- *               profile/ranking details with CAT timestamps.
+ *               what TRESFOR-XD is, how TRESFOR-XD works with feature
+ *               examples, GitHub stats/ranking, and silent group hidetag.
  * ============================================================================ */
 
 const fs = require('fs');
 const path = require('path');
 const settings = require('../settings');
 const { formatCatTime } = require('../lib/time');
+
+function cleanReadmeText(raw) {
+    return String(raw || '')
+        // Strip HTML tags and attributes (such as <div align="center"> or comments)
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+        // Strip Markdown images, links, headings, and formatting symbols
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/^#+\s*/gm, '')
+        .replace(/[*_`~>-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
 
 function loadReadmeSummary() {
     const candidates = [
@@ -23,13 +37,13 @@ function loadReadmeSummary() {
         try {
             if (fs.existsSync(filePath)) {
                 const raw = fs.readFileSync(filePath, 'utf8');
-                const lines = raw
-                    .split(/\r?\n/)
-                    .map((line) => line.replace(/^#+\s*/, '').replace(/[*_`>-]+/g, '').trim())
-                    .filter((line) => line.length > 15 && !/^https?:\/\//i.test(line));
+                const sentences = cleanReadmeText(raw)
+                    .split(/(?<=[.!?])\s+/)
+                    .map((s) => s.trim())
+                    .filter((s) => s.length > 20 && !/^https?:\/\//i.test(s));
 
-                if (lines.length) {
-                    return lines.slice(0, 3).join(' ');
+                if (sentences.length) {
+                    return sentences.slice(0, 2).join(' ');
                 }
             }
         } catch (err) {
@@ -37,7 +51,19 @@ function loadReadmeSummary() {
         }
     }
 
-    return 'TRESFOR-XD is an automated WhatsApp bot built by TresforWrld (ANICADE Tech) to help groups and communities with moderation, utilities, media tools, games, and chat automation.';
+    return 'TRESFOR-XD is an open-source, multi-device WhatsApp automation bot built under the TRESFOR-WRLD project by Tresfor Zulu (ANICADE Tech), featuring over 400 commands for automation, group moderation, media tools, and interactive utilities.';
+}
+
+async function getGroupMentions(sock, chatId) {
+    if (!chatId || !String(chatId).endsWith('@g.us')) return [];
+    try {
+        const metadata = await sock.groupMetadata(chatId);
+        const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
+        return participants.map((p) => p?.id).filter(Boolean);
+    } catch (err) {
+        console.error('[INFO] Failed fetching group metadata for hidetag:', err?.message || err);
+        return [];
+    }
 }
 
 async function infoCommand(sock, chatId, message) {
@@ -45,49 +71,57 @@ async function infoCommand(sock, chatId, message) {
         if (!sock || !chatId || !message?.key) return;
 
         const botName = settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
-        const version = settings?.version || '2.0';
-        const owner = settings?.botOwner || '𝐓𝐫𝐞𝐬𝐟𝐨𝐫𝐖𝐫𝐥𝐝';
         const prefix = settings?.prefix || '.';
 
         const readmeSummary = loadReadmeSummary();
         const githubProfile = settings?.githubProfile || 'https://github.com/TresforWrld';
         const githubRepoUrl = settings?.githubRepo || 'https://github.com/TresforWrld/TRESFOR-XD';
-        const repoCount = settings?.githubRepos || 'Not publicly indexed (check GitHub profile)';
-        const commitCount = settings?.githubCommits || 'Not publicly indexed (check GitHub profile)';
-        const githubRank = settings?.githubRank || 'Active Open-Source Creator (10★ on TRESFOR-XD, GPL-3.0)';
+        const repoCount = settings?.githubRepos || '91';
+        const commitCount = settings?.githubCommits || '2,236';
+        const starCount = settings?.githubStars || '59';
+        const githubRank = settings?.githubRank || '#5 on Top 256 GitHub Committers in Zambia';
 
         const infoText = `
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ ❄️🌹${botName}🌹❄️
-┃ ℹ️ 𝐁𝐄𝐆𝐈𝐍𝐍𝐄𝐑 𝐆𝐔𝐈𝐃𝐄 & 𝐈𝐍𝐅𝐎
+┃ ℹ️ 𝐁𝐎𝐓 𝐈𝐍𝐅𝐎
 ┗━━━━━━━━━━━━━❥❥❥
 
 ✩ 𝐖𝐡𝐚𝐭 𝐈𝐬 𝐚 𝐖𝐡𝐚𝐭𝐬𝐀𝐩𝐩 𝐁𝐨𝐭?
-✩ Think of a WhatsApp bot like a helpful digital assistant running 24/7 on a server.
-✩ Instead of a human typing every reply, the bot watches for messages starting with a prefix like "${prefix}" (for example, ${prefix}help or ${prefix}info) and runs automatic actions or replies.
+✩ Think of a WhatsApp bot as an automated program connected to a WhatsApp account that listens for commands starting with a prefix like "${prefix}" (such as ${prefix}help or ${prefix}info) and runs tasks or replies automatically.
+✩ Built on Node.js / multi-device WhatsApp tooling, it can be forked on GitHub and hosted on cloud panels or servers using pairing code or QR linking.
 
 ━━━━━━━━━━━━━━━━━━━━
 
-✩ 𝐖𝐡𝐚𝐭 𝐈𝐬 ${botName}? (𝐅𝐫𝐨𝐦 𝐑𝐄𝐀𝐃𝐌𝐄.𝐦𝐝)
+✩ 𝐖𝐡𝐚𝐭 𝐈𝐬 ${botName}?
 ✩ ${readmeSummary}
-✩ Version : ${version} | Owner : ${owner}
+
+━━━━━━━━━━━━━━━━━━━━
+
+✩ 𝐇𝐨𝐰 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃 𝐖𝐨𝐫𝐤𝐬
+✩ Commands & Prefix: Send messages starting with ${prefix} to trigger specific tools, games, or admin actions.
+✩ Feature Examples:
+✩ • Group & Community Admin: ${prefix}add, ${prefix}kick, ${prefix}mute, ${prefix}warn, ${prefix}antilink, ${prefix}hidetag
+✩ • Media & Utilities: ${prefix}sticker, ${prefix}play, ${prefix}calc, ${prefix}qr, ${prefix}shorten, ${prefix}vv
+✩ • Interactive Games & Economy: ${prefix}connect4, ${prefix}aviator, ${prefix}waifu, ${prefix}harem, ${prefix}wallet
 
 ━━━━━━━━━━━━━━━━━━━━
 
 ✩ 𝐆𝐢𝐭𝐇𝐮𝐛 𝐏𝐫𝐨𝐟𝐢𝐥𝐞 & 𝐑𝐚𝐧𝐤𝐢𝐧𝐠
+✩ Creator : Tresfor Zulu / TresforWrld (ANICADE Tech)
 ✩ Profile : ${githubProfile}
 ✩ Repo    : ${githubRepoUrl}
 ✩ Repos   : ${repoCount}
 ✩ Commits : ${commitCount}
+✩ Stars   : ${starCount}
 ✩ Rank    : ${githubRank}
-✩ Note    : Public search results do not show live commit or total repository counters for TresforWrld, so exact numbers can be set in settings.js or viewed directly on GitHub.
 
 ━━━━━━━━━━━━━━━━━━━━
 
-✩ 𝐇𝐨𝐰 𝐭𝐨 𝐆𝐞𝐭 𝐒𝐭𝐚𝐫𝐭𝐞𝐝 (𝐅𝐨𝐫 𝐁𝐞𝐠𝐢𝐧𝐧𝐞𝐫𝐬)
-✩ 1. Type ${prefix}help to see every command organized by category.
-✩ 2. Type ${prefix}ping or ${prefix}alive to check that the bot is online.
-✩ 3. Only try admin commands (like ${prefix}add, ${prefix}kick, or ${prefix}mute) in groups where both you and the bot are admins.
+✩ 𝐇𝐨𝐰 𝐭𝐨 𝐆𝐞𝐭 𝐒𝐭𝐚𝐫𝐭𝐞𝐝
+✩ 1. Type ${prefix}help to browse all active commands by category.
+✩ 2. Type ${prefix}ping or ${prefix}alive to verify the bot is online.
+✩ 3. Use admin commands in groups where both you and the bot have admin privileges.
 
 ━━━━━━━━━━━━━━━━━━━━
 
@@ -98,9 +132,14 @@ async function infoCommand(sock, chatId, message) {
 🚘 ❄️🌹${botName}🌹❄️
 `.trim();
 
+        const mentions = await getGroupMentions(sock, chatId);
+
         await sock.sendMessage(
             chatId,
-            { text: infoText },
+            {
+                text: infoText,
+                ...(mentions.length ? { mentions } : {})
+            },
             { quoted: message }
         );
     } catch (err) {
