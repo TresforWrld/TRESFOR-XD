@@ -4,7 +4,8 @@
  * File        : commands/broadcast.js
  * Description : Broadcasts text or attached images across DMs, groups, and
  *               WhatsApp status with live editing progress %, stop control,
- *               interactive target selection, and silent admin @all tagging.
+ *               interactive target selection, silent admin @all tagging,
+ *               and automatic relay to active mini-bot sessions.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -13,6 +14,7 @@ const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const isOwnerOrSudo = require('../lib/isOwner');
 const settings = require('../settings');
 const { getBrandName, formatCard, formatError } = require('../lib/uiFormat');
+const { broadcastToMiniBots } = require('../lib/miniBotManager');
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const INCOMING_DM_FILE = path.join(DATA_DIR, 'incoming_dm_users.json');
@@ -166,7 +168,6 @@ function getAllKnownDmJids(sock, incomingOnly = false) {
         ...rawChats
     ]);
 
-    // Put people who have sent DMs before first so they are prioritized
     const incomingSet = new Set(incomingFiltered);
     return [
         ...incomingFiltered,
@@ -223,6 +224,12 @@ async function collectTargets(sock, scope = 'default') {
         groups: [],
         includeStatus: true
     };
+}
+
+function getRelayTextFromPayload(payload, fallbackText = '') {
+    if (payload?.text) return payload.text;
+    if (payload?.caption) return payload.caption;
+    return fallbackText || 'Broadcast update from TRESFOR-XD';
 }
 
 async function buildBroadcastContent(message, quotedMsg, textBody) {
@@ -322,7 +329,17 @@ async function sendToSingleTarget(sock, jid, payload, groupMeta) {
     await sock.sendMessage(jid, payload);
 }
 
-function formatProgressText(scopeLabel, processed, total, sentCount, failedCount, statusLabel = 'Sending...', done = false, stopped = false) {
+function formatProgressText(
+    scopeLabel,
+    processed,
+    total,
+    sentCount,
+    failedCount,
+    statusLabel = 'Sending...',
+    done = false,
+    stopped = false,
+    miniSummary = null
+) {
     const safeTotal = Math.max(total, 1);
     const pct = Math.round((processed / safeTotal) * 100);
     const bar = buildProgressBar(pct);
@@ -339,6 +356,11 @@ function formatProgressText(scopeLabel, processed, total, sentCount, failedCount
         `Delivered  : ${sentCount}`,
         `Failed     : ${failedCount}`
     ];
+
+    if (miniSummary) {
+        lines.push(`Mini Bots  : ${miniSummary.activeBotsUsed} active`);
+        lines.push(`Mini Groups: ${miniSummary.deliveredGroups} sent`);
+    }
 
     if (!done && !stopped) {
         lines.push('Stop       : Reply *stop* or run *.broadcast stop*');
@@ -357,7 +379,7 @@ async function updateProgressMessage(sock, chatId, progressMsg, text) {
     } catch (_) {}
 }
 
-async function executeBroadcastRun(sock, chatId, message, scopeLabel, chatRecipients, includeStatus, payload) {
+async function executeBroadcastRun(sock, chatId, message, scopeLabel, chatRecipients, includeStatus, payload, rawText = '') {
     const session = { stopRequested: false };
     activeBroadcastSessions.set(chatId, session);
 
@@ -434,6 +456,16 @@ async function executeBroadcastRun(sock, chatId, message, scopeLabel, chatRecipi
             processed += 1;
         }
 
+        let miniSummary = { activeBotsUsed: 0, deliveredGroups: 0 };
+        if (!wasStopped) {
+            try {
+                const relayText = getRelayTextFromPayload(payload, rawText);
+                miniSummary = await broadcastToMiniBots(relayText, { perGroupDelayMs: 1200 });
+            } catch (miniErr) {
+                console.warn('[BROADCAST] Mini-bot relay warning:', miniErr?.message || miniErr);
+            }
+        }
+
         const finalText = formatProgressText(
             scopeLabel,
             processed,
@@ -442,7 +474,8 @@ async function executeBroadcastRun(sock, chatId, message, scopeLabel, chatRecipi
             failedCount,
             wasStopped ? 'Stopped by sender' : `Finished (Status: ${statusPosted ? 'Yes' : 'No'})`,
             !wasStopped,
-            wasStopped
+            wasStopped,
+            miniSummary
         );
 
         if (progressMsg?.key) {
@@ -556,7 +589,16 @@ async function handleBroadcastSelectionReply(sock, chatId, message) {
         }
 
         const chatRecipients = selectedItems.map((it) => it.jid);
-        await executeBroadcastRun(sock, chatId, message, `selected (${chatRecipients.length})`, chatRecipients, false, payload);
+        await executeBroadcastRun(
+            sock,
+            chatId,
+            message,
+            `selected (${chatRecipients.length})`,
+            chatRecipients,
+            false,
+            payload,
+            picker.messageText || ''
+        );
         return true;
     } catch (err) {
         console.error('[BROADCAST] Selection reply error:', err?.message || err);
@@ -715,7 +757,8 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
             targets.scopeLabel,
             [...targets.inboxes, ...targets.groups],
             targets.includeStatus,
-            payload
+            payload,
+            messageText
         );
     } catch (err) {
         console.error('[BROADCAST] Error:', err?.message || err);
