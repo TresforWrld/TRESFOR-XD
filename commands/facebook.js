@@ -104,72 +104,77 @@ function extractDownloadUrl(data) {
     return null;
 }
 
-// --- Request Facebook Media Using Exact Query Format ---
+// --- Request Facebook Media With Endpoint Fallback on 5xx ---
 async function requestFacebookMedia(facebookUrl) {
     const apiKey = getServiceApiKey();
-    const requestUrl =
-        `${SERVICE_BASE_URL}/api/download/facebook` +
-        `?apikey=${encodeURIComponent(apiKey)}` +
-        `&url=${encodeURIComponent(facebookUrl)}`;
+    const encKey = encodeURIComponent(apiKey);
+    const encUrl = encodeURIComponent(facebookUrl);
 
-    const maxAttempts = 2;
+    const endpoints = [
+        `${SERVICE_BASE_URL}/api/download/facebook?apikey=${encKey}&url=${encUrl}`,
+        `${SERVICE_BASE_URL}/api/download?apikey=${encKey}&type=mp4&url=${encUrl}`
+    ];
+
     let lastError = null;
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        try {
-            const response = await axios.get(requestUrl, {
-                responseType: "arraybuffer",
-                timeout: API_TIMEOUT_MS,
-                maxContentLength: MAX_VIDEO_BYTES,
-                maxBodyLength: MAX_VIDEO_BYTES,
-                headers: {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                    "Accept": "application/json, text/plain, */*"
-                }
-            });
-
-            const rawBuffer = Buffer.from(response.data);
-            if (!rawBuffer.length) {
-                throw new Error("Empty response received.");
-            }
-
-            const contentType = String(response.headers?.["content-type"] || "").toLowerCase();
-            if (contentType.startsWith("video/") || contentType.includes("application/octet-stream")) {
-                return { directBuffer: rawBuffer, downloadUrl: null };
-            }
-
-            const textBody = rawBuffer.toString("utf8").trim();
-            let parsed = null;
+    for (const requestUrl of endpoints) {
+        const maxAttempts = 2;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
-                parsed = JSON.parse(textBody);
-            } catch (_) {
-                const plainUrl = extractDownloadUrl(textBody);
-                if (plainUrl) {
-                    return { directBuffer: null, downloadUrl: plainUrl };
+                const response = await axios.get(requestUrl, {
+                    responseType: "arraybuffer",
+                    timeout: API_TIMEOUT_MS,
+                    maxContentLength: MAX_VIDEO_BYTES,
+                    maxBodyLength: MAX_VIDEO_BYTES,
+                    headers: {
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                        "Accept": "application/json, text/plain, */*"
+                    }
+                });
+
+                const rawBuffer = Buffer.from(response.data);
+                if (!rawBuffer.length) {
+                    throw new Error("Empty response received.");
                 }
-                throw new Error("Invalid response format.");
-            }
 
-            if (parsed?.success === false || parsed?.status === false) {
-                throw new Error("Could not retrieve this video.");
-            }
+                const contentType = String(response.headers?.["content-type"] || "").toLowerCase();
+                if (contentType.startsWith("video/") || contentType.includes("application/octet-stream")) {
+                    return { directBuffer: rawBuffer, downloadUrl: null };
+                }
 
-            const resultPayload = parsed?.result ?? parsed?.data ?? parsed;
-            const extractedUrl = extractDownloadUrl(resultPayload);
+                const textBody = rawBuffer.toString("utf8").trim();
+                let parsed = null;
+                try {
+                    parsed = JSON.parse(textBody);
+                } catch (_) {
+                    const plainUrl = extractDownloadUrl(textBody);
+                    if (plainUrl) {
+                        return { directBuffer: null, downloadUrl: plainUrl };
+                    }
+                    throw new Error("Invalid response format.");
+                }
 
-            if (extractedUrl) {
-                return { directBuffer: null, downloadUrl: extractedUrl };
-            }
+                if (parsed?.success === false || parsed?.status === false) {
+                    throw new Error("Could not retrieve this video.");
+                }
 
-            throw new Error("No downloadable video found.");
-        } catch (err) {
-            lastError = err;
-            const status = err?.response?.status;
-            if (status >= 500 && attempt < maxAttempts) {
-                await sleep(RETRY_5XX_DELAY_MS);
-                continue;
+                const resultPayload = parsed?.result ?? parsed?.data ?? parsed;
+                const extractedUrl = extractDownloadUrl(resultPayload);
+
+                if (extractedUrl) {
+                    return { directBuffer: null, downloadUrl: extractedUrl };
+                }
+
+                throw new Error("No downloadable video found.");
+            } catch (err) {
+                lastError = err;
+                const status = err?.response?.status;
+                if (status >= 500 && attempt < maxAttempts) {
+                    await sleep(RETRY_5XX_DELAY_MS);
+                    continue;
+                }
+                break;
             }
-            break;
         }
     }
 
