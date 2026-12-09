@@ -1,0 +1,298 @@
+/**
+ * TRESFOR-XD - Mini-Bot Session & Broadcast Relay Manager
+ * Handles user pairing codes, session refresh, live active/linked tracking,
+ * and forwarding main-bot broadcasts to active mini-bot groups.
+ * Author: Tresfor Wrld (ANICADE Tech)
+ */
+
+const fs = require('fs');
+const path = require('path');
+const pino = require('pino');
+const {
+    default: makeWASocket,
+    useMultiFileAuthState,
+    fetchLatestBaileysVersion,
+    DisconnectReason,
+    delay
+} = require('@whiskeysockets/baileys');
+
+const ROOT_DIR = process.cwd();
+const SESSIONS_ROOT = path.join(ROOT_DIR, 'data', 'mini_sessions');
+const REGISTRY_FILE = path.join(ROOT_DIR, 'data', 'mini_sessions.json');
+
+// Live sockets keyed by normalized phone digits
+const activeMiniSockets = new Map();
+// Live health status keyed by normalized phone digits
+const miniRuntimeStatus = new Map();
+
+let messageHandlerCallback = null;
+
+function formatMiniBanner(lines) {
+    const body = lines.map((line) => `✩ ${line}`).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
+
+function normalizePhone(raw = '') {
+    return String(raw || '').replace(/[^\d]/g, '');
+}
+
+function ensureDirs() {
+    if (!fs.existsSync(path.join(ROOT_DIR, 'data'))) {
+        fs.mkdirSync(path.join(ROOT_DIR, 'data'), { recursive: true });
+    }
+    if (!fs.existsSync(SESSIONS_ROOT)) {
+        fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
+    }
+}
+
+function loadRegistry() {
+    ensureDirs();
+    try {
+        if (!fs.existsSync(REGISTRY_FILE)) return {};
+        const parsed = JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf8'));
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+function saveRegistry(registry) {
+    ensureDirs();
+    fs.writeFileSync(REGISTRY_FILE, JSON.stringify(registry, null, 2));
+}
+
+function setMessageHandler(fn) {
+    messageHandlerCallback = typeof fn === 'function' ? fn : null;
+}
+
+function isSocketActive(phone) {
+    const sock = activeMiniSockets.get(phone);
+    if (!sock) return false;
+    const isOpen = sock?.ws?.isOpen ?? sock?.ws?.readyState === 1 ?? true;
+    return Boolean(sock?.user?.id && isOpen);
+}
+
+function getMiniBotPanelSummary() {
+    const registry = loadRegistry();
+    const phones = Object.keys(registry);
+
+    let activeCount = 0;
+    const entries = phones.map((phone) => {
+        const meta = registry[phone] || {};
+        const runtime = miniRuntimeStatus.get(phone) || {};
+        const live = isSocketActive(phone);
+        if (live) activeCount++;
+
+        const stateLabel = live
+            ? '🟢 𝐀𝐜𝐭𝐢𝐯𝐞'
+            : runtime.needsRefresh
+                ? '🟡 𝐍𝐞𝐞𝐝𝐬 𝐑𝐞𝐟𝐫𝐞𝐬𝐡'
+                : '🔴 𝐎𝐟𝐟𝐥𝐢𝐧𝐞';
+
+        return `${phone} — ${stateLabel} (${meta.ownerJid ? `@${String(meta.ownerJid).split('@')[0]}` : '𝐒𝐞𝐥𝐟'})`;
+    });
+
+    return {
+        totalLinked: phones.length,
+        activeCount,
+        inactiveCount: Math.max(0, phones.length - activeCount),
+        entries
+    };
+}
+
+async function startMiniSession(phone, options = {}) {
+    const cleanPhone = normalizePhone(phone);
+    if (!cleanPhone || cleanPhone.length < 7 || cleanPhone.length > 15) {
+        throw new Error('Invalid phone number. Use international format without + or spaces.');
+    }
+
+    ensureDirs();
+    const registry = loadRegistry();
+    const sessionDir = path.join(SESSIONS_ROOT, cleanPhone);
+
+    if (options.wipeAuth && fs.existsSync(sessionDir)) {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
+    }
+    if (!fs.existsSync(sessionDir)) {
+        fs.mkdirSync(sessionDir, { recursive: true });
+    }
+
+    const existingSock = activeMiniSockets.get(cleanPhone);
+    if (existingSock) {
+        try { existingSock.end(undefined); } catch {}
+        activeMiniSockets.delete(cleanPhone);
+    }
+
+    registry[cleanPhone] = {
+        ...(registry[cleanPhone] || {}),
+        phone: cleanPhone,
+        ownerJid: options.ownerJid || registry[cleanPhone]?.ownerJid || `${cleanPhone}@s.whatsapp.net`,
+        linkedAt: registry[cleanPhone]?.linkedAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+    };
+    saveRegistry(registry);
+
+    miniRuntimeStatus.set(cleanPhone, {
+        status: 'connecting',
+        needsRefresh: false,
+        lastUpdated: Date.now()
+    });
+
+    const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
+    const { version } = await fetchLatestBaileysVersion();
+
+    const miniSock = makeWASocket({
+        version,
+        logger: pino({ level: 'silent' }),
+        printQRInTerminal: false,
+        auth: state,
+        browser: ['TRESFOR-XD', 'Chrome', '2.0.0']
+    });
+
+    activeMiniSockets.set(cleanPhone, miniSock);
+    miniSock.ev.on('creds.update', saveCreds);
+
+    miniSock.ev.on('connection.update', async (update) => {
+        const { connection, lastDisconnect } = update;
+
+        if (connection === 'open') {
+            miniRuntimeStatus.set(cleanPhone, {
+                status: 'active',
+                needsRefresh: false,
+                lastUpdated: Date.now()
+            });
+            const currentReg = loadRegistry();
+            if (currentReg[cleanPhone]) {
+                currentReg[cleanPhone].jid = miniSock.user?.id || currentReg[cleanPhone].jid;
+                currentReg[cleanPhone].lastConnectedAt = new Date().toISOString();
+                saveRegistry(currentReg);
+            }
+            console.log(`[MINIBOT] Session active for ${cleanPhone}`);
+        } else if (connection === 'close') {
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            const loggedOut = statusCode === DisconnectReason.loggedOut;
+
+            activeMiniSockets.delete(cleanPhone);
+            miniRuntimeStatus.set(cleanPhone, {
+                status: loggedOut ? 'logged_out' : 'closed',
+                needsRefresh: loggedOut,
+                lastUpdated: Date.now()
+            });
+
+            if (!loggedOut && !options.noAutoReconnect) {
+                setTimeout(() => {
+                    startMiniSession(cleanPhone, { ownerJid: registry[cleanPhone]?.ownerJid }).catch((e) => {
+                        console.error(`[MINIBOT] Reconnect failed for ${cleanPhone}:`, e?.message || e);
+                    });
+                }, 4000);
+            }
+        }
+    });
+
+    if (messageHandlerCallback) {
+        miniSock.ev.on('messages.upsert', async (m) => {
+            try {
+                await messageHandlerCallback(miniSock, m, { isMiniBot: true, miniPhone: cleanPhone });
+            } catch (err) {
+                console.error(`[MINIBOT:${cleanPhone}] Message handler error:`, err?.message || err);
+            }
+        });
+    }
+
+    let pairingCode = null;
+    if (options.requestCode && !miniSock.authState?.creds?.registered) {
+        await delay(1500);
+        pairingCode = await miniSock.requestPairingCode(cleanPhone);
+    }
+
+    return { phone: cleanPhone, pairingCode, sock: miniSock };
+}
+
+async function restoreAllMiniSessions() {
+    const registry = loadRegistry();
+    const phones = Object.keys(registry);
+    for (const phone of phones) {
+        try {
+            await startMiniSession(phone, {
+                ownerJid: registry[phone]?.ownerJid,
+                requestCode: false
+            });
+            await delay(800);
+        } catch (err) {
+            console.error(`[MINIBOT] Failed to restore session ${phone}:`, err?.message || err);
+        }
+    }
+}
+
+async function refreshMiniSession(phone) {
+    const cleanPhone = normalizePhone(phone);
+    const registry = loadRegistry();
+    if (!registry[cleanPhone]) {
+        throw new Error(`No linked mini session found for ${cleanPhone}. Use .pair ${cleanPhone} first.`);
+    }
+
+    const runtime = miniRuntimeStatus.get(cleanPhone);
+    const needsFreshCode = Boolean(runtime?.needsRefresh);
+    return await startMiniSession(cleanPhone, {
+        ownerJid: registry[cleanPhone]?.ownerJid,
+        requestCode: needsFreshCode,
+        wipeAuth: false
+    });
+}
+
+async function broadcastToMiniBots(broadcastText, options = {}) {
+    const registry = loadRegistry();
+    const phones = Object.keys(registry);
+    let deliveredGroups = 0;
+    let activeBotsUsed = 0;
+
+    for (const phone of phones) {
+        const miniSock = activeMiniSockets.get(phone);
+        if (!isSocketActive(phone) || !miniSock) continue;
+
+        activeBotsUsed++;
+        try {
+            const groupsObj = await miniSock.groupFetchAllParticipating();
+            const groupIds = Object.keys(groupsObj || {}).filter((id) => id.endsWith('@g.us'));
+
+            for (const gid of groupIds) {
+                try {
+                    await miniSock.sendMessage(gid, {
+                        text: formatMiniBanner([
+                            '📢 𝐌𝐈𝐍𝐈-𝐁𝐎𝐓 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓',
+                            String(broadcastText || '')
+                        ])
+                    });
+                    deliveredGroups++;
+                    await delay(options.perGroupDelayMs || 1200);
+                } catch (err) {
+                    console.error(`[MINIBOT:${phone}] Broadcast failed in group ${gid}:`, err?.message || err);
+                }
+            }
+        } catch (err) {
+            console.error(`[MINIBOT:${phone}] Failed fetching groups for broadcast:`, err?.message || err);
+        }
+    }
+
+    return { activeBotsUsed, deliveredGroups };
+}
+
+module.exports = {
+    formatMiniBanner,
+    normalizePhone,
+    startMiniSession,
+    restoreAllMiniSessions,
+    refreshMiniSession,
+    getMiniBotPanelSummary,
+    broadcastToMiniBots,
+    setMessageHandler,
+    activeMiniSockets
+};
