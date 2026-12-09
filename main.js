@@ -162,6 +162,7 @@ const { handleWaifuClaim } = require('./commands/waifu');
 const addCommand = require('./commands/add');
 const infoCommand = require('./commands/info');
 const vcfCommand = require('./commands/vcf');
+const { recordContactName } = require('./commands/vcf');
 const {
     timeoutCommand,
     untimeoutCommand,
@@ -226,10 +227,13 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
         chatId = message.key.remoteJid;
 
+        // Cache sender pushName / JID / LID early for .vcf lookups
+        recordContactName(sock, message);
+
         // Autoread & antidelete message storage
         await handleAutoread(sock, message);
         if (message.message) {
-            storeMessage(sock, message);
+            await storeMessage(sock, message);
         }
 
         // Handle message revocation (delete-for-everyone)
