@@ -1,3 +1,13 @@
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/song.js
+ * Description : Searches YouTube tracks, shows interactive 1/2/3 format
+ *               selection (MP3 Audio, Audio File/Doc, Voice Note PTT),
+ *               converts playable audio safely, and formats output in
+ *               TRESFOR-XD banner style.
+ * ============================================================================ */
+
 const axios = require('axios');
 const yts = require('yt-search');
 const fs = require('fs');
@@ -19,17 +29,22 @@ const AXIOS_DEFAULTS = {
 	}
 };
 
+function getBrandTitle() {
+	return settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+}
+
 function formatSongBanner(lines, headerTag = '🎶 𝐌𝐔𝐒𝐈𝐂 𝐒𝐓𝐔𝐃𝐈𝐎') {
-	const body = lines.map((line) => `✩ ${line}`).join('\n');
+	const brand = getBrandTitle();
+	const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
 	return `
 ┏━━━━━━━━━━━━━❥❥❥
-┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┃ ❄️🌹${brand}🌹❄️
 ┃ ${headerTag}
 ┗━━━━━━━━━━━━━❥❥❥
 
 ${body}
 
-🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+🚘 ❄️🌹${brand}🌹❄️
 `.trim();
 }
 
@@ -296,6 +311,7 @@ function cleanupTempAudioFiles() {
 	}
 }
 
+// --- Fetch & Convert Playable Audio for Selected Mode ---
 async function resolveSongAudio(video, targetMode = 'mp3') {
 	const sources = [
 		{ name: 'Primary', run: () => getKnightBotAudio(video.url) },
@@ -321,7 +337,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 	for (const source of sources) {
 		try {
 			const res = await source.run();
-			if (res?.buffer && res.buffer.length > 0) {
+			if (res?.buffer && res.buffer.length > 512) {
 				audioResult = res;
 				break;
 			}
@@ -344,36 +360,46 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 	let finalBuffer = audioResult.buffer;
 	let finalMimetype = 'audio/mpeg';
 	let finalExtension = 'mp3';
+	let isVoiceNote = false;
 
 	if (targetMode === 'ptt') {
-		if (fileExtension !== 'ogg') {
+		if (fileExtension === 'ogg') {
+			finalMimetype = 'audio/ogg; codecs=opus';
+			finalExtension = 'ogg';
+			isVoiceNote = true;
+		} else {
 			try {
-				finalBuffer = await toAudio(audioResult.buffer, 'ogg');
-				if (!finalBuffer || finalBuffer.length === 0) {
-					throw new Error('Voice note conversion returned empty buffer');
+				const oggBuf = await toAudio(audioResult.buffer, 'ogg');
+				if (oggBuf && oggBuf.length > 512) {
+					finalBuffer = oggBuf;
+					finalMimetype = 'audio/ogg; codecs=opus';
+					finalExtension = 'ogg';
+					isVoiceNote = true;
+				} else {
+					throw new Error('OGG conversion returned empty buffer');
 				}
 			} catch (convErr) {
-				console.warn('[SONG] OGG conversion failed, falling back to MP3 PTT:', convErr?.message || convErr);
+				console.warn('[SONG] OGG conversion failed, sending playable audio fallback:', convErr?.message || convErr);
 				if (fileExtension !== 'mp3') {
-					finalBuffer = await toAudio(audioResult.buffer, fileExtension);
+					try {
+						const mp3Buf = await toAudio(audioResult.buffer, fileExtension);
+						if (mp3Buf && mp3Buf.length > 512) {
+							finalBuffer = mp3Buf;
+						}
+					} catch (_) {}
 				}
 				finalMimetype = 'audio/mpeg';
 				finalExtension = 'mp3';
+				isVoiceNote = false;
 			}
-		}
-		if (finalExtension === 'mp3' && fileExtension === 'ogg') {
-			finalMimetype = 'audio/ogg; codecs=opus';
-			finalExtension = 'ogg';
-		} else if (detectAudioFormat(finalBuffer).fileExtension === 'ogg') {
-			finalMimetype = 'audio/ogg; codecs=opus';
-			finalExtension = 'ogg';
 		}
 	} else if (fileExtension !== 'mp3') {
 		try {
-			finalBuffer = await toAudio(audioResult.buffer, fileExtension);
-			if (!finalBuffer || finalBuffer.length === 0) {
+			const mp3Buf = await toAudio(audioResult.buffer, fileExtension);
+			if (!mp3Buf || mp3Buf.length === 0) {
 				throw new Error('Conversion returned empty buffer');
 			}
+			finalBuffer = mp3Buf;
 			finalMimetype = 'audio/mpeg';
 			finalExtension = 'mp3';
 		} catch (convErr) {
@@ -390,6 +416,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 		buffer: finalBuffer,
 		mimetype: finalMimetype,
 		fileName: `${safeTitle}.${finalExtension}`,
+		ptt: isVoiceNote,
 		title,
 		duration: video.timestamp || 'N/A',
 		thumbnail: video.thumbnail || '',
@@ -440,6 +467,7 @@ function findMatchingSelection(chatId, senderId, quotedStanzaId) {
 	return null;
 }
 
+// --- Handle 1 / 2 / 3 Selection Replies ---
 async function handleSongReply(sock, chatId, message) {
 	pruneExpiredSelections();
 
@@ -465,7 +493,7 @@ async function handleSongReply(sock, chatId, message) {
 		pendingSongSelections.delete(matchedKey);
 	}
 
-	const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+	const botName = getBrandTitle();
 	const { video } = selection;
 
 	if (message?.key) {
@@ -481,32 +509,23 @@ async function handleSongReply(sock, chatId, message) {
 	try {
 		const targetMode = choice === '3' ? 'ptt' : 'mp3';
 		const audioInfo = await resolveSongAudio(video, targetMode);
-		const contextInfo = {
-			forwardingScore: 1,
-			isForwarded: true,
-			forwardedNewsletterMessageInfo: {
-				newsletterJid: '',
-				newsletterName: botName,
-				serverMessageId: -1
-			}
-		};
 
 		if (choice === '1') {
+			await sock.sendMessage(chatId, {
+				text: formatSongBanner([
+					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞',
+					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
+					'🎧 𝐌𝐏𝟑 𝐚𝐮𝐝𝐢𝐨 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰...',
+					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
+				], '🎧 𝐀𝐔𝐃𝐈𝐎 𝐏𝐋𝐀𝐘𝐄𝐑')
+			}, { quoted: message });
+
 			await sock.sendMessage(chatId, {
 				audio: audioInfo.buffer,
 				mimetype: audioInfo.mimetype,
 				fileName: audioInfo.fileName,
-				ptt: false,
-				contextInfo
-			}, { quoted: message });
-
-			await sock.sendMessage(chatId, {
-				text: formatSongBanner([
-					'🎧 𝐌𝐏𝟑 𝐀𝐮𝐝𝐢𝐨 𝐃𝐞𝐥𝐢𝐯𝐞𝐫𝐞𝐝',
-					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
-					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
-				], '🎧 𝐀𝐔𝐃𝐈𝐎 𝐏𝐋𝐀𝐘𝐄𝐑')
+				ptt: false
 			}, { quoted: message });
 
 			return true;
@@ -514,19 +533,19 @@ async function handleSongReply(sock, chatId, message) {
 
 		if (choice === '2') {
 			await sock.sendMessage(chatId, {
-				document: audioInfo.buffer,
-				mimetype: audioInfo.mimetype,
-				fileName: audioInfo.fileName,
-				contextInfo
+				text: formatSongBanner([
+					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞',
+					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`𝐅𝐢𝐥𝐞         : ${audioInfo.fileName}`,
+					'📁 𝐀𝐮𝐝𝐢𝐨 𝐟𝐢𝐥𝐞 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰...',
+					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
+				], '💿 𝐌𝐔𝐒𝐈𝐂 𝐕𝐀𝐔𝐋𝐓')
 			}, { quoted: message });
 
 			await sock.sendMessage(chatId, {
-				text: formatSongBanner([
-					'📁 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 𝐒𝐚𝐯𝐞𝐝',
-					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`𝐅𝐢𝐥𝐞         : ${audioInfo.fileName}`,
-					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
-				], '💿 𝐌𝐔𝐒𝐈𝐂 𝐕𝐀𝐔𝐋𝐓')
+				document: audioInfo.buffer,
+				mimetype: audioInfo.mimetype,
+				fileName: audioInfo.fileName
 			}, { quoted: message });
 
 			return true;
@@ -534,20 +553,20 @@ async function handleSongReply(sock, chatId, message) {
 
 		if (choice === '3') {
 			await sock.sendMessage(chatId, {
-				audio: audioInfo.buffer,
-				mimetype: audioInfo.mimetype,
-				fileName: audioInfo.fileName,
-				ptt: true,
-				contextInfo
+				text: formatSongBanner([
+					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞',
+					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
+					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
+					audioInfo.ptt ? '🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐧𝐨𝐭𝐞 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰...' : '🎧 𝐏𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰...',
+					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
+				], '🎙️ 𝐕𝐎𝐈𝐂𝐄 𝐍𝐎𝐓𝐄')
 			}, { quoted: message });
 
 			await sock.sendMessage(chatId, {
-				text: formatSongBanner([
-					'🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐍𝐨𝐭𝐞 𝐏𝐥𝐚𝐲𝐞𝐝',
-					`𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
-					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
-				], '🎙️ 𝐕𝐎𝐈𝐂𝐄 𝐍𝐎𝐓𝐄')
+				audio: audioInfo.buffer,
+				mimetype: audioInfo.mimetype,
+				fileName: audioInfo.fileName,
+				ptt: audioInfo.ptt
 			}, { quoted: message });
 
 			return true;
@@ -580,6 +599,7 @@ async function handleSongReply(sock, chatId, message) {
 	return false;
 }
 
+// --- Main Song Command Handler ---
 async function songCommand(sock, chatId, message) {
 	try {
 		if (!sock || !chatId || !message) return;
