@@ -3,8 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : main.js
  * Description : Core WhatsApp message router, command dispatcher, group event
- *               handler, status updater, waifu/trade hooks, and temp-folder
- *               ENOSPC guard.
+ *               handler, status updater, game/fun/utility hooks, and
+ *               temp-folder ENOSPC guard.
  * ============================================================================ */
 
 // 🧹 Fix for ENOSPC / temp overflow in hosted panels
@@ -159,6 +159,12 @@ const settingsCommand = require('./commands/settings');
 const soraCommand = require('./commands/sora');
 const waifuCommand = require('./commands/waifu');
 const { handleWaifuClaim } = require('./commands/waifu');
+const addCommand = require('./commands/add');
+const infoCommand = require('./commands/info');
+const { connect4Command, handleConnect4Drop } = require('./commands/connect4');
+const aviatorCommand = require('./commands/aviator');
+const { roastCommand, flipCommand } = require('./commands/funpack');
+const { calcCommand, qrCommand, shortenCommand } = require('./commands/tools');
 
 // ============================================================================
 // GLOBAL SETTINGS & FORWARDED MESSAGE CONTEXT
@@ -307,6 +313,13 @@ async function handleMessages(sock, messageUpdate, printLog) {
             if (claimed) return;
         }
 
+        // Connect Four quick column drop ("c1".."c7" or "drop 1".."drop 7")
+        if (/^(?:c|drop\s*)([1-7])$/i.test(userMessage)) {
+            const colMatch = userMessage.match(/^(?:c|drop\s*)([1-7])$/i);
+            const dropped = await handleConnect4Drop(sock, chatId, senderId, Number(colMatch[1]), message);
+            if (dropped) return;
+        }
+
         // Tic-Tac-Toe move or surrender check
         if (/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') {
             await handleTicTacToeMove(sock, chatId, senderId, userMessage);
@@ -359,7 +372,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         // ====================================================================
         // ADMIN & OWNER PERMISSION CHECKS
         // ====================================================================
-        const adminCommands = ['.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.setgdesc', '.setgname', '.setgpp'];
+        const adminCommands = ['.add', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.setgdesc', '.setgname', '.setgpp'];
         const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
 
         const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker'];
@@ -379,6 +392,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
             }
 
             if (
+                userMessage.startsWith('.add') ||
                 userMessage.startsWith('.mute') ||
                 userMessage === '.unmute' ||
                 userMessage.startsWith('.ban') ||
@@ -464,6 +478,12 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 break;
 
             // --- Group Moderation & Management ---
+            case userMessage.startsWith('.add'): {
+                const addArgs = rawText.trim().split(/\s+/).slice(1);
+                await addCommand(sock, chatId, message, addArgs);
+                commandExecuted = true;
+                break;
+            }
             case userMessage.startsWith('.kick'): {
                 const mentionedJidListKick = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
                 await kickCommand(sock, chatId, senderId, mentionedJidListKick, message);
@@ -693,6 +713,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 await helpCommand(sock, chatId, message, global.channelLink);
                 commandExecuted = true;
                 break;
+            case userMessage.startsWith('.info'):
+                await infoCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
             case userMessage.startsWith('.tts'): {
                 const text = userMessage.slice(4).trim();
                 await ttsCommand(sock, chatId, text, message);
@@ -918,7 +942,48 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
 
-            // --- Anime Waifu Trade, Info, Fun, Arcade & Text Makers ---
+            // --- Useful Tools ---
+            case userMessage.startsWith('.calc'): {
+                const expr = rawText.slice(5).trim();
+                await calcCommand(sock, chatId, message, expr);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.qr'): {
+                const qrText = rawText.slice(3).trim();
+                await qrCommand(sock, chatId, message, qrText);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.shorten') || userMessage.startsWith('.short'): {
+                const isShort = userMessage.startsWith('.short') && !userMessage.startsWith('.shorten');
+                const targetUrl = rawText.slice(isShort ? 6 : 8).trim();
+                await shortenCommand(sock, chatId, message, targetUrl);
+                commandExecuted = true;
+                break;
+            }
+
+            // --- Games, Fun, Waifu Trade & Text Makers ---
+            case userMessage.startsWith('.connect4') || userMessage.startsWith('.c4'): {
+                const parts = rawText.trim().split(/\s+/);
+                await connect4Command(sock, chatId, message, parts.slice(1));
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.aviator') || userMessage.startsWith('.crash'): {
+                const parts = rawText.trim().split(/\s+/);
+                await aviatorCommand(sock, chatId, message, parts.slice(1));
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.roast'):
+                await roastCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.flip') || userMessage.startsWith('.coin'):
+                await flipCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
             case userMessage.startsWith('.waifu') || userMessage.startsWith('.roll') || userMessage.startsWith('.harem') || userMessage.startsWith('.wallet'): {
                 const parts = rawText.trim().split(/\s+/);
                 const firstWord = parts[0].toLowerCase();
