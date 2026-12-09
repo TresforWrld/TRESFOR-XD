@@ -2,9 +2,10 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/play.js
- * Description : Searches YouTube, downloads and validates audio, sends the
- *               download-complete banner, and delivers playable voice/audio
- *               right below it in TRESFOR-XD banner style.
+ * Description : Searches YouTube tracks, renders a bold 🎶 NOW QUEUED card
+ *               with song details and music emojis, downloads/validates
+ *               audio, sends the download-complete banner, and delivers
+ *               playable audio/voice notes right below it.
  * ============================================================================ */
 
 const yts = require('yt-search');
@@ -19,6 +20,7 @@ const settings = require('../settings');
 const API_TIMEOUT_MS = 60000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 90000;
 const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
+const MIN_VALID_AUDIO_BYTES = 2048;
 
 function getBrandTitle() {
     return settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
@@ -34,6 +36,29 @@ function formatPlayBanner(lines, headerTag = '🎵 𝐏𝐋𝐀𝐘 𝐀𝐔𝐃
 ┗━━━━━━━━━━━━━❥❥❥
 
 ${body}
+
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
+}
+
+function formatQueuedSongCard(video, fallbackTitle) {
+    const brand = getBrandTitle();
+    const title = video?.title || fallbackTitle || 'Unknown Title';
+    const artist = video?.author?.name || 'YouTube Artist';
+    const duration = video?.timestamp || 'N/A';
+
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ 🎶 𝐍𝐎𝐖 𝐐𝐔𝐄𝐔𝐄𝐃 🎵
+┗━━━━━━━━━━━━━❥❥❥
+
+🎼 *${title}* 🎶
+🎤 *${artist}* 🎵
+⏱ *${duration}* 🎼
+
+🎧 *𝐀𝐮𝐭𝐨-𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨...* 🎶
+🎵 *𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠* 𝐭𝐨 𝐩𝐢𝐜𝐤 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭* 🎼
 
 🚘 ❄️🌹${brand}🌹❄️
 `.trim();
@@ -91,14 +116,16 @@ function extractAudioPayload(payload, fallbackTitle = 'audio') {
 }
 
 function isValidAudioBuffer(buf) {
-    if (!Buffer.isBuffer(buf) || buf.length < 1024) return false;
+    if (!Buffer.isBuffer(buf) || buf.length < MIN_VALID_AUDIO_BYTES) return false;
     const headText = buf.slice(0, 128).toString('utf8').trim().toLowerCase();
     if (
         headText.startsWith('<!doctype') ||
         headText.startsWith('<html') ||
         headText.startsWith('<?xml') ||
         headText.startsWith('{') ||
-        headText.startsWith('[')
+        headText.startsWith('[') ||
+        headText.includes('error') ||
+        headText.includes('not found')
     ) {
         return false;
     }
@@ -195,7 +222,8 @@ async function preparePlayableAudio(audioBuffer, contentType, safeTitle) {
         ]);
 
         const oggBuffer = fs.readFileSync(outputOggPath);
-        if (oggBuffer && oggBuffer.length > 512) {
+        const isOggContainer = oggBuffer && oggBuffer.length >= 512 && oggBuffer.toString('ascii', 0, 4) === 'OggS';
+        if (isOggContainer) {
             return {
                 audio: oggBuffer,
                 mimetype: 'audio/ogg; codecs=opus',
@@ -236,9 +264,9 @@ async function playCommand(sock, chatId, message) {
         if (!searchQuery) {
             await sock.sendMessage(chatId, {
                 text: formatPlayBanner([
-                    '⚠️ 𝐌𝐢𝐬𝐬𝐢𝐧𝐠 𝐒𝐨𝐧𝐠 𝐍𝐚𝐦𝐞',
-                    '𝐔𝐬𝐚𝐠𝐞 : *.𝐩𝐥𝐚𝐲 <𝐬𝐨𝐧𝐠 𝐧𝐚𝐦𝐞 𝐨𝐫 𝐚𝐫𝐭𝐢𝐬𝐭>*',
-                    '𝐓𝐢𝐩  : 𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠 <𝐪𝐮𝐞𝐫𝐲>* 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭.'
+                    '⚠️ 𝐌𝐢𝐬𝐬𝐢𝐧𝐠 𝐒𝐨𝐧𝐠 𝐍𝐚𝐦𝐞 🎶',
+                    '𝐔𝐬𝐚𝐠𝐞 : *.𝐩𝐥𝐚𝐲 <𝐬𝐨𝐧𝐠 𝐧𝐚𝐦𝐞 𝐨𝐫 𝐚𝐫𝐭𝐢𝐬𝐭>* 🎵',
+                    '𝐓𝐢𝐩  : 𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠 <𝐪𝐮𝐞𝐫𝐲>* 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭. 🎼'
                 ], '⚠️ 𝐏𝐋𝐀𝐘 𝐔𝐒𝐀𝐆𝐄')
             }, { quoted: message });
             return;
@@ -249,7 +277,7 @@ async function playCommand(sock, chatId, message) {
         if (!Array.isArray(videos) || videos.length === 0) {
             await sock.sendMessage(chatId, {
                 text: formatPlayBanner([
-                    '🔍 𝐍𝐨 𝐒𝐨𝐧𝐠𝐬 𝐅𝐨𝐮𝐧𝐝',
+                    '🔍 𝐍𝐨 𝐒𝐨𝐧𝐠𝐬 𝐅𝐨𝐮𝐧𝐝 🎵',
                     `𝐐𝐮𝐞𝐫𝐲 : ${searchQuery}`
                 ], '⚠️ 𝐒𝐄𝐀𝐑𝐂𝐇 𝐑𝐄𝐒𝐔𝐋𝐓')
             }, { quoted: message });
@@ -259,15 +287,9 @@ async function playCommand(sock, chatId, message) {
         const video = videos[0];
         const videoTitle = sanitizeFileName(video.title || searchQuery, searchQuery);
 
-        // --- Step 3: Notify User (Auto-Audio + .song Format Option) ---
+        // --- Step 3: Send Large Queued Song Card ---
         await sock.sendMessage(chatId, {
-            text: formatPlayBanner([
-                '⏳ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠 𝐀𝐮𝐝𝐢𝐨...',
-                `𝐓𝐢𝐭𝐥𝐞 : ${videoTitle}`,
-                `𝐃𝐮𝐫   : ${video.timestamp || 'N/A'}`,
-                '𝐌𝐨𝐝𝐞  : 𝐀𝐮𝐭𝐨 𝐀𝐮𝐝𝐢𝐨',
-                '𝐅𝐨𝐫𝐦𝐚𝐭 𝐂𝐡𝐨𝐢𝐜𝐞 : 𝐒𝐞𝐧𝐝 *.𝐬𝐨𝐧𝐠* 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭.'
-            ], '🎵 𝐏𝐋𝐀𝐘 𝐐𝐔𝐄𝐔𝐄')
+            text: formatQueuedSongCard(video, videoTitle)
         }, { quoted: message });
 
         // --- Step 4: Fetch, Download & Prepare Playable Audio ---
@@ -278,9 +300,9 @@ async function playCommand(sock, chatId, message) {
         // --- Step 5: Send Final Download Complete Message, Then Playable Audio Right Below It ---
         await sock.sendMessage(chatId, {
             text: formatPlayBanner([
-                '✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞',
-                `𝐓𝐢𝐭𝐥𝐞 : ${title}`,
-                playable.ptt ? '🎙️ 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐯𝐨𝐢𝐜𝐞 𝐧𝐨𝐭𝐞 𝐛𝐞𝐥𝐨𝐰...' : '🎵 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨 𝐛𝐞𝐥𝐨𝐰...',
+                '✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
+                `🎼 𝐓𝐢𝐭𝐥𝐞 : ${title}`,
+                playable.ptt ? '🎙️ 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐯𝐨𝐢𝐜𝐞 𝐧𝐨𝐭𝐞 𝐛𝐞𝐥𝐨𝐰... 🎵' : '🎧 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨 𝐛𝐞𝐥𝐨𝐰... 🎵',
                 '𝐅𝐨𝐫𝐦𝐚𝐭 𝐂𝐡𝐨𝐢𝐜𝐞 : 𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠* 𝐢𝐟 𝐲𝐨𝐮 𝐰𝐚𝐧𝐭 𝐭𝐨 𝐩𝐢𝐜𝐤 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭.',
                 `𝐁𝐲    : ${botName}`
             ], '✅ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄')
@@ -297,7 +319,7 @@ async function playCommand(sock, chatId, message) {
         try {
             await sock.sendMessage(chatId, {
                 text: formatPlayBanner([
-                    '❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝',
+                    '❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝 🎵',
                     '𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐟𝐞𝐭𝐜𝐡 𝐨𝐫 𝐬𝐞𝐧𝐝 𝐭𝐡𝐞 𝐚𝐮𝐝𝐢𝐨.',
                     '𝐓𝐫𝐲 *.𝐬𝐨𝐧𝐠 <𝐪𝐮𝐞𝐫𝐲>* 𝐨𝐫 𝐭𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐥𝐚𝐭𝐞𝐫.'
                 ], '⚠️ 𝐏𝐋𝐀𝐘 𝐄𝐑𝐑𝐎𝐑')
