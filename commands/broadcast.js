@@ -19,6 +19,42 @@ async function downloadMediaBuffer(mediaObj, mediaType) {
     return Buffer.concat(chunks);
 }
 
+function extractDigits(jid = '') {
+    return String(jid || '').split('@')[0].split(':')[0].replace(/\D+/g, '');
+}
+
+async function isAuthorizedBroadcaster(sock, chatId, message) {
+    if (message?.key?.fromMe) return true;
+
+    const candidateIds = [
+        message?.key?.participant,
+        message?.key?.participantPn,
+        message?.participant,
+        message?.key?.remoteJid,
+        chatId
+    ].filter(Boolean);
+
+    for (const jid of candidateIds) {
+        try {
+            if (await isOwnerOrSudo(jid, sock, chatId)) {
+                return true;
+            }
+        } catch (_) {}
+    }
+
+    const ownerNum = extractDigits(settings?.ownerNumber || settings?.botOwner || '');
+    if (ownerNum) {
+        for (const jid of candidateIds) {
+            const digits = extractDigits(jid);
+            if (digits && (digits === ownerNum || digits.endsWith(ownerNum) || ownerNum.endsWith(digits))) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 async function collectTargets(sock, scope = 'all') {
     const targets = {
         inboxes: [],
@@ -29,38 +65,43 @@ async function collectTargets(sock, scope = 'all') {
     const mode = String(scope || 'all').toLowerCase();
     targets.includeStatus = mode === 'all' || mode === 'status' || mode === 'all+status';
 
-    if (mode === 'status') {
-        return targets;
-    }
-
-    if (typeof sock.groupFetchAllParticipating === 'function' && (mode === 'all' || mode === 'groups')) {
+    if (typeof sock?.groupFetchAllParticipating === 'function' && (mode === 'all' || mode === 'groups' || targets.includeStatus)) {
         try {
             const groupsMap = await sock.groupFetchAllParticipating();
             const groupIds = Object.keys(groupsMap || {}).filter((id) => id.endsWith('@g.us'));
-            targets.groups.push(...groupIds);
-        } catch (_) {}
+            if (mode === 'all' || mode === 'groups') {
+                targets.groups.push(...groupIds);
+            }
+        } catch (err) {
+            console.warn('[BROADCAST] groupFetchAllParticipating error:', err?.message || err);
+        }
     }
 
     const contactStore = sock?.store?.contacts || sock?.contacts || {};
     const chatStore = sock?.store?.chats || {};
 
+    const rawChats = Array.isArray(chatStore)
+        ? chatStore.map((c) => c?.id).filter(Boolean)
+        : Object.keys(chatStore || {});
+
     const candidateJids = new Set([
         ...Object.keys(contactStore || {}),
-        ...Object.keys(chatStore || {})
+        ...rawChats
     ]);
 
-    const botJid = sock?.user?.id || '';
-    const botNumber = botJid.split('@')[0].split(':')[0];
+    const botNumber = extractDigits(sock?.user?.id || '');
 
     for (const jid of candidateJids) {
         if (!jid || typeof jid !== 'string') continue;
-        if (jid === 'status@broadcast' || jid.endsWith('@g.us') || jid.endsWith('@newsletter')) continue;
+        if (jid === 'status@broadcast' || jid.endsWith('@g.us') || jid.endsWith('@newsletter') || jid.endsWith('@broadcast')) {
+            continue;
+        }
         if (!jid.endsWith('@s.whatsapp.net') && !jid.endsWith('@lid')) continue;
 
-        const num = jid.split('@')[0].split(':')[0];
-        if (botNumber && num === botNumber) continue;
+        const num = extractDigits(jid);
+        if (botNumber && num && num === botNumber) continue;
 
-        if (mode === 'all' || mode === 'inboxes' || mode === 'inbox' || mode === 'dm' || mode === 'dms') {
+        if (mode === 'all' || mode === 'inboxes' || mode === 'inbox' || mode === 'dm' || mode === 'dms' || targets.includeStatus) {
             targets.inboxes.push(jid);
         }
     }
@@ -112,9 +153,9 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
     try {
         if (!sock || !chatId || !message?.key) return;
 
-        const senderId = message.key.participant || message.key.remoteJid;
-        const allowed = message.key.fromMe || (await isOwnerOrSudo(senderId, sock, chatId));
+        console.log(`[BROADCAST] Triggered in ${chatId} with args: "${rawArgsText}"`);
 
+        const allowed = await isAuthorizedBroadcaster(sock, chatId, message);
         if (!allowed) {
             await sock.sendMessage(
                 chatId,
@@ -134,7 +175,12 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
             messageText = tokens.slice(1).join(' ');
         }
 
-        const quotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+        const quotedMsg =
+            message.message?.extendedTextMessage?.contextInfo?.quotedMessage ||
+            message.message?.imageMessage?.contextInfo?.quotedMessage ||
+            message.message?.videoMessage?.contextInfo?.quotedMessage ||
+            null;
+
         const payload = await buildBroadcastContent(quotedMsg, messageText);
 
         if (!payload) {
@@ -149,10 +195,19 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
         }
 
         const targets = await collectTargets(sock, scope);
+        const chatRecipients =
+            scope === 'inboxes' || scope === 'inbox' || scope === 'dm' || scope === 'dms'
+                ? targets.inboxes
+                : scope === 'groups' || scope === 'gc'
+                    ? targets.groups
+                    : scope === 'status'
+                        ? []
+                        : [...targets.inboxes, ...targets.groups];
+
         let sentCount = 0;
         let failedCount = 0;
 
-        for (const jid of [...targets.inboxes, ...targets.groups]) {
+        for (const jid of chatRecipients) {
             try {
                 await sock.sendMessage(jid, payload);
                 sentCount += 1;
@@ -164,23 +219,28 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
 
         let statusPosted = false;
         if (targets.includeStatus) {
+            const statusRecipients = targets.inboxes.filter((j) => j.endsWith('@s.whatsapp.net'));
             try {
+                const statusOpts = statusRecipients.length ? { statusJidList: statusRecipients } : {};
                 if (payload.text) {
-                    await sock.sendMessage('status@broadcast', { text: payload.text });
+                    await sock.sendMessage('status@broadcast', { text: payload.text }, statusOpts);
+                    statusPosted = true;
                 } else if (payload.image) {
                     await sock.sendMessage('status@broadcast', {
                         image: payload.image,
                         caption: payload.caption || ''
-                    });
+                    }, statusOpts);
+                    statusPosted = true;
                 } else if (payload.video) {
                     await sock.sendMessage('status@broadcast', {
                         video: payload.video,
                         mimetype: payload.mimetype || 'video/mp4',
                         caption: payload.caption || ''
-                    });
+                    }, statusOpts);
+                    statusPosted = true;
                 }
-                statusPosted = true;
-            } catch (_) {
+            } catch (stErr) {
+                console.warn('[BROADCAST] Status post failed:', stErr?.message || stErr);
                 failedCount += 1;
             }
         }
@@ -196,7 +256,7 @@ async function broadcastCommand(sock, chatId, message, rawArgsText = '') {
         console.error('[BROADCAST] Error:', err?.message || err);
         await sock.sendMessage(
             chatId,
-            { text: '❌ Broadcast failed.' },
+            { text: `❌ Broadcast failed: ${err?.message || 'Unknown error'}` },
             { quoted: message }
         );
     }
