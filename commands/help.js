@@ -2,8 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/help.js
- * Description : Displays the TRESFOR-XD v2.0 command menu with optional bot
- *               banner image and clean error fallback.
+ * Description : Displays the TRESFOR-XD command menu with one command per
+ *               line, separated sections, new Waifu/Add/Info commands, and
+ *               optional banner image fallback.
  * ============================================================================ */
 
 const settings = require('../settings');
@@ -18,8 +19,9 @@ async function helpCommand(sock, chatId, message) {
         const version = settings.version || '2.0';
         const owner = settings.botOwner || '𝐓𝐫𝐞𝐬𝐟𝐨𝐫𝐖𝐫𝐥𝐝';
         const ytChannel = global.ytch || 'N/A';
+        const prefix = settings.prefix || '.';
 
-        // --- Build v2.0 Command Menu ---
+        // --- Build Separated Single-Line-Per-Command Menu ---
         const helpMessage = `
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ ❄️🌹${botName}🌹❄️
@@ -32,159 +34,275 @@ async function helpCommand(sock, chatId, message) {
 ✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞   : ${ytChannel}
 ✩ 𝐒𝐭𝐚𝐭𝐮𝐬    : 🟢 𝐎𝐧𝐥𝐢𝐧𝐞 𝟐𝟒/𝟕
 
-┏━━━━━━━━━━━━━❥❥❥
-┃ 🌐 𝐆𝐄𝐍𝐄𝐑𝐀𝐋
-┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐡𝐞𝐥𝐩 / .𝐦𝐞𝐧𝐮
-✩ .𝐩𝐢𝐧𝐠 · .𝐚𝐥𝐢𝐯𝐞 · .𝐨𝐰𝐧𝐞𝐫
-✩ .𝐣𝐨𝐤𝐞 · .𝐪𝐮𝐨𝐭𝐞 · .𝐟𝐚𝐜𝐭 · .𝐧𝐞𝐰𝐬
-✩ .𝐰𝐞𝐚𝐭𝐡𝐞𝐫 <𝐂𝐈𝐓𝐘>
-✩ .𝐭𝐭𝐬 <𝐓𝐄𝐗𝐓> · .𝐚𝐭𝐭𝐩 <𝐓𝐄𝐗𝐓>
-✩ .𝐥𝐲𝐫𝐢𝐜𝐬 <𝐒𝐎𝐍𝐆>
-✩ .𝟖𝐛𝐚𝐥𝐥 <𝐐𝐔𝐄𝐒𝐓𝐈𝐎𝐍>
-✩ .𝐠𝐫𝐨𝐮𝐩𝐢𝐧𝐟𝐨 · .𝐬𝐭𝐚𝐩𝐩 · .𝐚𝐝𝐦𝐢𝐧𝐬
-✩ .𝐯𝐯 · .𝐣𝐢𝐝 · .𝐮𝐫𝐥
-✩ .𝐭𝐫𝐭 <𝐓𝐄𝐗𝐓> <𝐋𝐀𝐍𝐆>
-✩ .𝐬𝐬 <𝐋𝐈𝐍𝐊>
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 👮 𝐀𝐃𝐌𝐈𝐍
+┃ 🌐 𝐂𝐎𝐑𝐄 & 𝐈𝐍𝐅𝐎
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐛𝐚𝐧 @𝐔𝐒𝐄𝐑 · .𝐤𝐢𝐜𝐤 @𝐔𝐒𝐄𝐑
-✩ .𝐩𝐫𝐨𝐦𝐨𝐭𝐞 @𝐔𝐒𝐄𝐑
-✩ .𝐝𝐞𝐦𝐨𝐭𝐞 @𝐔𝐒𝐄𝐑
-✩ .𝐦𝐮𝐭𝐞 <𝐌𝐈𝐍𝐒> · .𝐮𝐧𝐦𝐮𝐭𝐞
-✩ .𝐝𝐞𝐥𝐞𝐭𝐞 / .𝐝𝐞𝐥 · .𝐜𝐥𝐞𝐚𝐫
-✩ .𝐰𝐚𝐫𝐧 @𝐔𝐒𝐄𝐑
-✩ .𝐰𝐚𝐫𝐧𝐢𝐧𝐠𝐬 @𝐔𝐒𝐄𝐑
-✩ .𝐚𝐧𝐭𝐢𝐥𝐢𝐧𝐤 · .𝐚𝐧𝐭𝐢𝐛𝐚𝐝𝐰𝐨𝐫𝐝
-✩ .𝐚𝐧𝐭𝐢𝐭𝐚𝐠 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐭𝐚𝐠 <𝐌𝐄𝐒𝐒𝐀𝐆𝐄>
-✩ .𝐡𝐢𝐝𝐞𝐭𝐚𝐠 <𝐌𝐄𝐒𝐒𝐀𝐆𝐄>
-✩ .𝐭𝐚𝐠𝐚𝐥𝐥 · .𝐭𝐚𝐠𝐧𝐨𝐭𝐚𝐝𝐦𝐢𝐧
-✩ .𝐜𝐡𝐚𝐭𝐛𝐨𝐭 · .𝐫𝐞𝐬𝐞𝐭𝐥𝐢𝐧𝐤
-✩ .𝐰𝐞𝐥𝐜𝐨𝐦𝐞 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐠𝐨𝐨𝐝𝐛𝐲𝐞 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐬𝐞𝐭𝐝𝐞𝐬𝐜 <𝐃𝐄𝐒𝐂𝐑𝐈𝐏𝐓𝐈𝐎𝐍>
-✩ .𝐬𝐞𝐭𝐠𝐧𝐚𝐦𝐞 <𝐍𝐄𝐖 𝐍𝐀𝐌𝐄>
-✩ .𝐬𝐞𝐭𝐠𝐩𝐩 (𝐑𝐄𝐏𝐋𝐘 𝐓𝐎 𝐈𝐌𝐀𝐆𝐄)
+✩ ${prefix}help
+✩ ${prefix}menu
+✩ ${prefix}info
+✩ ${prefix}ping
+✩ ${prefix}alive
+✩ ${prefix}owner
+✩ ${prefix}groupinfo
+✩ ${prefix}staff
+✩ ${prefix}admins
+✩ ${prefix}jid
+✩ ${prefix}url
+✩ ${prefix}vv
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 🔐 𝐎𝐖𝐍𝐄𝐑
+┃ 🌸 𝐖𝐀𝐈𝐅𝐔 𝐓𝐑𝐀𝐃𝐄 & 𝐑𝐀𝐍𝐊𝐒
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐦𝐨𝐝𝐞 <𝐏𝐔𝐁𝐋𝐈𝐂/𝐏𝐑𝐈𝐕𝐀𝐓𝐄>
-✩ .𝐬𝐞𝐭𝐭𝐢𝐧𝐠𝐬 · .𝐮𝐩𝐝𝐚𝐭𝐞
-✩ .𝐜𝐥𝐞𝐚𝐫𝐬𝐞𝐬𝐬𝐢𝐨𝐧 · .𝐜𝐥𝐞𝐚𝐫𝐭𝐦𝐩
-✩ .𝐚𝐧𝐭𝐢𝐝𝐞𝐥𝐞𝐭𝐞
-✩ .𝐚𝐧𝐭𝐢𝐜𝐚𝐥𝐥 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐬𝐞𝐭𝐩𝐩 <𝐑𝐄𝐏𝐋𝐘 𝐓𝐎 𝐈𝐌𝐀𝐆𝐄>
-✩ .𝐚𝐮𝐭𝐨𝐫𝐞𝐚𝐜𝐭 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐚𝐮𝐭𝐨𝐬𝐭𝐚𝐭𝐮𝐬 𝐫𝐞𝐚𝐜𝐭 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐚𝐮𝐭𝐨𝐭𝐲𝐩𝐢𝐧𝐠 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐚𝐮𝐭𝐨𝐫𝐞𝐚𝐝 <𝐎𝐍/𝐎𝐅𝐅>
-✩ .𝐩𝐦𝐛𝐥𝐨𝐜𝐤𝐞𝐫 <𝐎𝐍/𝐎𝐅𝐅/𝐒𝐓𝐀𝐓𝐔𝐒>
-✩ .𝐩𝐦𝐛𝐥𝐨𝐜𝐤𝐞𝐫 𝐬𝐞𝐭𝐦𝐬𝐠 <𝐓𝐄𝐗𝐓>
-✩ .𝐬𝐞𝐭𝐦𝐞𝐧𝐭𝐢𝐨𝐧 <𝐑𝐄𝐏𝐋𝐘 𝐓𝐎 𝐌𝐒𝐆>
-✩ .𝐦𝐞𝐧𝐭𝐢𝐨𝐧 <𝐎𝐍/𝐎𝐅𝐅>
+✩ ${prefix}waifu
+✩ ${prefix}roll
+✩ ${prefix}harem
+✩ ${prefix}wallet
+✩ ${prefix}waifu daily
+✩ ${prefix}waifu view <id>
+✩ ${prefix}waifu sell <id>
+✩ ${prefix}waifu pay @user <amount>
+✩ ${prefix}waifu gift @user <id>
+✩ claim
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 🎨 𝐈𝐌𝐀𝐆𝐄 & 𝐒𝐓𝐈𝐂𝐊𝐄𝐑
+┃ 👮 𝐆𝐑𝐎𝐔𝐏 & 𝐂𝐎𝐌𝐌𝐔𝐍𝐈𝐓𝐘 𝐀𝐃𝐌𝐈𝐍
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐬𝐭𝐢𝐜𝐤𝐞𝐫 (𝐑𝐄𝐏𝐋𝐘 𝐓𝐎 𝐈𝐌𝐀𝐆𝐄)
-✩ .𝐬𝐢𝐦𝐚𝐠𝐞 (𝐑𝐄𝐏𝐋𝐘 𝐓𝐎 𝐒𝐓𝐈𝐂𝐊𝐄𝐑)
-✩ .𝐜𝐫𝐨𝐩 (𝐑𝐄𝐏𝐋𝐘 𝐓𝐎 𝐈𝐌𝐀𝐆𝐄)
-✩ .𝐛𝐥𝐮𝐫 <𝐈𝐌𝐀𝐆𝐄>
-✩ .𝐫𝐞𝐦𝐨𝐯𝐞𝐛𝐠 · .𝐫𝐞𝐦𝐢𝐧𝐢
-✩ .𝐭𝐠𝐬𝐭𝐢𝐜𝐤𝐞𝐫 <𝐋𝐈𝐍𝐊> · .𝐦𝐞𝐦𝐞
-✩ .𝐭𝐚𝐤𝐞 <𝐏𝐀𝐂𝐊𝐍𝐀𝐌𝐄>
-✩ .𝐞𝐦𝐨𝐣𝐢𝐦𝐢𝐱 <𝐄𝐌𝐉𝟏>+<𝐄𝐌𝐉𝟐>
-✩ .𝐢𝐠𝐬 <𝐈𝐍𝐒𝐓𝐀 𝐋𝐈𝐍𝐊>
-✩ .𝐢𝐠𝐬𝐜 <𝐈𝐍𝐒𝐓𝐀 𝐋𝐈𝐍𝐊>
+✩ ${prefix}add <number/@user>
+✩ ${prefix}ban @user
+✩ ${prefix}unban @user
+✩ ${prefix}kick @user
+✩ ${prefix}promote @user
+✩ ${prefix}demote @user
+✩ ${prefix}mute <mins>
+✩ ${prefix}unmute
+✩ ${prefix}warn @user
+✩ ${prefix}warnings @user
+✩ ${prefix}delete
+✩ ${prefix}del
+✩ ${prefix}clear
+✩ ${prefix}antilink
+✩ ${prefix}antibadword
+✩ ${prefix}antitag <on/off>
+✩ ${prefix}tag <message>
+✩ ${prefix}hidetag <message>
+✩ ${prefix}tagall
+✩ ${prefix}tagnotadmin
+✩ ${prefix}chatbot
+✩ ${prefix}resetlink
+✩ ${prefix}welcome <on/off>
+✩ ${prefix}goodbye <on/off>
+✩ ${prefix}setgdesc <description>
+✩ ${prefix}setgname <new name>
+✩ ${prefix}setgpp
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 🖼️ 𝐏𝐈𝐄𝐒
+┃ 🔐 𝐎𝐖𝐍𝐄𝐑 𝐂𝐎𝐍𝐓𝐑𝐎𝐋𝐒
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐩𝐢𝐞𝐬 <𝐂𝐎𝐔𝐍𝐓𝐑𝐘> · .𝐜𝐡𝐢𝐧𝐚
-✩ .𝐢𝐧𝐝𝐨𝐧𝐞𝐬𝐢𝐚 · .𝐣𝐚𝐩𝐚𝐧
-✩ .𝐤𝐨𝐫𝐞𝐚 · .𝐡𝐢𝐣𝐚𝐛
+✩ ${prefix}mode <public/private>
+✩ ${prefix}settings
+✩ ${prefix}update
+✩ ${prefix}clearsession
+✩ ${prefix}cleartmp
+✩ ${prefix}antidelete
+✩ ${prefix}anticall <on/off>
+✩ ${prefix}setpp
+✩ ${prefix}autoreact <on/off>
+✩ ${prefix}autostatus <on/off>
+✩ ${prefix}autostatus react <on/off>
+✩ ${prefix}autotyping <on/off>
+✩ ${prefix}autoread <on/off>
+✩ ${prefix}pmblocker <on/off/status>
+✩ ${prefix}pmblocker setmsg <text>
+✩ ${prefix}setmention
+✩ ${prefix}mention <on/off>
+✩ ${prefix}sudo
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 🎮 𝐀𝐑𝐂𝐀𝐃𝐄
+┃ 🎨 𝐌𝐄𝐃𝐈𝐀, 𝐒𝐓𝐈𝐂𝐊𝐄𝐑𝐒 & 𝐄𝐃𝐈𝐓𝐎𝐑
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐭𝐢𝐜𝐭𝐚𝐜𝐭𝐨𝐞 @𝐔𝐒𝐄𝐑
-✩ .𝐡𝐚𝐧𝐠𝐦𝐚𝐧 · .𝐠𝐮𝐞𝐬𝐬 <𝐋𝐄𝐓𝐓𝐄𝐑>
-✩ .𝐭𝐫𝐢𝐯𝐢𝐚 · .𝐚𝐧𝐬𝐰𝐞𝐫 <𝐀𝐍𝐒𝐖𝐄𝐑>
-✩ .𝐭𝐫𝐮𝐭𝐡 · .𝐝𝐚𝐫𝐞
+✩ ${prefix}sticker
+✩ ${prefix}s
+✩ ${prefix}simage
+✩ ${prefix}crop
+✩ ${prefix}blur
+✩ ${prefix}removebg
+✩ ${prefix}remini
+✩ ${prefix}tgsticker <link>
+✩ ${prefix}take <packname>
+✩ ${prefix}emojimix <emj1>+<emj2>
+✩ ${prefix}igs <insta link>
+✩ ${prefix}igsc <insta link>
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 🤖 𝐀𝐈 𝐄𝐍𝐆𝐈𝐍𝐄
+┃ 🌏 𝐆𝐀𝐋𝐋𝐄𝐑𝐘 𝐏𝐈𝐄𝐒
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐠𝐩𝐭 <𝐐𝐔𝐄𝐒𝐓𝐈𝐎𝐍>
-✩ .𝐠𝐞𝐦𝐢𝐧𝐢 <𝐐𝐔𝐄𝐒𝐓𝐈𝐎𝐍>
-✩ .𝐢𝐦𝐚𝐠𝐢𝐧𝐞 <𝐏𝐑𝐎𝐌𝐏𝐓>
-✩ .𝐟𝐥𝐮𝐱 <𝐏𝐑𝐎𝐌𝐏𝐓> · .𝐬𝐨𝐫𝐚 <𝐏𝐑𝐎𝐌𝐏𝐓>
+✩ ${prefix}pies <country>
+✩ ${prefix}china
+✩ ${prefix}indonesia
+✩ ${prefix}japan
+✩ ${prefix}korea
+✩ ${prefix}india
+✩ ${prefix}malaysia
+✩ ${prefix}thailand
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 🎯 𝐅𝐔𝐍
+┃ 🎮 𝐆𝐀𝐌𝐄𝐒 & 𝐀𝐑𝐂𝐀𝐃𝐄
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐜𝐨𝐦𝐩𝐥𝐢𝐦𝐞𝐧𝐭 @𝐔𝐒𝐄𝐑
-✩ .𝐢𝐧𝐬𝐮𝐥𝐭 @𝐔𝐒𝐄𝐑
-✩ .𝐟𝐥𝐢𝐫𝐭 · .𝐬𝐡𝐚𝐫𝐚𝐲𝐢
-✩ .𝐠𝐨𝐨𝐝𝐧𝐢𝐠𝐡𝐭 · .𝐫𝐨𝐬𝐞𝐝𝐚𝐲
-✩ .𝐜𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 @𝐔𝐒𝐄𝐑
-✩ .𝐰𝐚𝐬𝐭𝐞𝐝 @𝐔𝐒𝐄𝐑
-✩ .𝐬𝐡𝐢𝐩 @𝐔𝐒𝐄𝐑 · .𝐬𝐢𝐦𝐩 @𝐔𝐒𝐄𝐑
-✩ .𝐬𝐭𝐮𝐩𝐢𝐝 @𝐔𝐒𝐄𝐑 [𝐓𝐄𝐗𝐓]
+✩ ${prefix}tictactoe @user
+✩ ${prefix}hangman
+✩ ${prefix}guess <letter>
+✩ ${prefix}trivia
+✩ ${prefix}answer <answer>
+✩ ${prefix}truth
+✩ ${prefix}dare
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 🔤 𝐓𝐄𝐗𝐓 𝐌𝐀𝐊𝐄𝐑
+┃ 🤖 𝐀𝐈 & 𝐋𝐀𝐍𝐆𝐔𝐀𝐆𝐄
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐦𝐞𝐭𝐚𝐥𝐥𝐢𝐜 <𝐓𝐄𝐗𝐓> · .𝐢𝐜𝐞 <𝐓𝐄𝐗𝐓>
-✩ .𝐬𝐧𝐨𝐰 <𝐓𝐄𝐗𝐓> · .𝐢𝐦𝐩𝐫𝐞𝐬𝐬𝐢𝐯𝐞 <𝐓𝐄𝐗𝐓>
-✩ .𝐦𝐚𝐭𝐫𝐢𝐱 <𝐓𝐄𝐗𝐓> · .𝐥𝐢𝐠𝐡𝐭 <𝐓𝐄𝐗𝐓>
-✩ .𝐧𝐞𝐨𝐧 <𝐓𝐄𝐗𝐓> · .𝐝𝐞𝐯𝐢𝐥 <𝐓𝐄𝐗𝐓>
-✩ .𝐩𝐮𝐫𝐩𝐥𝐞 <𝐓𝐄𝐗𝐓> · .𝐭𝐡𝐮𝐧𝐝𝐞𝐫 <𝐓𝐄𝐗𝐓>
-✩ .𝐥𝐞𝐚𝐯𝐞𝐬 <𝐓𝐄𝐗𝐓> · .𝟏𝟗𝟏𝟕 <𝐓𝐄𝐗𝐓>
-✩ .𝐚𝐫𝐞𝐧𝐚 <𝐓𝐄𝐗𝐓> · .𝐡𝐚𝐜𝐤𝐞𝐫 <𝐓𝐄𝐗𝐓>
-✩ .𝐬𝐚𝐧𝐝 <𝐓𝐄𝐗𝐓> · .𝐛𝐥𝐚𝐜𝐤𝐩𝐢𝐧𝐤 <𝐓𝐄𝐗𝐓>
-✩ .𝐠𝐥𝐢𝐭𝐜𝐡 <𝐓𝐄𝐗𝐓> · .𝐟𝐢𝐫𝐞 <𝐓𝐄𝐗𝐓>
+✩ ${prefix}gpt <question>
+✩ ${prefix}gemini <question>
+✩ ${prefix}imagine <prompt>
+✩ ${prefix}flux <prompt>
+✩ ${prefix}sora <prompt>
+✩ ${prefix}tts <text>
+✩ ${prefix}attp <text>
+✩ ${prefix}lyrics <song>
+✩ ${prefix}trt <text> <lang>
+✩ ${prefix}ss <link>
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 📥 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑
+┃ 🎉 𝐒𝐎𝐂𝐈𝐀𝐋 & 𝐅𝐔𝐍
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐩𝐥𝐚𝐲 <𝐒𝐎𝐍𝐆_𝐍𝐀𝐌𝐄>
-✩ .𝐬𝐨𝐧𝐠 <𝐒𝐎𝐍𝐆_𝐍𝐀𝐌𝐄>
-✩ .𝐬𝐩𝐨𝐭𝐢𝐟𝐲 <𝐐𝐔𝐄𝐑𝐘>
-✩ .𝐯𝐢𝐝𝐞𝐨 <𝐒𝐎𝐍𝐆 𝐍𝐀𝐌𝐄>
-✩ .𝐢𝐧𝐬𝐭𝐚𝐠𝐫𝐚𝐦 <𝐋𝐈𝐍𝐊>
-✩ .𝐟𝐚𝐜𝐞𝐛𝐨𝐨𝐤 <𝐋𝐈𝐍𝐊>
-✩ .𝐭𝐢𝐤𝐭𝐨𝐤 <𝐋𝐈𝐍𝐊>
-✩ .𝐲𝐭𝐦𝐩𝟒 <𝐋𝐈𝐍𝐊>
+✩ ${prefix}meme
+✩ ${prefix}joke
+✩ ${prefix}quote
+✩ ${prefix}fact
+✩ ${prefix}weather <city>
+✩ ${prefix}news
+✩ ${prefix}8ball <question>
+✩ ${prefix}compliment @user
+✩ ${prefix}insult @user
+✩ ${prefix}flirt
+✩ ${prefix}shayari
+✩ ${prefix}goodnight
+✩ ${prefix}roseday
+✩ ${prefix}character @user
+✩ ${prefix}wasted @user
+✩ ${prefix}ship @user
+✩ ${prefix}simp @user
+✩ ${prefix}stupid @user [text]
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 🧩 𝐌𝐈𝐒𝐂
+┃ 🔤 𝐓𝐘𝐏𝐎𝐆𝐑𝐀𝐏𝐇𝐘 𝐒𝐓𝐔𝐃𝐈𝐎
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐡𝐞𝐚𝐫𝐭 · .𝐡𝐨𝐫𝐧𝐲 · .𝐜𝐢𝐫𝐜𝐥𝐞 · .𝐥𝐠𝐛𝐭
-✩ .𝐥𝐨𝐥𝐢𝐜𝐞 · .𝐢𝐭𝐬-𝐬𝐨-𝐬𝐭𝐮𝐩𝐢𝐝 · .𝐧𝐚𝐦𝐞𝐜𝐚𝐫𝐝
-✩ .𝐨𝐨𝐠𝐰𝐚𝐲 · .𝐭𝐰𝐞𝐞𝐭 · .𝐲𝐭𝐜𝐨𝐦𝐦𝐞𝐧𝐭
-✩ .𝐜𝐨𝐦𝐫𝐚𝐝 · .𝐠𝐚𝐲 · .𝐠𝐥𝐚𝐬𝐬 · .𝐣𝐚𝐢𝐥
-✩ .𝐩𝐚𝐬𝐬𝐞𝐝 · .𝐭𝐫𝐢𝐠𝐠𝐞𝐫𝐞𝐝
+✩ ${prefix}metallic <text>
+✩ ${prefix}ice <text>
+✩ ${prefix}snow <text>
+✩ ${prefix}impressive <text>
+✩ ${prefix}matrix <text>
+✩ ${prefix}light <text>
+✩ ${prefix}neon <text>
+✩ ${prefix}devil <text>
+✩ ${prefix}purple <text>
+✩ ${prefix}thunder <text>
+✩ ${prefix}leaves <text>
+✩ ${prefix}1917 <text>
+✩ ${prefix}arena <text>
+✩ ${prefix}hacker <text>
+✩ ${prefix}sand <text>
+✩ ${prefix}blackpink <text>
+✩ ${prefix}glitch <text>
+✩ ${prefix}fire <text>
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ ⛩️ 𝐀𝐍𝐈𝐌𝐄
+┃ 📥 𝐌𝐄𝐃𝐈𝐀 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐧𝐨𝐦 · .𝐩𝐨𝐤𝐞 · .𝐜𝐫𝐲 · .𝐤𝐢𝐬𝐬
-✩ .𝐩𝐚𝐭 · .𝐡𝐮𝐠 · .𝐰𝐢𝐧𝐤 · .𝐟𝐚𝐜𝐞𝐩𝐚𝐥𝗺
+✩ ${prefix}play <song name>
+✩ ${prefix}song <song name>
+✩ ${prefix}spotify <query>
+✩ ${prefix}video <song name>
+✩ ${prefix}instagram <link>
+✩ ${prefix}facebook <link>
+✩ ${prefix}tiktok <link>
+✩ ${prefix}ytmp4 <link>
+
+━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
-┃ 💻 𝐆𝐈𝐓𝐇𝐔𝐁
+┃ 🧩 𝐂𝐀𝐑𝐃𝐒 & 𝐄𝐅𝐅𝐄𝐂𝐓𝐒
 ┗━━━━━━━━━━━━━❥❥❥
-✩ .𝐠𝐢𝐭 · .𝐠𝐢𝐭𝐡𝐮𝐛 · .𝐬𝐜
-✩ .𝐬𝐜𝐫𝐢𝐩𝐭 · .𝐫𝐞𝐩𝐨
+✩ ${prefix}heart
+✩ ${prefix}horny
+✩ ${prefix}circle
+✩ ${prefix}lgbt
+✩ ${prefix}lolice
+✩ ${prefix}simpcard
+✩ ${prefix}tonikawa
+✩ ${prefix}its-so-stupid
+✩ ${prefix}namecard
+✩ ${prefix}oogway
+✩ ${prefix}oogway2
+✩ ${prefix}tweet
+✩ ${prefix}ytcomment
+✩ ${prefix}comrade
+✩ ${prefix}gay
+✩ ${prefix}glass
+✩ ${prefix}jail
+✩ ${prefix}passed
+✩ ${prefix}triggered
 
-✩ 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃 × 𝐀𝐍𝐈𝐂𝐀𝐃𝐄™
-✩ 𝐁𝐮𝐢𝐥𝐭 𝐃𝐢𝐟𝐟𝐞𝐫𝐞𝐧𝐭 · 𝐀𝐧𝐢𝐜𝐚𝐝𝐞𝐓𝐞𝐜𝐡
+━━━━━━━━━━━━━━━━━━━━
+
+┏━━━━━━━━━━━━━❥❥❥
+┃ ⛩️ 𝐀𝐍𝐈𝐌𝐄 𝐑𝐄𝐀𝐂𝐓𝐈𝐎𝐍𝐒
+┗━━━━━━━━━━━━━❥❥❥
+✩ ${prefix}nom
+✩ ${prefix}poke
+✩ ${prefix}cry
+✩ ${prefix}kiss
+✩ ${prefix}pat
+✩ ${prefix}hug
+✩ ${prefix}wink
+✩ ${prefix}facepalm
+✩ ${prefix}quote
+✩ ${prefix}loli
+
+━━━━━━━━━━━━━━━━━━━━
+
+┏━━━━━━━━━━━━━❥❥❥
+┃ 💻 𝐑𝐄𝐏𝐎 & 𝐒𝐎𝐔𝐑𝐂𝐄
+┗━━━━━━━━━━━━━❥❥❥
+✩ ${prefix}git
+✩ ${prefix}github
+✩ ${prefix}sc
+✩ ${prefix}script
+✩ ${prefix}repo
+
+━━━━━━━━━━━━━━━━━━━━
+
+✩ Brought to you by ANICADE Tech
 
 🚘 ❄️🌹${botName}🌹❄️
 `.trim();
