@@ -3,9 +3,9 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/vcf.js
  * Description : Exports group participants into a downloadable .vcf (vCard)
- *               file with persistent contact name caching, live updates on
- *               re-run, and automatic fallback to raw phone number when no
- *               public profile name is available.
+ *               file with persistent contact name caching, preview list
+ *               before saving, export batch tracking, and cleanup/delete
+ *               support for previously generated vCard contact lists.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -41,15 +41,16 @@ function ensureCacheDir() {
 function loadNameCache() {
     try {
         if (!fs.existsSync(CONTACTS_CACHE_PATH)) {
-            return { byDigits: {}, byJid: {} };
+            return { byDigits: {}, byJid: {}, exportedLists: {} };
         }
         const parsed = JSON.parse(fs.readFileSync(CONTACTS_CACHE_PATH, 'utf8'));
         return {
             byDigits: parsed?.byDigits && typeof parsed.byDigits === 'object' ? parsed.byDigits : {},
-            byJid: parsed?.byJid && typeof parsed.byJid === 'object' ? parsed.byJid : {}
+            byJid: parsed?.byJid && typeof parsed.byJid === 'object' ? parsed.byJid : {},
+            exportedLists: parsed?.exportedLists && typeof parsed.exportedLists === 'object' ? parsed.exportedLists : {}
         };
     } catch (_) {
-        return { byDigits: {}, byJid: {} };
+        return { byDigits: {}, byJid: {}, exportedLists: {} };
     }
 }
 
@@ -146,7 +147,6 @@ async function resolvePhoneDigits(sock, participant) {
 }
 
 function lookupContactName(sock, participant, digits, cache) {
-    // 1. Direct participant profile/display name if provided by WhatsApp metadata
     const directName = sanitizeVcardValue(
         participant?.notify ||
         participant?.verifiedName ||
@@ -159,7 +159,6 @@ function lookupContactName(sock, participant, digits, cache) {
         return directName;
     }
 
-    // 2. Socket contact stores synced by Baileys
     const candidateKeys = [
         participant?.id,
         participant?.jid,
@@ -182,7 +181,6 @@ function lookupContactName(sock, participant, digits, cache) {
         }
     }
 
-    // 3. Persistent local cache saved from past messages/updates
     if (digits && cache.byDigits[digits]) {
         return sanitizeVcardValue(cache.byDigits[digits]);
     }
@@ -195,11 +193,161 @@ function lookupContactName(sock, participant, digits, cache) {
     return '';
 }
 
+async function buildGroupContacts(sock, chatId, cache) {
+    const metadata = await sock.groupMetadata(chatId);
+    const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
+    const groupName = sanitizeVcardValue(metadata?.subject || 'Group');
+    const entries = [];
+    let cacheUpdated = false;
+
+    for (let i = 0; i < participants.length; i++) {
+        const p = participants[i];
+        const digits = await resolvePhoneDigits(sock, p);
+        if (!digits) continue;
+
+        const intlPhone = formatInternationalPhone(digits);
+        const contactName = lookupContactName(sock, p, digits, cache);
+
+        if (contactName && cache.byDigits[digits] !== contactName) {
+            cache.byDigits[digits] = contactName;
+            cacheUpdated = true;
+        }
+
+        const displayLabel = contactName || intlPhone;
+        entries.push({
+            digits,
+            intlPhone,
+            contactName,
+            hasName: Boolean(contactName),
+            displayLabel
+        });
+    }
+
+    return { groupName, entries, cacheUpdated };
+}
+
+function getSubcommand(message) {
+    const raw =
+        message?.message?.conversation ||
+        message?.message?.extendedTextMessage?.text ||
+        message?.message?.imageMessage?.caption ||
+        message?.message?.videoMessage?.caption ||
+        '';
+    const parts = String(raw).trim().split(/\s+/);
+    return String(parts[1] || '').toLowerCase();
+}
+
+async function handlePreview(sock, chatId, message, brand, prefix) {
+    const cache = loadNameCache();
+    const { groupName, entries, cacheUpdated } = await buildGroupContacts(sock, chatId, cache);
+    if (cacheUpdated) saveNameCache(cache);
+
+    if (!entries.length) {
+        await sock.sendMessage(
+            chatId,
+            { text: '⚠️ Could not extract phone numbers from group participants.' },
+            { quoted: message }
+        );
+        return;
+    }
+
+    const namedCount = entries.filter((e) => e.hasName).length;
+    const maxPreview = 40;
+    const shown = entries.slice(0, maxPreview).map((item, idx) => {
+        return item.hasName
+            ? `${idx + 1}. ${item.contactName} (${item.intlPhone})`
+            : `${idx + 1}. ${item.intlPhone}`;
+    });
+
+    if (entries.length > maxPreview) {
+        shown.push(`...and ${entries.length - maxPreview} more contact(s).`);
+    }
+
+    const previewText = `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ 👁️ 𝐕𝐂𝐅 𝐂𝐎𝐍𝐓𝐀𝐂𝐓 𝐏𝐑𝐄𝐕𝐈𝐄𝐖
+┗━━━━━━━━━━━━━❥❥❥
+
+✩ 𝐆𝐫𝐨𝐮𝐩     : ${groupName}
+✩ 𝐓𝐨𝐭𝐚𝐥     : ${entries.length} (${namedCount} named, ${entries.length - namedCount} number-only)
+✩ 𝐍𝐞𝐱𝐭      : Run *${prefix}vcf* to generate & download the .vcf file.
+
+${shown.join('\n')}
+
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
+
+    await sock.sendMessage(chatId, { text: previewText }, { quoted: message });
+}
+
+async function handleDeleteExistingVcardList(sock, chatId, message, brand, prefix) {
+    const cache = loadNameCache();
+    const savedList = cache.exportedLists?.[chatId];
+
+    if (!savedList || !Array.isArray(savedList.digits) || !savedList.digits.length) {
+        await sock.sendMessage(
+            chatId,
+            {
+                text: `⚠️ No previously generated vCard contact list found for this group.\n\nUse *${prefix}vcf preview* first or *${prefix}vcf* to create one.`
+            },
+            { quoted: message }
+        );
+        return;
+    }
+
+    let removedCacheCount = 0;
+    let socketRemovedCount = 0;
+
+    for (const digits of savedList.digits) {
+        const cleanDigits = extractDigits(digits);
+        if (!cleanDigits) continue;
+
+        if (cache.byDigits[cleanDigits]) {
+            delete cache.byDigits[cleanDigits];
+            removedCacheCount++;
+        }
+
+        const jid = `${cleanDigits}@s.whatsapp.net`;
+        if (cache.byJid[jid]) {
+            delete cache.byJid[jid];
+        }
+
+        if (typeof sock?.removeContact === 'function') {
+            try {
+                await sock.removeContact(jid);
+                socketRemovedCount++;
+            } catch (_) {}
+        }
+    }
+
+    delete cache.exportedLists[chatId];
+    saveNameCache(cache);
+
+    const text = `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ 🗑️ 𝐕𝐂𝐀𝐑𝐃 𝐋𝐈𝐒𝐓 𝐑𝐄𝐌𝐎𝐕𝐄𝐃
+┗━━━━━━━━━━━━━❥❥❥
+
+✩ 𝐆𝐫𝐨𝐮𝐩        : ${savedList.groupName || 'Group'}
+✩ 𝐋𝐢𝐬𝐭 𝐒𝐢𝐳𝐞   : ${savedList.digits.length} contact(s)
+✩ 𝐂𝐚𝐜𝐡𝐞 𝐂𝐥𝐞𝐚𝐫𝐞𝐝 : ${removedCacheCount} entry(ies)
+✩ 𝐒𝐨𝐜𝐤𝐞𝐭 𝐃𝐞𝐥𝐬 : ${socketRemovedCount}
+✩ 𝐍𝐨𝐭𝐞        : If already imported onto your phone's address book, delete the "${savedList.groupName || 'Group'}" batch inside your phone's Contacts app.
+
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
+
+    await sock.sendMessage(chatId, { text }, { quoted: message });
+}
+
 async function vcfCommand(sock, chatId, message) {
     try {
         if (!sock || !chatId || !message?.key) return;
 
         const brand = settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+        const prefix = settings?.prefix || '.';
 
         if (!chatId.endsWith('@g.us')) {
             await sock.sendMessage(
@@ -212,62 +360,22 @@ async function vcfCommand(sock, chatId, message) {
             return;
         }
 
-        const metadata = await sock.groupMetadata(chatId);
-        const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
-        const groupName = sanitizeVcardValue(metadata?.subject || 'Group');
+        const subcmd = getSubcommand(message);
 
-        if (!participants.length) {
-            await sock.sendMessage(
-                chatId,
-                { text: '❌ No participants found in this group.' },
-                { quoted: message }
-            );
+        if (subcmd === 'preview' || subcmd === 'list' || subcmd === 'view') {
+            await handlePreview(sock, chatId, message, brand, prefix);
+            return;
+        }
+
+        if (subcmd === 'delete' || subcmd === 'del' || subcmd === 'remove' || subcmd === 'clear') {
+            await handleDeleteExistingVcardList(sock, chatId, message, brand, prefix);
             return;
         }
 
         const cache = loadNameCache();
-        let cacheUpdated = false;
-        const vcards = [];
-        let namedCount = 0;
-        let savedCount = 0;
+        const { groupName, entries, cacheUpdated } = await buildGroupContacts(sock, chatId, cache);
 
-        for (let i = 0; i < participants.length; i++) {
-            const p = participants[i];
-            const digits = await resolvePhoneDigits(sock, p);
-            if (!digits) continue;
-
-            const intlPhone = formatInternationalPhone(digits);
-            const contactName = lookupContactName(sock, p, digits, cache);
-
-            if (contactName) {
-                namedCount++;
-                if (cache.byDigits[digits] !== contactName) {
-                    cache.byDigits[digits] = contactName;
-                    cacheUpdated = true;
-                }
-            }
-
-            // Use profile/contact name if set; otherwise save the phone number as-is
-            const displayLabel = contactName || intlPhone;
-
-            const card = [
-                'BEGIN:VCARD',
-                'VERSION:3.0',
-                `FN:${displayLabel}`,
-                `N:${displayLabel};;;;`,
-                `TEL;TYPE=CELL,VOICE,WA:${intlPhone}`,
-                'END:VCARD'
-            ].join('\r\n');
-
-            vcards.push(card);
-            savedCount++;
-        }
-
-        if (cacheUpdated) {
-            saveNameCache(cache);
-        }
-
-        if (!vcards.length) {
+        if (!entries.length) {
             await sock.sendMessage(
                 chatId,
                 {
@@ -276,6 +384,35 @@ async function vcfCommand(sock, chatId, message) {
                 { quoted: message }
             );
             return;
+        }
+
+        const vcards = [];
+        let namedCount = 0;
+
+        for (const item of entries) {
+            if (item.hasName) namedCount++;
+
+            const card = [
+                'BEGIN:VCARD',
+                'VERSION:3.0',
+                `FN:${item.displayLabel}`,
+                `N:${item.displayLabel};;;;`,
+                `TEL;TYPE=CELL,VOICE,WA:${item.intlPhone}`,
+                'END:VCARD'
+            ].join('\r\n');
+
+            vcards.push(card);
+        }
+
+        const previousBatch = cache.exportedLists?.[chatId];
+        cache.exportedLists[chatId] = {
+            groupName,
+            digits: entries.map((e) => e.digits),
+            updatedAt: new Date().toISOString()
+        };
+        saveNameCache(cache);
+        if (cacheUpdated) {
+            // Already saved above with exportedLists
         }
 
         const vcfContent = vcards.join('\r\n');
@@ -289,10 +426,12 @@ async function vcfCommand(sock, chatId, message) {
 ┗━━━━━━━━━━━━━❥❥❥
 
 ✩ 𝐆𝐫𝐨𝐮𝐩     : ${groupName}
-✩ 𝐂𝐨𝐧𝐭𝐚𝐜𝐭𝐬  : ${savedCount} (${namedCount} named, ${savedCount - namedCount} number-only)
+✩ 𝐂𝐨𝐧𝐭𝐚𝐜𝐭𝐬  : ${entries.length} (${namedCount} named, ${entries.length - namedCount} number-only)
 ✩ 𝐅𝐢𝐥𝐞      : ${safeFileName}
 ✩ 𝐓𝐢𝐦𝐞      : ${formatCatTime()}
-✩ 𝐓𝐢𝐩       : Tap the .vcf file to import or update contacts on your phone & WhatsApp.
+✩ 𝐏𝐫𝐞𝐯𝐢𝐞𝐰   : ${prefix}vcf preview
+✩ 𝐃𝐞𝐥𝐞𝐭𝐞    : ${prefix}vcf delete
+${previousBatch ? '✩ 𝐔𝐩𝐝𝐚𝐭𝐞    : Replaced previous vCard batch record for this group.' : ''}
 
 ✩ Brought to you by ANICADE Tech
 
