@@ -2,9 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/help.js
- * Description : Displays the TRESFOR-XD command menu with one command per
- *               line, separated sections, new Waifu/Add/Info commands, and
- *               optional banner image fallback.
+ * Description : Displays the full merged TRESFOR-XD command menu with one
+ *               command per line, separated sections, Waifu/Add/Info, games,
+ *               fun & utility tools, ANICADE Tech footer, and banner image.
  * ============================================================================ */
 
 const settings = require('../settings');
@@ -12,6 +12,8 @@ const fs = require('fs');
 const path = require('path');
 
 async function helpCommand(sock, chatId, message) {
+    let helpMessage = '';
+
     try {
         if (!sock || !chatId || !message?.key) return;
 
@@ -21,8 +23,8 @@ async function helpCommand(sock, chatId, message) {
         const ytChannel = global.ytch || 'N/A';
         const prefix = settings.prefix || '.';
 
-        // --- Build Separated Single-Line-Per-Command Menu ---
-        const helpMessage = `
+        // --- Build Merged Single-Line-Per-Command Menu ---
+        helpMessage = `
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ ❄️🌹${botName}🌹❄️
 ┗━━━━━━━━━━━━━❥❥❥
@@ -51,6 +53,20 @@ async function helpCommand(sock, chatId, message) {
 ✩ ${prefix}jid
 ✩ ${prefix}url
 ✩ ${prefix}vv
+
+━━━━━━━━━━━━━━━━━━━━
+
+┏━━━━━━━━━━━━━❥❥❥
+┃ 🛠️ 𝐔𝐒𝐄𝐅𝐔𝐋 𝐓𝐎𝐎𝐋𝐒
+┗━━━━━━━━━━━━━❥❥❥
+✩ ${prefix}calc <expression>
+✩ ${prefix}qr <text>
+✩ ${prefix}shorten <link>
+✩ ${prefix}short <link>
+✩ ${prefix}trt <text> <lang>
+✩ ${prefix}ss <link>
+✩ ${prefix}weather <city>
+✩ ${prefix}news
 
 ━━━━━━━━━━━━━━━━━━━━
 
@@ -162,6 +178,11 @@ async function helpCommand(sock, chatId, message) {
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ 🎮 𝐆𝐀𝐌𝐄𝐒 & 𝐀𝐑𝐂𝐀𝐃𝐄
 ┗━━━━━━━━━━━━━❥❥❥
+✩ ${prefix}connect4 @user
+✩ ${prefix}c4 @user
+✩ c1–c7
+✩ ${prefix}aviator <stake> <mult>
+✩ ${prefix}crash <stake> <mult>
 ✩ ${prefix}tictactoe @user
 ✩ ${prefix}hangman
 ✩ ${prefix}guess <letter>
@@ -183,20 +204,19 @@ async function helpCommand(sock, chatId, message) {
 ✩ ${prefix}tts <text>
 ✩ ${prefix}attp <text>
 ✩ ${prefix}lyrics <song>
-✩ ${prefix}trt <text> <lang>
-✩ ${prefix}ss <link>
 
 ━━━━━━━━━━━━━━━━━━━━
 
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ 🎉 𝐒𝐎𝐂𝐈𝐀𝐋 & 𝐅𝐔𝐍
 ┗━━━━━━━━━━━━━❥❥❥
+✩ ${prefix}roast @user
+✩ ${prefix}flip
+✩ ${prefix}coin
 ✩ ${prefix}meme
 ✩ ${prefix}joke
 ✩ ${prefix}quote
 ✩ ${prefix}fact
-✩ ${prefix}weather <city>
-✩ ${prefix}news
 ✩ ${prefix}8ball <question>
 ✩ ${prefix}compliment @user
 ✩ ${prefix}insult @user
@@ -331,7 +351,7 @@ async function helpCommand(sock, chatId, message) {
     } catch (error) {
         console.error('[HELP] Error in help command:', error?.message || error);
         try {
-            const fallbackMenu = typeof helpMessage === 'string'
+            const fallbackMenu = typeof helpMessage === 'string' && helpMessage.length
                 ? helpMessage
                 : '❌ Failed to display help menu.';
             await sock.sendMessage(chatId, { text: fallbackMenu }, { quoted: message });
