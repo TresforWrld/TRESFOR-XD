@@ -3,7 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : main.js
  * Description : Core WhatsApp message router, command dispatcher, group event
- *               handler, status updater, and temp-folder ENOSPC guard.
+ *               handler, status updater, waifu/trade hooks, and temp-folder
+ *               ENOSPC guard.
  * ============================================================================ */
 
 // 🧹 Fix for ENOSPC / temp overflow in hosted panels
@@ -42,7 +43,6 @@ const { isBanned } = require('./lib/isBanned');
 const yts = require('yt-search');
 const { fetchBuffer } = require('./lib/myfunc');
 const fetch = require('node-fetch');
-const ytdl = require('ytdl-core');
 const axios = require('axios');
 const ffmpeg = require('fluent-ffmpeg');
 const { isSudo } = require('./lib/index');
@@ -157,6 +157,8 @@ const { anticallCommand, readState: readAnticallState } = require('./commands/an
 const { pmblockerCommand, readState: readPmBlockerState } = require('./commands/pmblocker');
 const settingsCommand = require('./commands/settings');
 const soraCommand = require('./commands/sora');
+const waifuCommand = require('./commands/waifu');
+const { handleWaifuClaim } = require('./commands/waifu');
 
 // ============================================================================
 // GLOBAL SETTINGS & FORWARDED MESSAGE CONTEXT
@@ -199,12 +201,16 @@ async function groupJidCommand(sock, chatId, message) {
 // MAIN INCOMING MESSAGE HANDLER
 // ============================================================================
 async function handleMessages(sock, messageUpdate, printLog) {
+    let chatId = null;
+
     try {
         const { messages, type } = messageUpdate;
         if (type !== 'notify') return;
 
-        const message = messages[0];
+        const message = messages?.[0];
         if (!message?.message) return;
+
+        chatId = message.key.remoteJid;
 
         // Autoread & antidelete message storage
         await handleAutoread(sock, message);
@@ -218,7 +224,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
             return;
         }
 
-        const chatId = message.key.remoteJid;
         const senderId = message.key.participant || message.key.remoteJid;
         const isGroup = chatId.endsWith('@g.us');
         const senderIsSudo = await isSudo(senderId);
@@ -294,6 +299,12 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
             const handledSong = await handleSongReply(sock, chatId, message);
             if (handledSong) return;
+        }
+
+        // Waifu claim reply check ("claim")
+        if (/^claim\b/i.test(userMessage)) {
+            const claimed = await handleWaifuClaim(sock, chatId, message);
+            if (claimed) return;
         }
 
         // Tic-Tac-Toe move or surrender check
@@ -454,7 +465,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
             // --- Group Moderation & Management ---
             case userMessage.startsWith('.kick'): {
-                const mentionedJidListKick = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                const mentionedJidListKick = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
                 await kickCommand(sock, chatId, senderId, mentionedJidListKick, message);
                 commandExecuted = true;
                 break;
@@ -492,13 +503,13 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.warnings'): {
-                const mentionedJidListWarnings = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                const mentionedJidListWarnings = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
                 await warningsCommand(sock, chatId, mentionedJidListWarnings);
                 commandExecuted = true;
                 break;
             }
             case userMessage.startsWith('.warn'): {
-                const mentionedJidListWarn = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                const mentionedJidListWarn = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
                 await warnCommand(sock, chatId, senderId, mentionedJidListWarn, message);
                 commandExecuted = true;
                 break;
@@ -558,13 +569,13 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.promote'): {
-                const mentionedJidListPromote = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                const mentionedJidListPromote = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
                 await promoteCommand(sock, chatId, mentionedJidListPromote, message);
                 commandExecuted = true;
                 break;
             }
             case userMessage.startsWith('.demote'): {
-                const mentionedJidListDemote = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                const mentionedJidListDemote = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
                 await demoteCommand(sock, chatId, mentionedJidListDemote, message);
                 commandExecuted = true;
                 break;
@@ -907,7 +918,17 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
 
-            // --- Info, Fun, Arcade & Text Makers ---
+            // --- Anime Waifu Trade, Info, Fun, Arcade & Text Makers ---
+            case userMessage.startsWith('.waifu') || userMessage.startsWith('.roll') || userMessage.startsWith('.harem') || userMessage.startsWith('.wallet'): {
+                const parts = rawText.trim().split(/\s+/);
+                const firstWord = parts[0].toLowerCase();
+                let args = parts.slice(1);
+                if (firstWord === '.harem' && args.length === 0) args = ['harem'];
+                if (firstWord === '.wallet' && args.length === 0) args = ['wallet'];
+                await waifuCommand(sock, chatId, message, args);
+                commandExecuted = true;
+                break;
+            }
             case userMessage === '.meme':
                 await memeCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -959,33 +980,33 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             case userMessage === '.topmembers':
-                topMembers(sock, chatId, isGroup);
+                await topMembers(sock, chatId, isGroup);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.hangman'):
-                startHangman(sock, chatId);
+                await startHangman(sock, chatId);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.guess'): {
                 const guessedLetter = userMessage.split(' ')[1];
                 if (guessedLetter) {
-                    guessLetter(sock, chatId, guessedLetter);
+                    await guessLetter(sock, chatId, guessedLetter);
                 } else {
-                    sock.sendMessage(chatId, { text: 'Please guess a letter using .guess <letter>', ...channelInfo }, { quoted: message });
+                    await sock.sendMessage(chatId, { text: 'Please guess a letter using .guess <letter>', ...channelInfo }, { quoted: message });
                 }
                 commandExecuted = true;
                 break;
             }
             case userMessage.startsWith('.trivia'):
-                startTrivia(sock, chatId);
+                await startTrivia(sock, chatId);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.answer'): {
                 const answer = userMessage.split(' ').slice(1).join(' ');
                 if (answer) {
-                    answerTrivia(sock, chatId, answer);
+                    await answerTrivia(sock, chatId, answer);
                 } else {
-                    sock.sendMessage(chatId, { text: 'Please provide an answer using .answer <answer>', ...channelInfo }, { quoted: message });
+                    await sock.sendMessage(chatId, { text: 'Please provide an answer using .answer <answer>', ...channelInfo }, { quoted: message });
                 }
                 commandExecuted = true;
                 break;
@@ -1315,7 +1336,7 @@ async function handleGroupParticipantUpdate(sock, update) {
     try {
         const { id, participants, action, author } = update;
 
-        if (!id.endsWith('@g.us')) return;
+        if (!id?.endsWith('@g.us')) return;
 
         let isPublic = true;
         try {
