@@ -103,6 +103,19 @@ function getMenuSections(prefix) {
             ]
         },
         {
+            title: '🤖 MINI BOT',
+            commands: [
+                { cmd: `${prefix}minibot pair <number>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}minibot refresh [number]`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}minibot status`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}minibot disconnect [number]`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}minibot panel`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}mb <subcmd>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}pair <number>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}relink [number]`, addedAt: TODAY_ADDED_AT }
+            ]
+        },
+        {
             title: '🛠️ USEFUL TOOLS',
             commands: [
                 { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-09T00:00:00Z' },
