@@ -68,7 +68,7 @@ async function minibotCommand(sock, chatId, message, explicitArgs) {
             const { pairingCode } = await startMiniSession(targetPhone, {
                 ownerJid: senderJid || `${targetPhone}@s.whatsapp.net`,
                 requestCode: true,
-                wipeAuth: false
+                wipeAuth: true
             });
 
             await sock.sendMessage(chatId, {
