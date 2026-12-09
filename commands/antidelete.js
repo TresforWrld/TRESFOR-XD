@@ -2,9 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/antidelete.js
- * Description : Captures incoming messages and media (including view-once),
- *               reports deleted messages to the owner, and formats command
- *               and report output in TRESFOR-XD banner style.
+ * Description : Captures incoming messages and media (including view-once and
+ *               documents), reports deleted messages to the owner, and formats
+ *               command and report output in TRESFOR-XD banner style.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -13,6 +13,7 @@ const { writeFile, unlink } = require('fs/promises');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const isOwnerOrSudo = require('../lib/isOwner');
 const settings = require('../settings');
+const { formatCatTime } = require('../lib/time');
 
 const messageStore = new Map();
 const CONFIG_PATH = path.join(__dirname, '../data/antidelete.json');
@@ -61,6 +62,28 @@ function extractNumberDigits(jid) {
     const clean = normalizeJid(jid);
     if (!clean) return '';
     return clean.split('@')[0].replace(/\D/g, '');
+}
+
+async function resolveDisplayJidAndDigits(sock, rawJid, fallbackPhone = '') {
+    const clean = normalizeJid(rawJid);
+    let digits = extractNumberDigits(fallbackPhone) || extractNumberDigits(clean);
+    let mentionJid = clean;
+
+    if (clean.endsWith('@lid') && sock?.signalRepository?.lidMapping?.getPNForLID) {
+        try {
+            const pn = await sock.signalRepository.lidMapping.getPNForLID(clean);
+            const pnDigits = extractNumberDigits(pn);
+            if (pnDigits) {
+                digits = pnDigits;
+                mentionJid = `${pnDigits}@s.whatsapp.net`;
+            }
+        } catch (_) {}
+    }
+
+    return {
+        mentionJid,
+        digits: digits || clean.split('@')[0] || 'unknown'
+    };
 }
 
 function resolveOwnerJid(sock) {
@@ -224,13 +247,14 @@ async function handleAntideleteCommand(sock, chatId, message, match) {
                 .replace(/^[.!#/\\]?antidelete\b/i, '');
         const cleanMatch = String(rawMatch || '').trim().toLowerCase();
 
-        if (!cleanMatch) {
+        if (!cleanMatch || cleanMatch === 'status') {
             return sock.sendMessage(
                 chatId,
                 {
                     text: formatAntideleteBanner([
                         '𝐀𝐍𝐓𝐈𝐃𝐄𝐋𝐄𝐓𝐄 𝐒𝐄𝐓𝐔𝐏',
                         `𝐂𝐮𝐫𝐫𝐞𝐧𝐭 𝐒𝐭𝐚𝐭𝐮𝐬 : ${config.enabled ? '✅ 𝐄𝐧𝐚𝐛𝐥𝐞𝐝' : '❌ 𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝'}`,
+                        `𝐒𝐭𝐨𝐫𝐞𝐝 𝐌𝐬𝐠𝐬  : ${messageStore.size}/${MAX_STORED_MESSAGES}`,
                         '',
                         `• *${prefix}antidelete on* — 𝐄𝐧𝐚𝐛𝐥𝐞`,
                         `• *${prefix}antidelete off* — 𝐃𝐢𝐬𝐚𝐛𝐥𝐞`,
@@ -299,6 +323,9 @@ async function storeMessage(sock, message) {
         let content = '';
         let mediaType = '';
         let mediaPath = '';
+        let fileName = '';
+        let mimetype = '';
+        let isPtt = false;
         let isViewOnce = false;
 
         const sender = normalizeJid(message.key.participant || message.key.remoteJid || '');
@@ -351,11 +378,21 @@ async function storeMessage(sock, message) {
             await writeFile(mediaPath, buffer);
         } else if (message.message?.audioMessage) {
             mediaType = 'audio';
-            const mime = message.message.audioMessage.mimetype || '';
-            const ext = mime.includes('ogg') ? 'ogg' : 'mp3';
+            mimetype = message.message.audioMessage.mimetype || 'audio/mpeg';
+            isPtt = Boolean(message.message.audioMessage.ptt);
+            const ext = mimetype.includes('ogg') ? 'ogg' : 'mp3';
             const stream = await downloadContentFromMessage(message.message.audioMessage, 'audio');
             const buffer = await collectStreamBuffer(stream);
             mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.${ext}`);
+            await writeFile(mediaPath, buffer);
+        } else if (message.message?.documentMessage) {
+            mediaType = 'document';
+            mimetype = message.message.documentMessage.mimetype || 'application/octet-stream';
+            fileName = message.message.documentMessage.fileName || `${messageId}.bin`;
+            content = message.message.documentMessage.caption || '';
+            const stream = await downloadContentFromMessage(message.message.documentMessage, 'document');
+            const buffer = await collectStreamBuffer(stream);
+            mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}_${path.basename(fileName)}`);
             await writeFile(mediaPath, buffer);
         }
 
@@ -363,7 +400,11 @@ async function storeMessage(sock, message) {
             content,
             mediaType,
             mediaPath,
+            fileName,
+            mimetype,
+            isPtt,
             sender,
+            senderPn: message.key?.participantAlt || message.key?.remoteJidAlt || '',
             group: String(message.key.remoteJid || '').endsWith('@g.us') ? message.key.remoteJid : null,
             timestamp: new Date().toISOString()
         });
@@ -372,16 +413,20 @@ async function storeMessage(sock, message) {
         const ownerJid = resolveOwnerJid(sock);
         if (isViewOnce && mediaType && mediaPath && fs.existsSync(mediaPath) && ownerJid) {
             try {
-                const senderDigits = extractNumberDigits(sender) || sender.split('@')[0];
+                const { mentionJid, digits } = await resolveDisplayJidAndDigits(
+                    sock,
+                    sender,
+                    message.key?.participantAlt || message.key?.remoteJidAlt || ''
+                );
                 const caption = formatAntideleteBanner([
                     `𝐀𝐧𝐭𝐢-𝐕𝐢𝐞𝐰𝐎𝐧𝐜𝐞 ${mediaType}`,
-                    `𝐅𝐫𝐨𝐦 : @${senderDigits}`,
+                    `𝐅𝐫𝐨𝐦 : @${digits}`,
                     ...(content ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${content}`] : [])
                 ], '👁️ 𝐀𝐍𝐓𝐈 𝐕𝐈𝐄𝐖 𝐎𝐍𝐂𝐄');
 
                 const mediaOptions = {
                     caption,
-                    ...(sender ? { mentions: [sender] } : {})
+                    ...(mentionJid ? { mentions: [mentionJid] } : {})
                 };
 
                 if (mediaType === 'image') {
@@ -412,7 +457,7 @@ async function handleMessageRevocation(sock, revocationMessage) {
         const messageId = revocationMessage.message.protocolMessage.key.id;
         if (!messageId) return;
 
-        const deletedBy = normalizeJid(
+        const rawDeletedBy = normalizeJid(
             revocationMessage.participant ||
             revocationMessage.key?.participant ||
             revocationMessage.key?.remoteJid ||
@@ -420,24 +465,25 @@ async function handleMessageRevocation(sock, revocationMessage) {
         );
         const ownerJid = resolveOwnerJid(sock);
         const botDigits = extractNumberDigits(sock?.user?.id || sock?.user?.lid || '');
-        const deletedDigits = extractNumberDigits(deletedBy);
+
+        const deletedInfo = await resolveDisplayJidAndDigits(
+            sock,
+            rawDeletedBy,
+            revocationMessage.key?.participantAlt || revocationMessage.key?.remoteJidAlt || ''
+        );
 
         if (
             revocationMessage.key?.fromMe ||
-            (deletedBy && ownerJid && deletedBy.toLowerCase() === ownerJid.toLowerCase()) ||
-            (botDigits && deletedDigits && botDigits === deletedDigits)
+            (rawDeletedBy && ownerJid && rawDeletedBy.toLowerCase() === ownerJid.toLowerCase()) ||
+            (botDigits && deletedInfo.digits && botDigits === deletedInfo.digits)
         ) {
             return;
         }
 
         const original = messageStore.get(messageId);
-        if (!original) return;
+        if (!original || !ownerJid) return;
 
-        if (!ownerJid) return;
-
-        const sender = normalizeJid(original.sender || '');
-        const senderDigits = extractNumberDigits(sender) || sender.split('@')[0] || 'unknown';
-        const deletedTag = deletedDigits || deletedBy.split('@')[0] || senderDigits;
+        const senderInfo = await resolveDisplayJidAndDigits(sock, original.sender || '', original.senderPn || '');
 
         let groupName = '';
         if (original.group && typeof sock.groupMetadata === 'function') {
@@ -447,22 +493,12 @@ async function handleMessageRevocation(sock, revocationMessage) {
             } catch (_) {}
         }
 
-        const timeZone = settings?.timezone || 'Africa/Lusaka';
-        const time = new Date().toLocaleString('en-US', {
-            timeZone,
-            hour12: true,
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            day: '2-digit',
-            month: '2-digit',
-            year: 'numeric'
-        });
+        const time = formatCatTime();
 
         const reportLines = [
-            `🗑️ 𝐃𝐞𝐥𝐞𝐭𝐞𝐝 𝐁𝐲 : @${deletedTag}`,
-            `👤 𝐒𝐞𝐧𝐝𝐞𝐫     : @${senderDigits}`,
-            `📱 𝐍𝐮𝐦𝐛𝐞𝐫     : ${sender || senderDigits}`,
+            `🗑️ 𝐃𝐞𝐥𝐞𝐭𝐞𝐝 𝐁𝐲 : @${deletedInfo.digits}`,
+            `👤 𝐒𝐞𝐧𝐝𝐞𝐫     : @${senderInfo.digits}`,
+            `📱 𝐍𝐮𝐦𝐛𝐞𝐫     : +${senderInfo.digits}`,
             `🕒 𝐓𝐢𝐦𝐞       : ${time}`
         ];
 
@@ -475,7 +511,7 @@ async function handleMessageRevocation(sock, revocationMessage) {
             reportLines.push(original.content);
         }
 
-        const mentions = [deletedBy, sender].filter(Boolean);
+        const mentions = [...new Set([deletedInfo.mentionJid, senderInfo.mentionJid].filter(Boolean))];
         await sock.sendMessage(ownerJid, {
             text: formatAntideleteBanner(reportLines, '🔰 𝐀𝐍𝐓𝐈𝐃𝐄𝐋𝐄𝐓𝐄 𝐑𝐄𝐏𝐎𝐑𝐓'),
             ...(mentions.length > 0 ? { mentions } : {})
@@ -485,12 +521,12 @@ async function handleMessageRevocation(sock, revocationMessage) {
         if (original.mediaType && original.mediaPath && fs.existsSync(original.mediaPath)) {
             const mediaCaption = formatAntideleteBanner([
                 `𝐃𝐞𝐥𝐞𝐭𝐞𝐝 ${original.mediaType}`,
-                `𝐅𝐫𝐨𝐦 : @${senderDigits}`
+                `𝐅𝐫𝐨𝐦 : @${senderInfo.digits}`
             ], '📎 𝐃𝐄𝐋𝐄𝐓𝐄𝐃 𝐌𝐄𝐃𝐈𝐀');
 
             const mediaOptions = {
                 caption: mediaCaption,
-                ...(sender ? { mentions: [sender] } : {})
+                ...(senderInfo.mentionJid ? { mentions: [senderInfo.mentionJid] } : {})
             };
 
             try {
@@ -515,8 +551,16 @@ async function handleMessageRevocation(sock, revocationMessage) {
                     case 'audio':
                         await sock.sendMessage(ownerJid, {
                             audio: { url: original.mediaPath },
-                            mimetype: 'audio/mpeg',
-                            ptt: false
+                            mimetype: original.mimetype || 'audio/mpeg',
+                            ptt: Boolean(original.isPtt)
+                        });
+                        break;
+                    case 'document':
+                        await sock.sendMessage(ownerJid, {
+                            document: { url: original.mediaPath },
+                            mimetype: original.mimetype || 'application/octet-stream',
+                            fileName: original.fileName || path.basename(original.mediaPath),
+                            ...mediaOptions
                         });
                         break;
                 }
