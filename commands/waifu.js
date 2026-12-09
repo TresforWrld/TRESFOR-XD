@@ -2,9 +2,10 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/waifu.js
- * Description : Telegram-style 339-character anime collector with real
- *               character artwork lookup, rarity-weighted spawns, virtual
- *               wallets, player-to-player trading/gifting, and CAT timestamps.
+ * Description : Full 339-character anime/waifu collector, virtual wallet, and
+ *               player-to-player trading/gifting game with reliable image
+ *               fetching, buffer validation, CAT timestamps, and TRESFOR-XD
+ *               banner formatting.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -137,7 +138,36 @@ function getMentionedJids(message) {
     return Array.isArray(ctx.mentionedJid) ? ctx.mentionedJid : [];
 }
 
-// --- Fetch Character-Matched Artwork With Fallback Endpoints ---
+function isValidImageBuffer(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 1024) return false;
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng =
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47;
+    const isWebp =
+        buf.length >= 12 &&
+        buf.slice(0, 4).toString('ascii') === 'RIFF' &&
+        buf.slice(8, 12).toString('ascii') === 'WEBP';
+    return isJpeg || isPng || isWebp;
+}
+
+async function downloadBuffer(url) {
+    const res = await axios.get(url, {
+        responseType: 'arraybuffer',
+        timeout: 15000,
+        maxContentLength: 10 * 1024 * 1024,
+        headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) TRESFOR-XD/2.0',
+            'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+        }
+    });
+    const buf = Buffer.from(res.data);
+    return isValidImageBuffer(buf) ? buf : null;
+}
+
+// --- Fetch Character-Matched Artwork With Reliable Fallbacks ---
 async function fetchCharacterImageBuffer(characterName) {
     const cleanName = String(characterName || '')
         .replace(/\s*\([^)]*\)/g, '')
@@ -146,24 +176,46 @@ async function fetchCharacterImageBuffer(characterName) {
     if (cleanName && imageUrlCache.has(cleanName)) {
         try {
             const cachedUrl = imageUrlCache.get(cleanName);
-            const imgRes = await axios.get(cachedUrl, {
-                responseType: 'arraybuffer',
-                timeout: 15000,
-                maxContentLength: 10 * 1024 * 1024
-            });
-            const buf = Buffer.from(imgRes.data);
-            if (buf.length > 512) return { buffer: buf, imageUrl: cachedUrl };
-        } catch (_) {
+            const buf = await downloadBuffer(cachedUrl);
+            if (buf) return { buffer: buf, imageUrl: cachedUrl };
+        } catch (err) {
+            console.log(`[WAIFU IMG] Cached URL failed for ${cleanName}:`, err?.response?.status || err?.message);
             imageUrlCache.delete(cleanName);
         }
     }
 
-    // 1. Try Jikan (MyAnimeList) Character Artwork Lookup
+    // 1. Fast anime artwork APIs first (less prone to IP rate limits than Jikan)
+    const fastEndpoints = [
+        'https://api.waifu.pics/sfw/waifu',
+        'https://api.waifu.pics/sfw/neko',
+        'https://nekos.best/api/v2/waifu'
+    ];
+
+    for (const url of fastEndpoints) {
+        try {
+            const res = await axios.get(url, {
+                timeout: 10000,
+                headers: { 'User-Agent': 'TRESFOR-XD-Bot/2.0' }
+            });
+            const imgUrl =
+                res?.data?.url ||
+                res?.data?.results?.[0]?.url ||
+                '';
+            if (typeof imgUrl === 'string' && /^https?:\/\//i.test(imgUrl)) {
+                const buf = await downloadBuffer(imgUrl);
+                if (buf) return { buffer: buf, imageUrl: imgUrl };
+            }
+        } catch (err) {
+            console.log(`[WAIFU IMG] Fallback ${url} failed:`, err?.response?.status || err?.message);
+        }
+    }
+
+    // 2. Try Jikan (MyAnimeList) Character Artwork Lookup
     if (cleanName) {
         try {
             const jikanUrl = `https://api.jikan.moe/v4/characters?q=${encodeURIComponent(cleanName)}&limit=1`;
             const res = await axios.get(jikanUrl, {
-                timeout: 12000,
+                timeout: 10000,
                 headers: { 'User-Agent': 'TRESFOR-XD-Bot/2.0' }
             });
             const charData = Array.isArray(res?.data?.data) ? res.data.data[0] : null;
@@ -173,46 +225,18 @@ async function fetchCharacterImageBuffer(characterName) {
                 '';
 
             if (typeof imgUrl === 'string' && /^https?:\/\//i.test(imgUrl) && !imgUrl.includes('questionmark')) {
-                const imgRes = await axios.get(imgUrl, {
-                    responseType: 'arraybuffer',
-                    timeout: 15000,
-                    maxContentLength: 10 * 1024 * 1024
-                });
-                const buf = Buffer.from(imgRes.data);
-                if (buf.length > 512) {
+                const buf = await downloadBuffer(imgUrl);
+                if (buf) {
                     imageUrlCache.set(cleanName, imgUrl);
                     return { buffer: buf, imageUrl: imgUrl };
                 }
             }
-        } catch (_) {
-            // Fall through to anime card fallback APIs
+        } catch (err) {
+            console.log(`[WAIFU IMG] Jikan lookup failed for ${cleanName}:`, err?.response?.status || err?.message);
         }
     }
 
-    // 2. Fallback Anime Artwork Endpoints
-    const fallbackEndpoints = [
-        'https://api.waifu.pics/sfw/waifu',
-        'https://api.waifu.pics/sfw/neko'
-    ];
-
-    for (const url of fallbackEndpoints) {
-        try {
-            const res = await axios.get(url, { timeout: 12000 });
-            const imgUrl = res?.data?.url;
-            if (typeof imgUrl === 'string' && /^https?:\/\//i.test(imgUrl)) {
-                const imgRes = await axios.get(imgUrl, {
-                    responseType: 'arraybuffer',
-                    timeout: 15000,
-                    maxContentLength: 10 * 1024 * 1024
-                });
-                const buf = Buffer.from(imgRes.data);
-                if (buf.length > 512) {
-                    return { buffer: buf, imageUrl: imgUrl };
-                }
-            }
-        } catch (_) {}
-    }
-
+    console.log(`[WAIFU IMG] All image sources failed for ${cleanName || 'character'}, sending text fallback.`);
     return { buffer: null, imageUrl: '' };
 }
 
@@ -664,7 +688,7 @@ async function waifuCommand(sock, chatId, message, args = []) {
 
         setTimeout(() => {
             const cur = activeSpawns.get(chatId);
-            if (cur && currentMatches(cur, expiresAt)) {
+            if (cur && cur.expiresAt === expiresAt) {
                 activeSpawns.delete(chatId);
             }
         }, SPAWN_TTL_MS + 500);
@@ -697,10 +721,6 @@ async function waifuCommand(sock, chatId, message, args = []) {
     } catch (err) {
         console.error('[WAIFU] Command error:', err?.message || err);
     }
-}
-
-function currentMatches(cur, expiresAt) {
-    return cur && cur.expiresAt === expiresAt;
 }
 
 module.exports = waifuCommand;
