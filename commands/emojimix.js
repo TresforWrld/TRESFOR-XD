@@ -2,9 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/emojimix.js
- * Description : Mixes two emojis into a WhatsApp WebP sticker via Emoji
- *               Kitchen / Tenor media and formats notices in TRESFOR-XD
- *               banner style.
+ * Description : Mixes two emojis into a WhatsApp sticker (WebP via ffmpeg or
+ *               PNG fallback) with multi-source Emoji Kitchen lookup and
+ *               TRESFOR-XD banner formatting.
  * ============================================================================ */
 
 const fetch = require('node-fetch');
@@ -38,6 +38,18 @@ function cleanupFile(filePath) {
     } catch (_) {}
 }
 
+function emojiToCodepoints(emoji) {
+    const clean = String(emoji || '').replace(/\uFE0F/g, '').trim();
+    const cps = [];
+    for (const ch of clean) {
+        const cp = ch.codePointAt(0);
+        if (cp && cp !== 0x200d) {
+            cps.push(cp.toString(16).toLowerCase());
+        }
+    }
+    return cps.join('-');
+}
+
 async function fetchJsonWithTimeout(url) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
@@ -50,9 +62,11 @@ async function fetchJsonWithTimeout(url) {
             }
         });
         if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
+            return null;
         }
         return await response.json();
+    } catch (_) {
+        return null;
     } finally {
         if (timer) clearTimeout(timer);
     }
@@ -71,15 +85,17 @@ async function fetchBufferWithTimeout(url) {
             }
         });
         if (!response.ok) {
-            throw new Error(`Image fetch HTTP ${response.status}`);
+            return null;
         }
-        return await response.buffer();
+        const buf = await response.buffer();
+        return Buffer.isBuffer(buf) && buf.length > 0 ? buf : null;
+    } catch (_) {
+        return null;
     } finally {
         if (timer) clearTimeout(timer);
     }
 }
 
-// --- Extract Direct Image URL From Tenor Result ---
 function extractTenorImageUrl(resultItem) {
     const formats = resultItem?.media_formats || {};
     const candidates = [
@@ -101,33 +117,68 @@ function extractTenorImageUrl(resultItem) {
     return '';
 }
 
-// --- Query Emoji Kitchen Pair (With Reverse Fallback) ---
-async function findMixedEmojiImageUrl(emoji1, emoji2) {
+// --- Query Tenor Emoji Kitchen ---
+async function queryTenorPair(emoji1, emoji2) {
+    const query = `${encodeURIComponent(emoji1)}_${encodeURIComponent(emoji2)}`;
+    const url =
+        `https://tenor.googleapis.com/v2/featured` +
+        `?key=${encodeURIComponent(TENOR_API_KEY)}` +
+        `&contentfilter=high` +
+        `&media_filter=png_transparent` +
+        `&component=proactive` +
+        `&collection=emoji_kitchen_v5` +
+        `&q=${query}`;
+
+    const data = await fetchJsonWithTimeout(url);
+    const results = Array.isArray(data?.results) ? data.results : [];
+    for (const item of results) {
+        const imgUrl = extractTenorImageUrl(item);
+        if (imgUrl) return imgUrl;
+    }
+    return '';
+}
+
+// --- Fallback Direct Emoji Kitchen PNG Lookup ---
+async function queryDirectEmojiKitchenBuffer(emoji1, emoji2) {
+    const cp1 = emojiToCodepoints(emoji1);
+    const cp2 = emojiToCodepoints(emoji2);
+    if (!cp1 || !cp2) return null;
+
+    const comboPairs = [
+        [`u${cp1}`, `u${cp2}`],
+        ...(cp1 !== cp2 ? [[`u${cp2}`, `u${cp1}`]] : [])
+    ];
+
+    const years = ['20230301', '20221101', '20220815', '20220506', '20210831', '20201001'];
+
+    for (const [a, b] of comboPairs) {
+        for (const dateVer of years) {
+            const directUrl =
+                `https://www.gstatic.com/android/keyboard/emojikitchen/${dateVer}/${a}/${a}_${b}.png`;
+            const buf = await fetchBufferWithTimeout(directUrl);
+            if (buf) return buf;
+        }
+    }
+
+    return null;
+}
+
+// --- Resolve Mixed Emoji Image Buffer ---
+async function resolveMixedEmojiBuffer(emoji1, emoji2) {
     const pairs = [
         [emoji1, emoji2],
         ...(emoji1 !== emoji2 ? [[emoji2, emoji1]] : [])
     ];
 
     for (const [first, second] of pairs) {
-        const query = `${encodeURIComponent(first)}_${encodeURIComponent(second)}`;
-        const url =
-            `https://tenor.googleapis.com/v2/featured` +
-            `?key=${encodeURIComponent(TENOR_API_KEY)}` +
-            `&contentfilter=high` +
-            `&media_filter=png_transparent` +
-            `&component=proactive` +
-            `&collection=emoji_kitchen_v5` +
-            `&q=${query}`;
-
-        const data = await fetchJsonWithTimeout(url);
-        const results = Array.isArray(data?.results) ? data.results : [];
-        for (const item of results) {
-            const imgUrl = extractTenorImageUrl(item);
-            if (imgUrl) return imgUrl;
+        const tenorUrl = await queryTenorPair(first, second);
+        if (tenorUrl) {
+            const buf = await fetchBufferWithTimeout(tenorUrl);
+            if (buf) return buf;
         }
     }
 
-    return '';
+    return queryDirectEmojiKitchenBuffer(emoji1, emoji2);
 }
 
 function convertToStickerWebp(inputPath, outputPath) {
@@ -141,6 +192,9 @@ function convertToStickerWebp(inputPath, outputPath) {
             { timeout: FFMPEG_TIMEOUT_MS },
             (error) => {
                 if (error) return reject(error);
+                if (!fs.existsSync(outputPath)) {
+                    return reject(new Error('FFmpeg did not produce output file'));
+                }
                 resolve();
             }
         );
@@ -210,8 +264,8 @@ async function emojimixCommand(sock, chatId, msg) {
             return;
         }
 
-        const imageUrl = await findMixedEmojiImageUrl(emoji1, emoji2);
-        if (!imageUrl) {
+        const imageBuffer = await resolveMixedEmojiBuffer(emoji1, emoji2);
+        if (!imageBuffer) {
             await sock.sendMessage(
                 chatId,
                 {
@@ -233,25 +287,30 @@ async function emojimixCommand(sock, chatId, msg) {
         const stamp = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
         tempFile = path.join(tmpDir, `temp_${stamp}.png`);
         outputFile = path.join(tmpDir, `sticker_${stamp}.webp`);
-
-        const imageBuffer = await fetchBufferWithTimeout(imageUrl);
-        if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
-            throw new Error('Downloaded emoji image is empty');
-        }
         fs.writeFileSync(tempFile, imageBuffer);
 
-        await convertToStickerWebp(tempFile, outputFile);
-
-        if (!fs.existsSync(outputFile)) {
-            throw new Error('Failed to create sticker file');
+        try {
+            await convertToStickerWebp(tempFile, outputFile);
+            const stickerBuffer = fs.readFileSync(outputFile);
+            await sock.sendMessage(
+                chatId,
+                { sticker: stickerBuffer },
+                { quoted: msg }
+            );
+        } catch (ffmpegErr) {
+            console.warn('[EMOJIMIX] WebP conversion fallback to image:', ffmpegErr?.message || ffmpegErr);
+            await sock.sendMessage(
+                chatId,
+                {
+                    image: imageBuffer,
+                    caption: formatEmojimixBanner([
+                        `𝐌𝐢𝐱 : ${emoji1} + ${emoji2}`,
+                        `𝐁𝐲  : ${botName}`
+                    ], '🎴 𝐄𝐌𝐎𝐉𝐈 𝐌𝐈𝐗')
+                },
+                { quoted: msg }
+            );
         }
-
-        const stickerBuffer = fs.readFileSync(outputFile);
-        await sock.sendMessage(
-            chatId,
-            { sticker: stickerBuffer },
-            { quoted: msg }
-        );
     } catch (error) {
         console.error('[EMOJIMIX] Error in emojimix command:', error?.message || error);
         try {
