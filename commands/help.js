@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
-const TODAY_ADDED_AT = '2026-12-09T19:28:00Z';
+const TODAY_ADDED_AT = '2026-12-10T00:00:00Z';
 
 function getMenuSections(prefix) {
     return [
@@ -22,7 +22,7 @@ function getMenuSections(prefix) {
             commands: [
                 { cmd: `${prefix}help` },
                 { cmd: `${prefix}menu` },
-                { cmd: `${prefix}newcmds`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}newcmds`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}info`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}ping` },
                 { cmd: `${prefix}alive` },
@@ -39,9 +39,10 @@ function getMenuSections(prefix) {
             title: '👮 GROUP ADMIN',
             commands: [
                 { cmd: `${prefix}add <number/@user>`, addedAt: '2026-12-09T00:00:00Z' },
-                { cmd: `${prefix}save [phone/@user/latest/list]`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}savestatus [phone/@user/latest/list]`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}history <on/off>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}antigroupmention <on/off/kick>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}save [phone/@user/latest/list]`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}savestatus [phone/@user/latest/list]`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}history <on/off>`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}vcf`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}vcf preview`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}vcf delete`, addedAt: '2026-12-09T00:00:00Z' },
@@ -80,8 +81,9 @@ function getMenuSections(prefix) {
         {
             title: '🔐 OWNER CONTROLS',
             commands: [
-                { cmd: `${prefix}broadcast [scope] <message>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}bc [scope] <message>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}tostatus [text/media]`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}broadcast [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}bc [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}mode <public/private>` },
                 { cmd: `${prefix}settings` },
                 { cmd: `${prefix}update` },
@@ -105,19 +107,21 @@ function getMenuSections(prefix) {
         {
             title: '🤖 MINI BOT',
             commands: [
-                { cmd: `${prefix}minibot pair <number>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}minibot refresh [number]`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}minibot status`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}minibot disconnect [number]`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}minibot panel`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}mb <subcmd>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}pair <number>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}relink [number]`, addedAt: TODAY_ADDED_AT }
+                { cmd: `${prefix}minibot pair <number>`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}minibot refresh [number]`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}minibot status`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}minibot disconnect [number]`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}minibot panel`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}mb <subcmd>`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}pair <number>`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}relink [number]`, addedAt: '2026-12-09T19:28:00Z' }
             ]
         },
         {
             title: '🛠️ USEFUL TOOLS',
             commands: [
+                { cmd: `${prefix}anime <title>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}animeani <title>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}qr <text>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}shorten <link>`, addedAt: '2026-12-09T00:00:00Z' },
@@ -144,8 +148,10 @@ function getMenuSections(prefix) {
         {
             title: '📥 MEDIA DOWNLOADS',
             commands: [
-                { cmd: `${prefix}yvideo <video name>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}toaudio (reply video)`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}movie <title>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}apk <app name>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}yvideo <video name>`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}toaudio (reply video)`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}play <song name>` },
                 { cmd: `${prefix}song <song name>` },
                 { cmd: `${prefix}spotify <query>` },
@@ -159,8 +165,8 @@ function getMenuSections(prefix) {
         {
             title: '🎨 MEDIA EDITOR',
             commands: [
-                { cmd: `${prefix}audiosticker (reply audio)`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}asticker (reply audio)`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}audiosticker (reply audio)`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}asticker (reply audio)`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}sticker` },
                 { cmd: `${prefix}s` },
                 { cmd: `${prefix}simage` },
