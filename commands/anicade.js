@@ -2,10 +2,26 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/anicade.js
- * Description : Explains how to use Anime Anicade commands in TRESFOR-XD.
+ * Description : Explains how to use Anime Anicade commands in TRESFOR-XD
+ *               alongside the Anicade banner image.
  * ============================================================================ */
 
+const fs = require('fs');
+const path = require('path');
 const { formatCard } = require('../lib/uiFormat');
+
+function resolveAnicadeImagePath() {
+    const candidates = [
+        path.join(process.cwd(), 'assets', 'anicade.jpeg'),
+        path.join(__dirname, '..', 'assets', 'anicade.jpeg'),
+        path.join(process.cwd(), 'assests', 'anicade.jpeg'),
+        path.join(__dirname, '..', 'assests', 'anicade.jpeg')
+    ];
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+}
 
 async function anicadeGuideCommand(sock, chatId, message) {
     try {
@@ -30,6 +46,20 @@ async function anicadeGuideCommand(sock, chatId, message) {
             '#anime #animeani #anicade',
             '✩ Powered by ANICADE Tech'
         ].join('\n');
+
+        const imagePath = resolveAnicadeImagePath();
+        if (imagePath) {
+            const imageBuffer = fs.readFileSync(imagePath);
+            await sock.sendMessage(
+                chatId,
+                {
+                    image: imageBuffer,
+                    caption: text
+                },
+                { quoted: message }
+            );
+            return;
+        }
 
         await sock.sendMessage(chatId, { text }, { quoted: message });
     } catch (err) {
