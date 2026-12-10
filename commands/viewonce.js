@@ -102,6 +102,14 @@ function isViewOnceMedia(mediaMsg, hadViewOnceWrapper) {
     );
 }
 
+function hasDownloadableMedia(mediaMsg) {
+    if (!mediaMsg || typeof mediaMsg !== 'object') return false;
+    return Boolean(
+        (typeof mediaMsg.url === 'string' && mediaMsg.url.length > 0) ||
+        (typeof mediaMsg.directPath === 'string' && mediaMsg.directPath.length > 0)
+    );
+}
+
 async function streamToBuffer(stream) {
     const chunks = [];
     for await (const chunk of stream) {
@@ -127,6 +135,17 @@ async function viewonceCommand(sock, chatId, message) {
         const audioMsg = quoted?.audioMessage;
 
         if (imageMsg && isViewOnceMedia(imageMsg, hadViewOnceWrapper)) {
+            if (!hasDownloadableMedia(imageMsg)) {
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatBanner(['⚠️ 𝐐𝐮𝐨𝐭𝐞𝐝 𝐢𝐦𝐚𝐠𝐞 𝐦𝐢𝐬𝐬𝐢𝐧𝐠 𝐦𝐞𝐝𝐢𝐚 𝐔𝐑𝐋/𝐩𝐚𝐭𝐡 (𝐦𝐚𝐲 𝐛𝐞 𝐞𝐱𝐩𝐢𝐫𝐞𝐝 𝐨𝐫 𝐮𝐧𝐜𝐚𝐜𝐡𝐞𝐝).'])
+                    },
+                    { quoted: message }
+                );
+                return;
+            }
+
             const stream = await downloadContentFromMessage(imageMsg, 'image');
             const buffer = await streamToBuffer(stream);
 
@@ -148,6 +167,17 @@ async function viewonceCommand(sock, chatId, message) {
         }
 
         if (videoMsg && isViewOnceMedia(videoMsg, hadViewOnceWrapper)) {
+            if (!hasDownloadableMedia(videoMsg)) {
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatBanner(['⚠️ 𝐐𝐮𝐨𝐭𝐞𝐝 𝐯𝐢𝐝𝐞𝐨 𝐦𝐢𝐬𝐬𝐢𝐧𝐠 𝐦𝐞𝐝𝐢𝐚 𝐔𝐑𝐋/𝐩𝐚𝐭𝐡 (𝐦𝐚𝐲 𝐛𝐞 𝐞𝐱𝐩𝐢𝐫𝐞𝐝 𝐨𝐫 𝐮𝐧𝐜𝐚𝐜𝐡𝐞𝐝).'])
+                    },
+                    { quoted: message }
+                );
+                return;
+            }
+
             const stream = await downloadContentFromMessage(videoMsg, 'video');
             const buffer = await streamToBuffer(stream);
 
@@ -169,6 +199,17 @@ async function viewonceCommand(sock, chatId, message) {
         }
 
         if (audioMsg && isViewOnceMedia(audioMsg, hadViewOnceWrapper)) {
+            if (!hasDownloadableMedia(audioMsg)) {
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatBanner(['⚠️ 𝐐𝐮𝐨𝐭𝐞𝐝 𝐚𝐮𝐝𝐢𝐨 𝐦𝐢𝐬𝐬𝐢𝐧𝐠 𝐦𝐞𝐝𝐢𝐚 𝐔𝐑𝐋/𝐩𝐚𝐭𝐡 (𝐦𝐚𝐲 𝐛𝐞 𝐞𝐱𝐩𝐢𝐫𝐞𝐝 𝐨𝐫 𝐮𝐧𝐜𝐚𝐜𝐡𝐞𝐝).'])
+                    },
+                    { quoted: message }
+                );
+                return;
+            }
+
             const stream = await downloadContentFromMessage(audioMsg, 'audio');
             const buffer = await streamToBuffer(stream);
 
