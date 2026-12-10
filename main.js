@@ -61,6 +61,7 @@ const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager
 const tagAllCommand = require('./commands/tagall');
 const helpCommand = require('./commands/help');
 const { newCommandsCommand } = require('./commands/help');
+const progressCommandsCmd = require('./commands/progresscmds');
 const banCommand = require('./commands/ban');
 const { promoteCommand } = require('./commands/promote');
 const { demoteCommand } = require('./commands/demote');
@@ -1119,6 +1120,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
             // --- General, Info & Owner Controls ---
             case userMessage === '.newcmds' || userMessage === '.new':
                 await newCommandsCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.progresscmds' || userMessage === '.pacecmds':
+                await progressCommandsCmd(sock, chatId, message);
                 commandExecuted = true;
                 break;
             case userMessage === '.help' || userMessage === '.menu' || userMessage === '.bot' || userMessage === '.list':
