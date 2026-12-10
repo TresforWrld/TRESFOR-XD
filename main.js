@@ -761,9 +761,15 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 await anicadeGuideCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.animeani') || userMessage.startsWith('.anime'): {
-                const animeArgs = rawText.replace(/^\.(?:animeani|anime)\b/i, '').trim().split(/\s+/).filter(Boolean);
+            case userMessage.startsWith('.animeani'): {
+                const animeArgs = rawText.replace(/^\.animeani\b/i, '').trim().split(/\s+/).filter(Boolean);
                 await animeAniCommand(sock, chatId, message, animeArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.anime'): {
+                const animeArgs = rawText.replace(/^\.anime\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await animeCommand(sock, chatId, message, animeArgs);
                 commandExecuted = true;
                 break;
             }
