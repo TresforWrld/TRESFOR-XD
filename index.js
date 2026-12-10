@@ -35,6 +35,7 @@ const settings = require('./settings');
 const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotManager');
 
 let miniSessionsRestored = false;
+let isReconnecting = false;
 
 function getBrandTitle() {
     return global.botname || settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
@@ -68,24 +69,23 @@ const storeWriteTimer = setInterval(() => {
     } catch (err) {
         console.error('[STORE] Write error:', err?.message || err);
     }
-}, settings.storeWriteInterval || 10000);
+}, settings.storeWriteInterval || 15000);
 if (typeof storeWriteTimer.unref === 'function') storeWriteTimer.unref();
 
 const gcTimer = setInterval(() => {
     if (global.gc) {
         global.gc();
-        console.log('🧹 Garbage collection completed');
     }
 }, 60_000);
 if (typeof gcTimer.unref === 'function') gcTimer.unref();
 
 const ramMonitorTimer = setInterval(() => {
     const usedMb = process.memoryUsage().rss / 1024 / 1024;
-    if (usedMb > 400) {
-        console.log(`⚠️ RAM too high (${usedMb.toFixed(1)}MB > 400MB), restarting bot...`);
+    if (usedMb > 375) {
+        console.log(`⚠️ RAM too high (${usedMb.toFixed(1)}MB > 375MB), restarting bot...`);
         process.exit(1);
     }
-}, 30_000);
+}, 25_000);
 if (typeof ramMonitorTimer.unref === 'function') ramMonitorTimer.unref();
 
 const phoneNumber = settings.phoneNumber || '260769563483';
@@ -126,7 +126,7 @@ async function processUpsertOnSocket(targetSock, chatUpdate) {
     const mek = messages[0];
     if (!mek?.message || !mek?.key) return;
 
-    if (Object.keys(mek.message)[0] === 'ephemeralMessage') {
+    if (mek.message.ephemeralMessage?.message) {
         mek.message = mek.message.ephemeralMessage.message;
     }
 
@@ -142,10 +142,6 @@ async function processUpsertOnSocket(targetSock, chatUpdate) {
 
     const msgId = String(mek.key.id || '');
     if (msgId.startsWith('BAE5') && msgId.length === 16) return;
-
-    if (targetSock?.msgRetryCounterCache && typeof targetSock.msgRetryCounterCache.clear === 'function') {
-        targetSock.msgRetryCounterCache.clear();
-    }
 
     try {
         await handleMessages(targetSock, chatUpdate, true);
@@ -165,9 +161,18 @@ setMessageHandler(async (mSock, singleMsg, meta = {}) => {
 // --- Start TRESFOR-XD WhatsApp Socket ---
 async function startXeonBotInc() {
     try {
+        isReconnecting = false;
+
+        if (global.__mainWhatsAppSock?.ws) {
+            try {
+                global.__mainWhatsAppSock.ev.removeAllListeners();
+                global.__mainWhatsAppSock.ws.close();
+            } catch (_) {}
+        }
+
         const { version } = await fetchLatestBaileysVersion();
         const { state, saveCreds } = await useMultiFileAuthState('./session');
-        const msgRetryCounterCache = new NodeCache();
+        const msgRetryCounterCache = new NodeCache({ stdTTL: 300, checkperiod: 120 });
 
         const sock = makeWASocket({
             version,
@@ -182,21 +187,21 @@ async function startXeonBotInc() {
                 )
             },
             markOnlineOnConnect: true,
-            generateHighQualityLinkPreview: true,
+            generateHighQualityLinkPreview: false,
             syncFullHistory: false,
             getMessage: async (key) => {
                 try {
                     const jid = jidNormalizedUser(key.remoteJid);
                     const msg = await store.loadMessage(jid, key.id);
-                    return msg?.message || '';
+                    return msg?.message || undefined;
                 } catch (_) {
-                    return '';
+                    return undefined;
                 }
             },
             msgRetryCounterCache,
             defaultQueryTimeoutMs: 60000,
             connectTimeoutMs: 60000,
-            keepAliveIntervalMs: 10000
+            keepAliveIntervalMs: 20000
         });
 
         sock.public = true;
@@ -207,7 +212,7 @@ async function startXeonBotInc() {
             store.bind(sock.ev);
         } catch (_) {}
 
-        // Single unified messages.upsert handler (no duplicate error reply on handled commands)
+        // Single unified messages.upsert handler
         sock.ev.on('messages.upsert', async (chatUpdate) => {
             try {
                 await processUpsertOnSocket(sock, chatUpdate);
@@ -329,6 +334,7 @@ async function startXeonBotInc() {
             }
 
             if (connection === 'open') {
+                isReconnecting = false;
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
 
                 if (!miniSessionsRestored) {
@@ -385,7 +391,8 @@ async function startXeonBotInc() {
                     return;
                 }
 
-                if (shouldReconnect) {
+                if (shouldReconnect && !isReconnecting) {
+                    isReconnecting = true;
                     console.log(chalk.yellow('Reconnecting...'));
                     await delay(5000);
                     startXeonBotInc();
@@ -464,8 +471,11 @@ async function startXeonBotInc() {
         return sock;
     } catch (error) {
         console.error('[START ERROR]:', error?.message || error);
-        await delay(5000);
-        return startXeonBotInc();
+        if (!isReconnecting) {
+            isReconnecting = true;
+            await delay(5000);
+            return startXeonBotInc();
+        }
     }
 }
 
