@@ -23,6 +23,8 @@ function getMenuSections(prefix) {
                 { cmd: `${prefix}help` },
                 { cmd: `${prefix}menu` },
                 { cmd: `${prefix}newcmds`, addedAt: '2026-12-09T19:28:00Z' },
+                { cmd: `${prefix}reqcmd <idea>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}cmdreqs [clear]`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}info`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}ping` },
                 { cmd: `${prefix}alive` },
@@ -118,8 +120,18 @@ function getMenuSections(prefix) {
             ]
         },
         {
+            title: '🎓 UNIVERSITY',
+            commands: [
+                { cmd: `${prefix}define <word>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}docfind <topic> [pdf|doc|md]`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}cite <auth|yr|title|src>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}outline <topic>`, addedAt: TODAY_ADDED_AT }
+            ]
+        },
+        {
             title: '🛠️ USEFUL TOOLS',
             commands: [
+                { cmd: `${prefix}anicade`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}anime <title>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}animeani <title>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-09T00:00:00Z' },
