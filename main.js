@@ -128,10 +128,15 @@ const { cacheStatusMessage, saveStatusCommand } = require('./commands/save');
 const toStatusCommand = require('./commands/tostatus');
 const toAudioCommand = require('./commands/toaudio');
 const animeAniCommand = require('./commands/animeani');
+const anicadeGuideCommand = require('./commands/anicade');
 const antiGroupMentionCommand = require('./commands/antigroupmention');
 const { handleAntiGroupMention } = require('./commands/antigroupmention');
 const apkCommand = require('./commands/apk');
 const movieCommand = require('./commands/movie');
+const docFindCommand = require('./commands/docfind');
+const { handleDocFormatReply } = require('./commands/docfind');
+const { requestCommandCmd, listCommandRequestsCmd } = require('./commands/cmdreq');
+const { defineWordCommand, citeCommand, outlineCommand } = require('./commands/university');
 const broadcastCommand = require('./commands/broadcast');
 const { recordIncomingDm, handleBroadcastSelectionReply } = require('./commands/broadcast');
 const { historyCommand, recordGroupMessageForHistory, sendSilentJoinHistory } = require('./commands/history');
@@ -462,6 +467,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
         const handledBcReply = await handleBroadcastSelectionReply(sock, chatId, message);
         if (handledBcReply) return;
 
+        // Document format selection replies (1/2/3 or pdf/doc/md)
+        const handledDocFormat = await handleDocFormatReply(sock, chatId, message, rawText);
+        if (handledDocFormat) return;
+
         // Interactive menu selection replies (1, 2, 3) for TikTok and Song menus
         if (/^[1-3](?:[.)\s]|$)/.test(userMessage)) {
             const handledTikTok = await handleTikTokReply(sock, chatId, message);
@@ -747,6 +756,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 await toAudioCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
+            case userMessage === '.anicade':
+                await anicadeGuideCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
             case userMessage.startsWith('.animeani') || userMessage.startsWith('.anime'): {
                 const animeArgs = rawText.replace(/^\.(?:animeani|anime)\b/i, '').trim().split(/\s+/).filter(Boolean);
                 await animeAniCommand(sock, chatId, message, animeArgs);
@@ -768,6 +781,42 @@ async function handleMessages(sock, messageUpdate, printLog) {
             case userMessage.startsWith('.movie'): {
                 const movieArgs = rawText.replace(/^\.movie\b/i, '').trim().split(/\s+/).filter(Boolean);
                 await movieCommand(sock, chatId, message, movieArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.docfind') || userMessage.startsWith('.finddoc'): {
+                const docArgs = rawText.replace(/^\.(?:docfind|finddoc)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await docFindCommand(sock, chatId, message, docArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.reqcmd') || userMessage.startsWith('.requestcmd'): {
+                const reqArgs = rawText.replace(/^\.(?:reqcmd|requestcmd)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await requestCommandCmd(sock, chatId, message, reqArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.cmdreqs') || userMessage.startsWith('.listreqs'): {
+                const listArgs = rawText.replace(/^\.(?:cmdreqs|listreqs)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await listCommandRequestsCmd(sock, chatId, message, listArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.define') || userMessage.startsWith('.dict'): {
+                const dictArgs = rawText.replace(/^\.(?:define|dict)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await defineWordCommand(sock, chatId, message, dictArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.cite'): {
+                const citeArgs = rawText.replace(/^\.cite\b/i, '').trim();
+                await citeCommand(sock, chatId, message, citeArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.outline'): {
+                const outlineArgs = rawText.replace(/^\.outline\b/i, '').trim();
+                await outlineCommand(sock, chatId, message, outlineArgs);
                 commandExecuted = true;
                 break;
             }
@@ -1753,6 +1802,26 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 break;
 
             default:
+                if (userMessage.startsWith('.')) {
+                    try {
+                        await sock.sendMessage(chatId, {
+                            react: { text: '❌', key: message.key }
+                        });
+                    } catch (_) {}
+
+                    const unknownCmd = userMessage.split(/\s+/)[0];
+                    await sock.sendMessage(chatId, {
+                        text: formatCard('❓ 𝐔𝐍𝐊𝐍𝐎𝐖𝐍 𝐂𝐎𝐌𝐌𝐀𝐍𝐃', [
+                            `Command not recognized : *${unknownCmd}*`,
+                            'Type *.help* or *.menu* to see the list of commands.',
+                            'Want a new command? Use *.reqcmd <idea>*.'
+                        ], { includeFooterEmoji: false }),
+                        ...channelInfo
+                    }, { quoted: message });
+                    commandExecuted = false;
+                    break;
+                }
+
                 if (isGroup) {
                     if (userMessage) {
                         await handleChatbotResponse(sock, chatId, message, userMessage, senderId);
