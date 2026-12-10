@@ -196,6 +196,47 @@ const { calcCommand, qrCommand, shortenCommand } = require('./commands/tools');
 const minibotCommand = require('./commands/minibot');
 
 // ============================================================================
+// ACCESS MODE CACHE (AVOIDS REPEATED SYNC DISK READS PER MESSAGE)
+// ============================================================================
+const ACCESS_MODE_PATH = path.join(process.cwd(), 'data', 'messageCount.json');
+let cachedModeState = { isPublic: true, readAt: 0 };
+const MODE_CACHE_TTL_MS = 2000;
+
+function readBotAccessMode(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && now - cachedModeState.readAt < MODE_CACHE_TTL_MS) {
+        return { isPublic: cachedModeState.isPublic };
+    }
+    try {
+        if (fs.existsSync(ACCESS_MODE_PATH)) {
+            const parsed = JSON.parse(fs.readFileSync(ACCESS_MODE_PATH, 'utf8'));
+            if (typeof parsed.isPublic === 'boolean') {
+                cachedModeState = { isPublic: parsed.isPublic, readAt: now };
+                return { isPublic: parsed.isPublic };
+            }
+        }
+    } catch (error) {
+        console.error('Error checking access mode:', error?.message || error);
+    }
+    cachedModeState = { isPublic: cachedModeState.isPublic, readAt: now };
+    return { isPublic: cachedModeState.isPublic };
+}
+
+function writeBotAccessMode(isPublic) {
+    const dir = path.dirname(ACCESS_MODE_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    let data = {};
+    try {
+        if (fs.existsSync(ACCESS_MODE_PATH)) {
+            data = JSON.parse(fs.readFileSync(ACCESS_MODE_PATH, 'utf8')) || {};
+        }
+    } catch (_) {}
+    data.isPublic = Boolean(isPublic);
+    fs.writeFileSync(ACCESS_MODE_PATH, JSON.stringify(data, null, 2));
+    cachedModeState = { isPublic: data.isPublic, readAt: Date.now() };
+}
+
+// ============================================================================
 // MUTED / TIMEOUT STRIKE TRACKER (5 DELETED MESSAGES -> REMOVE FROM GROUP)
 // ============================================================================
 const MAX_MUTED_STRIKES = 5;
@@ -204,6 +245,10 @@ const mutedStrikeCounts = new Map();
 function getMutedStrikeKey(groupId, userId) {
     const cleanUser = String(userId || '').split('@')[0].split(':')[0];
     return `${groupId}::${cleanUser}`;
+}
+
+function clearMutedStrikesForUser(groupId, userId) {
+    mutedStrikeCounts.delete(getMutedStrikeKey(groupId, userId));
 }
 
 async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimedOut) {
@@ -311,27 +356,28 @@ async function handleMessages(sock, messageUpdate, printLog) {
         if (!message?.message) return;
 
         chatId = message.key.remoteJid;
+        if (!chatId) return;
 
         // Track incoming DMs for broadcast targeting
-        recordIncomingDm(message);
+        try { recordIncomingDm(message); } catch (_) {}
 
         // Cache incoming statuses for .save / .savestatus
         if (chatId === 'status@broadcast') {
-            cacheStatusMessage(message);
+            try { cacheStatusMessage(message); } catch (_) {}
         }
 
         // Cache group messages for silent join history
-        if (chatId?.endsWith('@g.us')) {
-            recordGroupMessageForHistory(message);
+        if (chatId.endsWith('@g.us')) {
+            try { recordGroupMessageForHistory(message); } catch (_) {}
         }
 
         // Cache sender pushName / JID / LID early for .vcf lookups
-        recordContactName(sock, message);
+        try { recordContactName(sock, message); } catch (_) {}
 
         // Autoread & antidelete message storage
-        await handleAutoread(sock, message);
+        try { await handleAutoread(sock, message); } catch (_) {}
         if (message.message) {
-            await storeMessage(sock, message);
+            try { await storeMessage(sock, message); } catch (_) {}
         }
 
         // Handle message revocation (delete-for-everyone)
@@ -342,8 +388,15 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
         const senderId = message.key.participant || message.key.remoteJid;
         const isGroup = chatId.endsWith('@g.us');
-        const senderIsSudo = await isSudo(senderId);
-        const senderIsOwnerOrSudo = await isOwnerOrSudo(senderId, sock, chatId);
+
+        let senderIsSudo = false;
+        let senderIsOwnerOrSudo = false;
+        try {
+            senderIsSudo = await isSudo(senderId);
+            senderIsOwnerOrSudo = await isOwnerOrSudo(senderId, sock, chatId);
+        } catch (permErr) {
+            console.warn('[PERM] Owner/sudo check warning:', permErr?.message || permErr);
+        }
 
         // Handle interactive button replies
         if (message.message?.buttonsResponseMessage) {
@@ -391,15 +444,8 @@ async function handleMessages(sock, messageUpdate, printLog) {
             console.log(`📝 Command used in ${isGroup ? 'group' : 'private'}: ${userMessage}`);
         }
 
-        // Check public/private access mode
-        let isPublic = true;
-        try {
-            const data = JSON.parse(fs.readFileSync('./data/messageCount.json'));
-            if (typeof data.isPublic === 'boolean') isPublic = data.isPublic;
-        } catch (error) {
-            console.error('Error checking access mode:', error);
-        }
-        const isOwnerOrSudoCheck = message.key.fromMe || senderIsOwnerOrSudo;
+        const { isPublic } = readBotAccessMode();
+        const isOwnerOrSudoCheck = Boolean(message.key.fromMe || senderIsOwnerOrSudo);
 
         // Enforce global ban list (allow .unban)
         if (isBanned(senderId) && !userMessage.startsWith('.unban')) {
@@ -444,7 +490,20 @@ async function handleMessages(sock, messageUpdate, printLog) {
             return;
         }
 
-        if (!message.key.fromMe) incrementMessageCount(chatId, senderId);
+        if (!message.key.fromMe) {
+            try { incrementMessageCount(chatId, senderId); } catch (_) {}
+        }
+
+        let cachedGroupAdminStatus = null;
+        async function getCachedGroupAdminStatus() {
+            if (cachedGroupAdminStatus) return cachedGroupAdminStatus;
+            try {
+                cachedGroupAdminStatus = await isAdmin(sock, chatId, senderId);
+            } catch (_) {
+                cachedGroupAdminStatus = { isSenderAdmin: false, isBotAdmin: false };
+            }
+            return cachedGroupAdminStatus;
+        }
 
         // Group timeout enforcement (with 5-strike removal), anti-group-mention, badword & antilink checks
         if (isGroup) {
@@ -454,7 +513,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 return;
             }
 
-            const mentionAdminStatus = await isAdmin(sock, chatId, senderId);
+            const mentionAdminStatus = await getCachedGroupAdminStatus();
             const blockedGroupMention = await handleAntiGroupMention(
                 sock,
                 chatId,
@@ -519,7 +578,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         let isBotAdmin = false;
 
         if (isGroup && isAdminCommand) {
-            const adminStatus = await isAdmin(sock, chatId, senderId);
+            const adminStatus = await getCachedGroupAdminStatus();
             isSenderAdmin = adminStatus.isSenderAdmin;
             isBotAdmin = adminStatus.isBotAdmin;
 
@@ -877,11 +936,8 @@ async function handleMessages(sock, messageUpdate, printLog) {
             }
             case userMessage.startsWith('.welcome'):
                 if (isGroup) {
-                    if (!isSenderAdmin) {
-                        const adminStatus = await isAdmin(sock, chatId, senderId);
-                        isSenderAdmin = adminStatus.isSenderAdmin;
-                    }
-                    if (isSenderAdmin || message.key.fromMe) {
+                    const adminStatus = await getCachedGroupAdminStatus();
+                    if (adminStatus.isSenderAdmin || message.key.fromMe || senderIsSudo) {
                         await welcomeCommand(sock, chatId, message);
                     } else {
                         await sock.sendMessage(chatId, {
@@ -899,11 +955,8 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 break;
             case userMessage.startsWith('.goodbye'):
                 if (isGroup) {
-                    if (!isSenderAdmin) {
-                        const adminStatus = await isAdmin(sock, chatId, senderId);
-                        isSenderAdmin = adminStatus.isSenderAdmin;
-                    }
-                    if (isSenderAdmin || message.key.fromMe) {
+                    const adminStatus = await getCachedGroupAdminStatus();
+                    if (adminStatus.isSenderAdmin || message.key.fromMe || senderIsSudo) {
                         await goodbyeCommand(sock, chatId, message);
                     } else {
                         await sock.sendMessage(chatId, {
@@ -927,17 +980,15 @@ async function handleMessages(sock, messageUpdate, printLog) {
                     }, { quoted: message });
                     return;
                 }
-                const adminStatus = await isAdmin(sock, chatId, senderId);
-                isSenderAdmin = adminStatus.isSenderAdmin;
-                isBotAdmin = adminStatus.isBotAdmin;
-                if (!isBotAdmin) {
+                const adminStatus = await getCachedGroupAdminStatus();
+                if (!adminStatus.isBotAdmin) {
                     await sock.sendMessage(chatId, {
                         text: formatError('⚠️ 𝐀𝐃𝐌𝐈𝐍 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Bot must be admin to use this feature.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
                 }
-                await antibadwordCommand(sock, chatId, message, senderId, isSenderAdmin);
+                await antibadwordCommand(sock, chatId, message, senderId, adminStatus.isSenderAdmin);
                 commandExecuted = true;
                 break;
             }
@@ -949,8 +1000,8 @@ async function handleMessages(sock, messageUpdate, printLog) {
                     }, { quoted: message });
                     return;
                 }
-                const chatbotAdminStatus = await isAdmin(sock, chatId, senderId);
-                if (!chatbotAdminStatus.isSenderAdmin && !message.key.fromMe) {
+                const chatbotAdminStatus = await getCachedGroupAdminStatus();
+                if (!chatbotAdminStatus.isSenderAdmin && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
                         text: formatError('🔒 𝐀𝐃𝐌𝐈𝐍 𝐎𝐍𝐋𝐘', 'Only admins or bot owner can use this command.'),
                         ...channelInfo
@@ -1030,7 +1081,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.tts'): {
-                const text = userMessage.slice(4).trim();
+                const text = rawText.slice(4).trim();
                 await ttsCommand(sock, chatId, text, message);
                 commandExecuted = true;
                 break;
@@ -1047,21 +1098,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
                     }, { quoted: message });
                     return;
                 }
-                let data;
-                try {
-                    data = JSON.parse(fs.readFileSync('./data/messageCount.json'));
-                } catch (error) {
-                    console.error('Error reading access mode:', error);
-                    await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐌𝐎𝐃𝐄 𝐄𝐑𝐑𝐎𝐑', 'Failed to read bot mode status.'),
-                        ...channelInfo
-                    });
-                    return;
-                }
 
-                const action = userMessage.split(' ')[1]?.toLowerCase();
+                const action = userMessage.split(/\s+/)[1]?.toLowerCase();
                 if (!action) {
-                    const currentMode = data.isPublic ? 'public' : 'private';
+                    const currentMode = readBotAccessMode().isPublic ? 'public' : 'private';
                     await sock.sendMessage(chatId, {
                         text: formatCard('⚙️ 𝐁𝐎𝐓 𝐌𝐎𝐃𝐄', [
                             `Current Mode : *${currentMode}*`,
@@ -1071,7 +1111,8 @@ async function handleMessages(sock, messageUpdate, printLog) {
                         ]),
                         ...channelInfo
                     }, { quoted: message });
-                    return;
+                    commandExecuted = true;
+                    break;
                 }
 
                 if (action !== 'public' && action !== 'private') {
@@ -1083,8 +1124,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 }
 
                 try {
-                    data.isPublic = action === 'public';
-                    fs.writeFileSync('./data/messageCount.json', JSON.stringify(data, null, 2));
+                    writeBotAccessMode(action === 'public');
                     await sock.sendMessage(chatId, {
                         text: formatCard('✅ 𝐌𝐎𝐃𝐄 𝐔𝐏𝐃𝐀𝐓𝐄𝐃', [
                             `Bot is now in *${action}* mode.`
@@ -1250,7 +1290,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.lyrics'): {
-                const songTitle = userMessage.split(' ').slice(1).join(' ');
+                const songTitle = rawText.slice(7).trim();
                 await lyricsCommand(sock, chatId, songTitle, message);
                 commandExecuted = true;
                 break;
@@ -1261,13 +1301,13 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 break;
             case userMessage.startsWith('.translate') || userMessage.startsWith('.trt'): {
                 const commandLength = userMessage.startsWith('.translate') ? 10 : 4;
-                await handleTranslateCommand(sock, chatId, message, userMessage.slice(commandLength));
+                await handleTranslateCommand(sock, chatId, message, rawText.slice(commandLength));
                 await reactCommandDone(sock, message, userMessage);
                 return;
             }
             case userMessage.startsWith('.ss') || userMessage.startsWith('.ssweb') || userMessage.startsWith('.screenshot'): {
                 const ssCommandLength = userMessage.startsWith('.screenshot') ? 11 : (userMessage.startsWith('.ssweb') ? 6 : 3);
-                await handleSsCommand(sock, chatId, message, userMessage.slice(ssCommandLength).trim());
+                await handleSsCommand(sock, chatId, message, rawText.slice(ssCommandLength).trim());
                 commandExecuted = true;
                 break;
             }
@@ -1594,12 +1634,11 @@ async function handleMessages(sock, messageUpdate, printLog) {
             case userMessage.startsWith('.facepalm'):
             case userMessage.startsWith('.face-palm'):
             case userMessage.startsWith('.animuquote'):
-            case userMessage.startsWith('.quote'):
             case userMessage.startsWith('.loli'): {
                 const parts = userMessage.trim().split(/\s+/);
                 let sub = parts[0].slice(1);
                 if (sub === 'facepalm') sub = 'face-palm';
-                if (sub === 'quote' || sub === 'animuquote') sub = 'quote';
+                if (sub === 'animuquote') sub = 'quote';
                 await animeCommand(sock, chatId, message, [sub]);
                 commandExecuted = true;
                 break;
@@ -1726,18 +1765,20 @@ async function handleMessages(sock, messageUpdate, printLog) {
         }
 
         if (commandExecuted !== false) {
-            await showTypingAfterCommand(sock, chatId);
+            try { await showTypingAfterCommand(sock, chatId); } catch (_) {}
             if (userMessage.startsWith('.')) {
-                await reactCommandDone(sock, message, userMessage);
+                try { await reactCommandDone(sock, message, userMessage); } catch (_) {}
             }
         }
     } catch (error) {
-        console.error('❌ Error in message handler:', error.message);
+        console.error('❌ Error in message handler:', error?.message || error);
         if (chatId) {
-            await sock.sendMessage(chatId, {
-                text: formatError('❌ 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐄𝐑𝐑𝐎𝐑', 'Failed to process command!'),
-                ...channelInfo
-            });
+            try {
+                await sock.sendMessage(chatId, {
+                    text: formatError('❌ 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐄𝐑𝐑𝐎𝐑', 'Failed to process command!'),
+                    ...channelInfo
+                });
+            } catch (_) {}
         }
     }
 }
@@ -1751,13 +1792,7 @@ async function handleGroupParticipantUpdate(sock, update) {
 
         if (!id?.endsWith('@g.us')) return;
 
-        let isPublic = true;
-        try {
-            const modeData = JSON.parse(fs.readFileSync('./data/messageCount.json'));
-            if (typeof modeData.isPublic === 'boolean') isPublic = modeData.isPublic;
-        } catch (e) {
-            // Default to public behavior on read error
-        }
+        const { isPublic } = readBotAccessMode();
 
         if (action === 'promote') {
             if (!isPublic) return;
@@ -1777,6 +1812,10 @@ async function handleGroupParticipantUpdate(sock, update) {
         }
 
         if (action === 'remove') {
+            for (const p of (participants || [])) {
+                const pJid = typeof p === 'string' ? p : (p?.id || p?.jid);
+                if (pJid) clearMutedStrikesForUser(id, pJid);
+            }
             await handleLeaveEvent(sock, id, participants);
         }
     } catch (error) {
