@@ -2,9 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/anime.js
- * Description : Handles animeani.web.app anime links (<slug>-<id>), anime
- *               lookup/search, and animu GIF/sticker/quote commands in
- *               TRESFOR-XD banner style.
+ * Description : Returns verified animeani.web.app links for known anime,
+ *               real anime results/links from Jikan for other queries, and
+ *               animu GIF/sticker/quote commands in TRESFOR-XD banner style.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -23,15 +23,13 @@ const SUPPORTED_TYPES = [
     'nom', 'poke', 'cry', 'kiss', 'pat', 'hug', 'wink', 'face-palm', 'quote'
 ];
 
-// Verified animeani.web.app entries (<slug>-<id>)
-const KNOWN_ANIME = [
+// Only put exact, verified animeani.web.app slugs here
+const KNOWN_ANIMEANI = [
     {
-        id: 16498,
         slug: 'attack-on-titan-16498',
         titles: ['attack on titan', 'aot', 'shingeki no kyojin']
     },
     {
-        id: 22319,
         slug: 'tokyo-ghoul-22319',
         titles: ['tokyo ghoul', 'tokyoghoul']
     }
@@ -56,98 +54,67 @@ ${body}
 `.trim();
 }
 
-function slugifyTitle(text) {
-    return String(text || '')
-        .toLowerCase()
-        .replace(/https?:\/\/animeani\.web\.app\/anime\//gi, '')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-}
-
-function resolveAnimeaniEntry(query) {
+function resolveVerifiedAnimeani(query) {
     const raw = String(query || '').trim();
     if (!raw) return null;
 
-    // 1. Direct animeani.web.app URL
+    // Direct animeani.web.app URL passed by user
     const urlMatch = raw.match(/https?:\/\/animeani\.web\.app\/anime\/([a-z0-9-]+?)(?:[/?#]|$)/i);
     if (urlMatch) {
         const slug = urlMatch[1].toLowerCase();
-        const idMatch = slug.match(/-(\d+)$/);
         return {
-            slug,
-            id: idMatch ? Number(idMatch[1]) : null,
+            title: slug,
             url: `${ANIMEANI_BASE}/${slug}`,
-            source: 'direct-url'
+            verified: true
         };
     }
 
-    // 2. Direct "<slug>-<digits>" input
-    const slugIdMatch = raw.toLowerCase().match(/^([a-z0-9-]+)-(\d+)$/);
-    if (slugIdMatch) {
-        const slug = `${slugIdMatch[1]}-${slugIdMatch[2]}`;
+    // Direct "<slug>-<id>" passed by user
+    if (/^[a-z0-9-]+-\d+$/i.test(raw)) {
+        const slug = raw.toLowerCase();
         return {
-            slug,
-            id: Number(slugIdMatch[2]),
+            title: slug,
             url: `${ANIMEANI_BASE}/${slug}`,
-            source: 'slug-id'
+            verified: true
         };
     }
 
-    // 3. Exact numeric ID match in known entries
-    if (/^\d+$/.test(raw)) {
-        const numId = Number(raw);
-        const byId = KNOWN_ANIME.find((item) => item.id === numId);
-        if (byId) {
-            return {
-                slug: byId.slug,
-                id: byId.id,
-                url: `${ANIMEANI_BASE}/${byId.slug}`,
-                source: 'known-id'
-            };
-        }
-        return null;
-    }
-
-    // 4. Title / alias match in known entries
+    // Match against verified catalog
     const normalized = raw.toLowerCase().replace(/\s+/g, ' ').trim();
-    const byTitle = KNOWN_ANIME.find(
+    const match = KNOWN_ANIMEANI.find(
         (item) =>
-            item.slug.includes(slugifyTitle(normalized)) ||
-            item.titles.some((t) => t === normalized || t.includes(normalized) || normalized.includes(t))
+            item.slug === normalized ||
+            item.titles.some(
+                (t) => t === normalized || t.includes(normalized) || normalized.includes(t)
+            )
     );
 
-    if (byTitle) {
+    if (match) {
         return {
-            slug: byTitle.slug,
-            id: byTitle.id,
-            url: `${ANIMEANI_BASE}/${byTitle.slug}`,
-            source: 'known-title'
+            title: match.titles[0],
+            url: `${ANIMEANI_BASE}/${match.slug}`,
+            verified: true
         };
     }
 
     return null;
 }
 
-async function searchAnimeFallback(query) {
+async function searchRealAnime(query) {
     try {
         const res = await axios.get('https://api.jikan.moe/v4/anime', {
-            params: { q: query, limit: 3 },
-            timeout: 8000
+            params: { q: query, limit: 3, sfw: true },
+            timeout: 10000
         });
         const list = Array.isArray(res.data?.data) ? res.data.data : [];
-        if (!list.length) return [];
-
-        return list.map((item) => {
-            const title = item.title_english || item.title || query;
-            const slugBase = slugifyTitle(title);
-            const slug = slugBase ? `${slugBase}-${item.mal_id}` : String(item.mal_id);
-            return {
-                title,
-                malId: item.mal_id,
-                slug,
-                url: `${ANIMEANI_BASE}/${slug}`
-            };
-        });
+        return list
+            .filter((item) => item && item.url)
+            .map((item) => ({
+                title: item.title_english || item.title || query,
+                episodes: item.episodes ?? 'N/A',
+                score: item.score ?? 'N/A',
+                url: item.url
+            }));
     } catch (_) {
         return [];
     }
@@ -156,13 +123,17 @@ async function searchAnimeFallback(query) {
 async function handleAnimeLookup(sock, chatId, message, query, prefix) {
     const cleanQuery = String(query || '').trim();
     if (!cleanQuery) {
-        const examples = KNOWN_ANIME.map((a) => `• ${a.titles[0]} → ${ANIMEANI_BASE}/${a.slug}`).join('\n');
+        const verifiedList = KNOWN_ANIMEANI
+            .map((a) => `• ${a.titles[0]}: ${ANIMEANI_BASE}/${a.slug}`)
+            .join('\n');
+
         await sock.sendMessage(
             chatId,
             {
                 text: formatAnimeBanner([
-                    `𝐔𝐬𝐚𝐠𝐞 : *${prefix}anime <name or slug-id>*`,
-                    examples,
+                    `𝐔𝐬𝐚𝐠𝐞 : *${prefix}anime <title or slug-id>*`,
+                    '𝐕𝐞𝐫𝐢𝐟𝐢𝐞𝐝 𝐀𝐧𝐢𝐦𝐞𝐀𝐧𝐢 𝐋𝐢𝐧𝐤𝐬:',
+                    verifiedList,
                     `𝐁𝐲    : ${getBrandTitle()}`
                 ], '🎌 𝐀𝐍𝐈𝐌𝐄 𝐋𝐈𝐍𝐊𝐒')
             },
@@ -171,38 +142,40 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         return;
     }
 
-    const matched = resolveAnimeaniEntry(cleanQuery);
-    if (matched) {
+    // 1. Check verified animeani.web.app entries first
+    const verified = resolveVerifiedAnimeani(cleanQuery);
+    if (verified) {
         await sock.sendMessage(
             chatId,
             {
                 text: formatAnimeBanner([
-                    `𝐐𝐮𝐞𝐫𝐲 : ${cleanQuery}`,
-                    `𝐋𝐢𝐧𝐤  : ${matched.url}`,
-                    ...(matched.id ? [`𝐈𝐃    : ${matched.id}`] : []),
+                    `𝐓𝐢𝐭𝐥𝐞 : ${verified.title}`,
+                    `𝐋𝐢𝐧𝐤  : ${verified.url}`,
                     `𝐁𝐲    : ${getBrandTitle()}`
-                ], '🎌 𝐀𝐍𝐈𝐌𝐄 𝐋𝐈𝐍𝐊')
+                ], '🎌 𝐀𝐍𝐈𝐌𝐄𝐀𝐍𝐈 𝐋𝐈𝐍𝐊')
             },
             { quoted: message }
         );
         return;
     }
 
-    // Avoid guessing a random ID when not in KNOWN_ANIME; search for candidate IDs instead
-    const candidates = await searchAnimeFallback(cleanQuery);
-    if (candidates.length > 0) {
-        const formattedCandidates = candidates.map(
-            (c, idx) => `${idx + 1}. ${c.title} (ID: ${c.malId})\n   ${c.url}`
+    // 2. Otherwise return real anime entries & links instead of guessing animeani slug-IDs
+    const results = await searchRealAnime(cleanQuery);
+    if (results.length > 0) {
+        const lines = results.map(
+            (r, i) =>
+                `${i + 1}. ${r.title} (Score: ${r.score} | Eps: ${r.episodes})\n   ${r.url}`
         );
+
         await sock.sendMessage(
             chatId,
             {
                 text: formatAnimeBanner([
                     `𝐐𝐮𝐞𝐫𝐲 : ${cleanQuery}`,
-                    '𝐌𝐚𝐭𝐜𝐡𝐞𝐬 𝐰𝐢𝐭𝐡 𝐈𝐃𝐬:',
-                    ...formattedCandidates,
+                    '𝐍𝐨𝐭𝐞  : Unlisted on AnimeAni; showing real anime links:',
+                    ...lines,
                     `𝐁𝐲    : ${getBrandTitle()}`
-                ], '🔎 𝐀𝐍𝐈𝐌𝐄 𝐒𝐄𝐀𝐑𝐂𝐇')
+                ], '🔎 𝐀𝐍𝐈𝐌𝐄 𝐑𝐄𝐒𝐔𝐋𝐓𝐒')
             },
             { quoted: message }
         );
@@ -213,9 +186,9 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         chatId,
         {
             text: formatAnimeBanner([
-                `❌ 𝐍𝐨 𝐯𝐞𝐫𝐢𝐟𝐢𝐞𝐝 𝐈𝐃 𝐟𝐨𝐮𝐧𝐝 𝐟𝐨𝐫 : *${cleanQuery}*`,
-                '𝐓𝐫𝐲 𝐩𝐚𝐬𝐬𝐢𝐧𝐠 𝐭𝐡𝐞 𝐞𝐱𝐚𝐜𝐭 <slug>-<id> (e.g. attack-on-titan-16498)',
-                `𝐁𝐲 : ${getBrandTitle()}`
+                `❌ 𝐍𝐨 𝐫𝐞𝐬𝐮𝐥𝐭𝐬 𝐟𝐨𝐮𝐧𝐝 𝐟𝐨𝐫 : *${cleanQuery}*`,
+                `𝐓𝐢𝐩 : Pass an exact <slug>-<id> (e.g. attack-on-titan-16498)`,
+                `𝐁𝐲  : ${getBrandTitle()}`
             ], '⚠️ 𝐀𝐍𝐈𝐌𝐄 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃')
         },
         { quoted: message }
@@ -434,7 +407,6 @@ async function animeCommand(sock, chatId, message, args) {
     try {
         if (!sock || !chatId || !message?.key) return;
 
-        // If invoked as ".anime <query/slug-id>" or passed an anime query rather than an animu reaction type
         const isExplicitAnimeCmd = /^[.!#/\\]?anime\b/i.test(rawText);
         if (isExplicitAnimeCmd || (cleanedQuery && !SUPPORTED_TYPES.includes(sub))) {
             await handleAnimeLookup(sock, chatId, message, cleanedQuery, prefix);
