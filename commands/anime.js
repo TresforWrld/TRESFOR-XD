@@ -2,9 +2,10 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/anime.js
- * Description : Returns verified animeani.web.app links for known anime,
- *               real anime results/links from Jikan for other queries, and
- *               animu GIF/sticker/quote commands in TRESFOR-XD banner style.
+ * Description : Builds animeani.web.app links (<slug>-<mal_id>) from Jikan
+ *               results with MyAnimeList backup links, preserves verified
+ *               KNOWN_ANIMEANI entries, and keeps animu GIF/sticker/quote
+ *               commands in TRESFOR-XD banner style.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -23,7 +24,7 @@ const SUPPORTED_TYPES = [
     'nom', 'poke', 'cry', 'kiss', 'pat', 'hug', 'wink', 'face-palm', 'quote'
 ];
 
-// Only put exact, verified animeani.web.app slugs here
+// Verified animeani.web.app entries (<slug>-<id>)
 const KNOWN_ANIMEANI = [
     {
         slug: 'attack-on-titan-16498',
@@ -100,21 +101,35 @@ function resolveVerifiedAnimeani(query) {
     return null;
 }
 
+function slugify(text) {
+    return String(text || '')
+        .toLowerCase()
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/['’]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+}
+
 async function searchRealAnime(query) {
     try {
         const res = await axios.get('https://api.jikan.moe/v4/anime', {
-            params: { q: query, limit: 3, sfw: true },
+            params: { q: query, limit: 5, sfw: true },
             timeout: 10000
         });
         const list = Array.isArray(res.data?.data) ? res.data.data : [];
         return list
-            .filter((item) => item && item.url)
-            .map((item) => ({
-                title: item.title_english || item.title || query,
-                episodes: item.episodes ?? 'N/A',
-                score: item.score ?? 'N/A',
-                url: item.url
-            }));
+            .filter((item) => item && item.mal_id)
+            .map((item) => {
+                const title = item.title_english || item.title || query;
+                return {
+                    title,
+                    episodes: item.episodes ?? 'N/A',
+                    score: item.score ?? 'N/A',
+                    malUrl: item.url,
+                    animeaniUrl: `${ANIMEANI_BASE}/${slugify(title)}-${item.mal_id}`
+                };
+            });
     } catch (_) {
         return [];
     }
@@ -159,12 +174,12 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         return;
     }
 
-    // 2. Otherwise return real anime entries & links instead of guessing animeani slug-IDs
+    // 2. Build AnimeAni links from Jikan MAL IDs with MAL URL backup
     const results = await searchRealAnime(cleanQuery);
     if (results.length > 0) {
         const lines = results.map(
             (r, i) =>
-                `${i + 1}. ${r.title} (Score: ${r.score} | Eps: ${r.episodes})\n   ${r.url}`
+                `${i + 1}. ${r.title} (Score: ${r.score} | Eps: ${r.episodes})\n   ▶️ ${r.animeaniUrl}\n   ℹ️ ${r.malUrl}`
         );
 
         await sock.sendMessage(
@@ -172,7 +187,6 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
             {
                 text: formatAnimeBanner([
                     `𝐐𝐮𝐞𝐫𝐲 : ${cleanQuery}`,
-                    '𝐍𝐨𝐭𝐞  : Unlisted on AnimeAni; showing real anime links:',
                     ...lines,
                     `𝐁𝐲    : ${getBrandTitle()}`
                 ], '🔎 𝐀𝐍𝐈𝐌𝐄 𝐑𝐄𝐒𝐔𝐋𝐓𝐒')
