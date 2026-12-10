@@ -472,9 +472,13 @@ async function helpCommand(sock, chatId, message) {
 
         helpMessage = `${allBlocks.join('\n\n━━━━━━━━━━━━━━━━━━━━\n\n')}\n\n━━━━━━━━━━━━━━━━━━━━\n\n✩ Brought to you by ANICADE Tech\n\n🚘 ❄️🌹${botName}🌹❄️`.trim();
 
-        const imagePath = path.join(__dirname, '../assets/bot_image.jpg');
+        const candidatePaths = [
+            path.join(__dirname, '../assests/bot_image.jpg'),
+            path.join(__dirname, '../assets/bot_image.jpg')
+        ];
+        const imagePath = candidatePaths.find((p) => fs.existsSync(p));
 
-        if (fs.existsSync(imagePath)) {
+        if (imagePath) {
             const imageBuffer = fs.readFileSync(imagePath);
             await sock.sendMessage(
                 chatId,
@@ -485,7 +489,7 @@ async function helpCommand(sock, chatId, message) {
                 { quoted: message }
             );
         } else {
-            console.error('[HELP] Bot image not found at:', imagePath);
+            console.error('[HELP] Bot image not found in:', candidatePaths);
             await sock.sendMessage(
                 chatId,
                 { text: helpMessage },
