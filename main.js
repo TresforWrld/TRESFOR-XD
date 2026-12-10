@@ -125,6 +125,13 @@ const viewOnceCommand = require('./commands/viewonce');
 const clearSessionCommand = require('./commands/clearsession');
 const { autoStatusCommand, handleStatusUpdate } = require('./commands/autostatus');
 const { cacheStatusMessage, saveStatusCommand } = require('./commands/save');
+const toStatusCommand = require('./commands/tostatus');
+const toAudioCommand = require('./commands/toaudio');
+const animeAniCommand = require('./commands/animeani');
+const antiGroupMentionCommand = require('./commands/antigroupmention');
+const { handleAntiGroupMention } = require('./commands/antigroupmention');
+const apkCommand = require('./commands/apk');
+const movieCommand = require('./commands/movie');
 const broadcastCommand = require('./commands/broadcast');
 const { recordIncomingDm, handleBroadcastSelectionReply } = require('./commands/broadcast');
 const { historyCommand, recordGroupMessageForHistory, sendSilentJoinHistory } = require('./commands/history');
@@ -439,13 +446,24 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
         if (!message.key.fromMe) incrementMessageCount(chatId, senderId);
 
-        // Group timeout enforcement (with 5-strike removal), badword & antilink checks
+        // Group timeout enforcement (with 5-strike removal), anti-group-mention, badword & antilink checks
         if (isGroup) {
             const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
             if (wasTimedOut) {
                 await enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimedOut);
                 return;
             }
+
+            const mentionAdminStatus = await isAdmin(sock, chatId, senderId);
+            const blockedGroupMention = await handleAntiGroupMention(
+                sock,
+                chatId,
+                message,
+                senderId,
+                mentionAdminStatus.isSenderAdmin,
+                mentionAdminStatus.isBotAdmin
+            );
+            if (blockedGroupMention) return;
 
             if (userMessage) {
                 await handleBadwordDetection(sock, chatId, message, userMessage, senderId);
@@ -491,10 +509,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
         // ====================================================================
         // ADMIN & OWNER PERMISSION CHECKS
         // ====================================================================
-        const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.setgdesc', '.setgname', '.setgpp', '.history'];
+        const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.antigroupmention', '.setgdesc', '.setgname', '.setgpp', '.history'];
         const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
 
-        const ownerCommands = ['.mode', '.autostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc'];
+        const ownerCommands = ['.mode', '.autostatus', '.tostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc'];
         const isOwnerCommand = ownerCommands.some(cmd => userMessage.startsWith(cmd));
 
         let isSenderAdmin = false;
@@ -523,6 +541,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 userMessage.startsWith('.unban') ||
                 userMessage.startsWith('.promote') ||
                 userMessage.startsWith('.demote') ||
+                userMessage.startsWith('.antigroupmention') ||
                 userMessage.startsWith('.history')
             ) {
                 if (!isSenderAdmin && !message.key.fromMe && !senderIsSudo) {
@@ -656,6 +675,40 @@ async function handleMessages(sock, messageUpdate, printLog) {
             case userMessage.startsWith('.save') || userMessage.startsWith('.savestatus'): {
                 const saveArgs = rawText.replace(/^\.(?:save|savestatus)\b/i, '').trim();
                 await saveStatusCommand(sock, chatId, message, saveArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.tostatus'): {
+                const statusArgs = rawText.replace(/^\.tostatus\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await toStatusCommand(sock, chatId, message, statusArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.toaudio') || userMessage.startsWith('.tomp3'):
+                await toAudioCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.animeani') || userMessage.startsWith('.anime'): {
+                const animeArgs = rawText.replace(/^\.(?:animeani|anime)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await animeAniCommand(sock, chatId, message, animeArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.antigroupmention') || userMessage.startsWith('.antimention'): {
+                const mentionArgs = rawText.replace(/^\.(?:antigroupmention|antimention)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await antiGroupMentionCommand(sock, chatId, message, mentionArgs, { isGroup, isSenderAdmin, isBotAdmin });
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.apk') || userMessage.startsWith('.app'): {
+                const apkArgs = rawText.replace(/^\.(?:apk|app)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await apkCommand(sock, chatId, message, apkArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.movie'): {
+                const movieArgs = rawText.replace(/^\.movie\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await movieCommand(sock, chatId, message, movieArgs);
                 commandExecuted = true;
                 break;
             }
