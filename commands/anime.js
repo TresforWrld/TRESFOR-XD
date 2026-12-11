@@ -2,10 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/anime.js
- * Description : Finds anime via Jikan (MyAnimeList data) with AniList fallback
- *               and returns matching animeani.web.app links using:
- *               /anime/<english-title-slug>-<mal_id>
- *               Also handles animu reaction stickers/images/quotes.
+ * Description : Finds exact anime matches via Jikan (with AniList fallback),
+ *               sends the anime cover image + details + animeani.web.app link,
+ *               and handles animu reaction stickers/images/quotes.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -24,7 +23,7 @@ const ANIMU_BASE = 'https://api.some-random-api.com/animu';
 const HTTP_TIMEOUT_MS = 8000;
 const MEDIA_TIMEOUT_MS = 10000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_RESULTS = 5;
+const MAX_RESULTS = 2;
 
 const SUPPORTED_TYPES = [
     'nom', 'poke', 'cry', 'kiss', 'pat', 'hug', 'wink', 'face-palm', 'quote'
@@ -79,10 +78,10 @@ function getBrandTitle() {
     return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
 }
 
-function formatAnimeBanner(lines, headerTag = 'ANIME') {
+function formatAnimeCard(lines, headerTag = 'ANIME') {
     const brand = getBrandTitle();
     const cleanHeader = String(headerTag || 'ANIME').trim().toUpperCase();
-    const formattedBody = lines
+    const formattedRows = lines
         .map((line) => {
             if (line === '') return '';
             const sepIndex = line.indexOf(' : ');
@@ -99,7 +98,7 @@ function formatAnimeBanner(lines, headerTag = 'ANIME') {
         '+------------------------------------------+',
         `| ${brand.padEnd(12, ' ')} | ${cleanHeader.padEnd(23, ' ')} |`,
         '+------------------------------------------+',
-        formattedBody,
+        formattedRows,
         '+------------------------------------------+'
     ]
         .filter((part, idx, arr) => !(part === '' && arr[idx - 1] === ''))
@@ -122,6 +121,66 @@ function buildAnimeaniUrl(item) {
     return `${ANIMEANI_BASE}/${slugify(item.title_english)}-${item.mal_id}`;
 }
 
+/* ------------------------ Exact match filtering -------------------------- */
+
+function normalizeTitleForMatch(text) {
+    return String(text || '')
+        .toLowerCase()
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function queryExplicitlyWantsQualifier(query) {
+    return /\b(season\s*\d+|s\d+|part\s*\d+|cour\s*\d+|movie|film|ova|ona|special|recap|summary|2nd|3rd|4th|5th)\b/i.test(query);
+}
+
+function hasUnrequestedQualifier(title) {
+    return /\b(season\s*\d+|s\d+|part\s*\d+|cour\s*\d+|movie|film|ova|ona|special|recap|summary|2nd|3rd|4th|5th|-\s*season)\b/i.test(title);
+}
+
+function selectExactMatches(query, items) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+
+    const normQuery = normalizeTitleForMatch(query);
+    const wantsQualifier = queryExplicitlyWantsQualifier(query);
+
+    const filtered = wantsQualifier
+        ? items
+        : items.filter((item) => {
+            const candidateTitles = [item.title, item.titleEnglish, item.titleRomaji].filter(Boolean);
+            return !candidateTitles.some((t) => hasUnrequestedQualifier(t));
+        });
+
+    const pool = filtered.length > 0 ? filtered : items;
+
+    const exactMatches = pool.filter((item) => {
+        const candidates = [item.title, item.titleEnglish, item.titleRomaji]
+            .map(normalizeTitleForMatch)
+            .filter(Boolean);
+        return candidates.includes(normQuery);
+    });
+
+    if (exactMatches.length > 0) {
+        return exactMatches.slice(0, 1);
+    }
+
+    const prefixMatches = pool.filter((item) => {
+        const candidates = [item.title, item.titleEnglish, item.titleRomaji]
+            .map(normalizeTitleForMatch)
+            .filter(Boolean);
+        return candidates.some((c) => c.startsWith(`${normQuery} `) || c === normQuery);
+    });
+
+    if (prefixMatches.length > 0) {
+        return prefixMatches.slice(0, 1);
+    }
+
+    return pool.slice(0, MAX_RESULTS);
+}
+
 /* ---------------------------- Jikan & fallback --------------------------- */
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -140,7 +199,7 @@ async function jikanGet(endpoint, params) {
             if (status === 404) return null;
             if (status === 429 || (status && status >= 500) || !status) {
                 if (attempt === 0) {
-                    await sleep(600);
+                    await sleep(500);
                     continue;
                 }
             }
@@ -151,15 +210,25 @@ async function jikanGet(endpoint, params) {
 }
 
 function toResult(item) {
-    const year = item.year || item.aired?.prop?.from?.year || '';
+    const year = item.year || item.aired?.prop?.from?.year || 'N/A';
     const score = typeof item.score === 'number' ? item.score.toFixed(1) : (item.score ?? 'N/A');
+    const image =
+        item.images?.jpg?.large_image_url ||
+        item.images?.jpg?.image_url ||
+        item.images?.webp?.large_image_url ||
+        '';
+
     return {
         malId: item.mal_id,
         title: item.title_english || item.title || 'Unknown',
+        titleEnglish: item.title_english || '',
+        titleRomaji: item.title || '',
         type: item.type || 'N/A',
+        status: item.status || 'N/A',
         year,
         episodes: item.episodes ?? '?',
         score,
+        image,
         url: buildAnimeaniUrl(item)
     };
 }
@@ -172,9 +241,14 @@ async function searchAniListFallback(query) {
                     media(search: $search, type: ANIME, isAdult: false, sort: POPULARITY_DESC) {
                         idMal
                         format
+                        status
                         seasonYear
                         episodes
                         averageScore
+                        coverImage {
+                            large
+                            extraLarge
+                        }
                         title {
                             english
                             romaji
@@ -185,7 +259,7 @@ async function searchAniListFallback(query) {
         `;
         const res = await axios.post(
             ANILIST_BASE,
-            { query: gql, variables: { search: query, perPage: MAX_RESULTS } },
+            { query: gql, variables: { search: query, perPage: 10 } },
             { timeout: HTTP_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' } }
         );
         const mediaList = res.data?.data?.Page?.media;
@@ -197,17 +271,20 @@ async function searchAniListFallback(query) {
             if (!m?.idMal || seen.has(m.idMal)) continue;
             seen.add(m.idMal);
             const englishTitle = m.title?.english || '';
-            const fallbackTitle = m.title?.romaji || 'Unknown';
+            const romajiTitle = m.title?.romaji || '';
             out.push({
                 malId: m.idMal,
-                title: englishTitle || fallbackTitle,
+                title: englishTitle || romajiTitle || 'Unknown',
+                titleEnglish: englishTitle,
+                titleRomaji: romajiTitle,
                 type: m.format || 'N/A',
-                year: m.seasonYear || '',
+                status: m.status || 'N/A',
+                year: m.seasonYear || 'N/A',
                 episodes: m.episodes ?? '?',
                 score: typeof m.averageScore === 'number' ? (m.averageScore / 10).toFixed(1) : 'N/A',
+                image: m.coverImage?.extraLarge || m.coverImage?.large || '',
                 url: buildAnimeaniUrl({ title_english: englishTitle, mal_id: m.idMal })
             });
-            if (out.length >= MAX_RESULTS) break;
         }
         return out;
     } catch (_) {
@@ -216,7 +293,7 @@ async function searchAniListFallback(query) {
 }
 
 async function searchAnime(query) {
-    const cacheKey = `search:${query.toLowerCase()}`;
+    const cacheKey = `exact:${query.toLowerCase()}`;
     const cached = getCachedLookup(cacheKey);
     if (cached) return cached;
 
@@ -230,24 +307,23 @@ async function searchAnime(query) {
     const list = Array.isArray(data?.data) ? data.data : [];
 
     const seen = new Set();
-    const out = [];
+    const mapped = [];
     for (const item of list) {
         if (!item?.mal_id || seen.has(item.mal_id)) continue;
         seen.add(item.mal_id);
-        out.push(toResult(item));
-        if (out.length >= MAX_RESULTS) break;
+        mapped.push(toResult(item));
     }
 
-    if (out.length > 0) {
-        setCachedLookup(cacheKey, out);
-        return out;
+    let selected = selectExactMatches(query, mapped);
+    if (selected.length === 0) {
+        const fallbackList = await searchAniListFallback(query);
+        selected = selectExactMatches(query, fallbackList);
     }
 
-    const fallbackResults = await searchAniListFallback(query);
-    if (fallbackResults.length > 0) {
-        setCachedLookup(cacheKey, fallbackResults);
+    if (selected.length > 0) {
+        setCachedLookup(cacheKey, selected);
     }
-    return fallbackResults;
+    return selected;
 }
 
 async function getAnimeById(malId) {
@@ -292,6 +368,22 @@ function extractMalId(raw) {
 
 /* ------------------------------ Lookup flow ------------------------------ */
 
+function buildAnimeDetailCard(item, queryLabel = '') {
+    const rows = [
+        ...(queryLabel ? [`Query    : ${queryLabel}`] : []),
+        `Title    : ${item.title}`,
+        `MAL ID   : ${item.malId}`,
+        `Format   : ${item.type}`,
+        `Year     : ${item.year}`,
+        `Episodes : ${item.episodes}`,
+        `Score    : ${item.score}`,
+        `Status   : ${item.status}`,
+        `Link     : ${item.url}`,
+        `By       : ${getBrandTitle()}`
+    ];
+    return formatAnimeCard(rows, 'ANIME DETAILS');
+}
+
 async function handleAnimeLookup(sock, chatId, message, query, prefix) {
     const cleanQuery = String(query || '').trim();
 
@@ -299,10 +391,10 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         await sock.sendMessage(
             chatId,
             {
-                text: formatAnimeBanner([
+                text: formatAnimeCard([
                     `Usage   : *${prefix}anime <title>*`,
-                    `Example : ${prefix}anime jujutsu kaisen season 2`,
                     `Example : ${prefix}anime solo leveling`,
+                    `Example : ${prefix}anime jujutsu kaisen season 2`,
                     `Example : ${prefix}anime 52299`,
                     `By      : ${getBrandTitle()}`
                 ], 'ANIME LINKS')
@@ -327,10 +419,10 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         await sock.sendMessage(
             chatId,
             {
-                text: formatAnimeBanner([
-                    `Status  : No results found`,
+                text: formatAnimeCard([
+                    `Status  : No exact match found`,
                     `Query   : *${cleanQuery}*`,
-                    `Tip     : Try the full title, e.g. "jujutsu kaisen season 2"`,
+                    `Tip     : Check spelling or include season if needed`,
                     `By      : ${getBrandTitle()}`
                 ], 'ANIME NOT FOUND')
             },
@@ -339,24 +431,32 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         return;
     }
 
-    const lines = results.map((r, i) => {
-        const meta = [r.type, r.year, `Score ${r.score}`, `Eps ${r.episodes}`]
-            .filter(Boolean)
-            .join(' | ');
-        return `${i + 1}. ${r.title}\n   ${meta}\n   Link: ${r.url}`;
-    });
+    const primary = results[0];
+    const detailCard = buildAnimeDetailCard(primary, cleanQuery);
+
+    if (primary.image) {
+        try {
+            const imgRes = await axios.get(primary.image, {
+                responseType: 'arraybuffer',
+                timeout: MEDIA_TIMEOUT_MS,
+                headers: { 'User-Agent': 'Mozilla/5.0' }
+            });
+            const imgBuffer = Buffer.from(imgRes.data);
+            await sock.sendMessage(
+                chatId,
+                {
+                    image: imgBuffer,
+                    caption: detailCard
+                },
+                { quoted: message }
+            );
+            return;
+        } catch (_) {}
+    }
 
     await sock.sendMessage(
         chatId,
-        {
-            text: formatAnimeBanner([
-                `Query   : ${cleanQuery}`,
-                '',
-                ...lines,
-                '',
-                `By      : ${getBrandTitle()}`
-            ], 'ANIME RESULTS')
-        },
+        { text: detailCard },
         { quoted: message }
     );
 }
@@ -480,7 +580,7 @@ function formatQuoteText(quotePayload) {
         const character = quotePayload.character || quotePayload.author || '';
         const anime = quotePayload.anime || '';
         const lines = [];
-        if (text) lines.push(`"${text}"`);
+        if (text) lines.push(`Quote     : "${text}"`);
         if (character) lines.push(`Character : ${character}`);
         if (anime) lines.push(`Anime     : ${anime}`);
         return lines.join('\n');
@@ -523,7 +623,7 @@ async function sendAnimu(sock, chatId, message, type) {
             chatId,
             {
                 image: { url: link },
-                caption: formatAnimeBanner([
+                caption: formatAnimeCard([
                     `Type : ${type}`,
                     `By   : ${getBrandTitle()}`
                 ], 'ANIME MEDIA')
@@ -538,7 +638,7 @@ async function sendAnimu(sock, chatId, message, type) {
         await sock.sendMessage(
             chatId,
             {
-                text: formatAnimeBanner([
+                text: formatAnimeCard([
                     formattedQuote,
                     '',
                     `By   : ${getBrandTitle()}`
@@ -552,7 +652,7 @@ async function sendAnimu(sock, chatId, message, type) {
     await sock.sendMessage(
         chatId,
         {
-            text: formatAnimeBanner([
+            text: formatAnimeCard([
                 'Status : Fetch failed',
                 'Reason : Empty response from anime media API'
             ], 'ANIME ERROR')
@@ -594,7 +694,7 @@ async function animeCommand(sock, chatId, message, args) {
             await sock.sendMessage(
                 chatId,
                 {
-                    text: formatAnimeBanner([
+                    text: formatAnimeCard([
                         `Usage : *${prefix}animu <type>*`,
                         `Types : ${typesList}`,
                         `By    : ${getBrandTitle()}`
@@ -613,7 +713,7 @@ async function animeCommand(sock, chatId, message, args) {
             await sock.sendMessage(
                 chatId,
                 {
-                    text: formatAnimeBanner([
+                    text: formatAnimeCard([
                         'Status : Error',
                         `Reason : ${reason}`,
                         `By     : ${getBrandTitle()}`
