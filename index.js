@@ -122,8 +122,8 @@ function decorateMiniSocket(miniSock, mainSock) {
     miniSock.serializeM = (m) => smsg(miniSock, m, store);
 }
 
-// Logs only messages that matter for view-once debugging (empty placeholders / view-once wrappers)
-function logViewOnceDiagnostics(type, m) {
+// Tracks empty placeholder messages quietly without spamming console logs
+function recordViewOncePlaceholder(_type, m) {
     try {
         if (!m?.key || m.key.fromMe || m.key.remoteJid === 'status@broadcast') return;
 
@@ -131,18 +131,7 @@ function logViewOnceDiagnostics(type, m) {
             const stub = m.messageStubType;
             if (stub === undefined || stub === 2) {
                 notePlaceholder(m.key.id);
-                console.log(
-                    `[VIEWONCE][RAW] ${type} ${m.key.id} arrived WITHOUT content ` +
-                    `(stub=${stub}, params=${JSON.stringify(m.messageStubParameters || [])}). ` +
-                    'WhatsApp sent a placeholder; this is how undeliverable view-once media shows up.'
-                );
             }
-            return;
-        }
-
-        const keys = Object.keys(m.message);
-        if (keys.some((k) => /viewonce/i.test(k))) {
-            console.log(`[VIEWONCE][RAW] ${type} ${m.key.id} view-once wrapper: ${keys.join(',')}`);
         }
     } catch (_) {}
 }
@@ -186,7 +175,7 @@ async function processUpsertOnSocket(targetSock, chatUpdate) {
         try {
             await cacheViewOnce(m);
         } catch (_) {}
-        logViewOnceDiagnostics(chatUpdate?.type, m);
+        recordViewOncePlaceholder(chatUpdate?.type, m);
     }
 
     // Handle EVERY message in the batch
