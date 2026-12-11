@@ -3,8 +3,9 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/anime.js
  * Description : Finds exact anime matches via Jikan (with AniList fallback),
- *               sends the anime cover image + formatted details + animeani link,
- *               and handles animu reaction stickers/images/quotes.
+ *               lists anime by starting letter (ANIME INDEX), provides random
+ *               anime recommendations (animeRecCommand), attaches cover images
+ *               reliably, and handles animu reaction stickers/images/quotes.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -21,10 +22,16 @@ const JIKAN_BASE = 'https://api.jikan.moe/v4';
 const ANILIST_BASE = 'https://graphql.anilist.co';
 const ANIMU_BASE = 'https://api.some-random-api.com/animu';
 
-const HTTP_TIMEOUT_MS = 8000;
-const MEDIA_TIMEOUT_MS = 10000;
+const HTTP_TIMEOUT_MS = 9000;
+const MEDIA_TIMEOUT_MS = 12000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_RESULTS = 2;
+
+const FALLBACK_ANIME_COVERS = [
+    'https://cdn.myanimelist.net/images/anime/10/47347l.jpg',
+    'https://cdn.myanimelist.net/images/anime/13/33465l.jpg',
+    'https://img.magnific.com/free-photo/anime-moon-landscape_23-2151645871.jpg?semt=ais_hybrid&w=740&q=80'
+];
 
 const SUPPORTED_TYPES = [
     'nom', 'poke', 'cry', 'kiss', 'pat', 'hug', 'wink', 'face-palm', 'quote'
@@ -222,7 +229,7 @@ async function jikanGet(endpoint, params) {
             if (status === 404) return null;
             if (status === 429 || (status && status >= 500) || !status) {
                 if (attempt === 0) {
-                    await sleep(500);
+                    await sleep(600);
                     continue;
                 }
             }
@@ -261,11 +268,12 @@ function toResult(item) {
     const displayTitle = englishTitle || romajiTitle || 'Unknown';
     const year = item.year || item.aired?.prop?.from?.year || 'N/A';
     const score = typeof item.score === 'number' ? item.score.toFixed(1) : (item.score ?? 'N/A');
-    const image =
-        item.images?.jpg?.large_image_url ||
-        item.images?.jpg?.image_url ||
-        item.images?.webp?.large_image_url ||
-        '';
+    const images = [
+        item.images?.jpg?.large_image_url,
+        item.images?.jpg?.image_url,
+        item.images?.webp?.large_image_url,
+        item.images?.webp?.image_url
+    ].filter(Boolean);
     const combinedGenres = [...(item.genres || []), ...(item.themes || [])];
 
     return {
@@ -279,8 +287,9 @@ function toResult(item) {
         year,
         episodes: item.episodes ?? 'N/A',
         score,
-        image,
-        url: buildAnimeaniUrl(englishTitle, item.mal_id)
+        image: images[0] || '',
+        images,
+        url: buildAnimeaniUrl(englishTitle || romajiTitle, item.mal_id)
     };
 }
 
@@ -324,6 +333,7 @@ async function searchAniListFallback(query) {
             seen.add(m.idMal);
             const englishTitle = m.title?.english || '';
             const romajiTitle = m.title?.romaji || '';
+            const cover = m.coverImage?.extraLarge || m.coverImage?.large || '';
             out.push({
                 malId: m.idMal,
                 title: englishTitle || romajiTitle || 'Unknown',
@@ -335,8 +345,9 @@ async function searchAniListFallback(query) {
                 year: m.seasonYear || 'N/A',
                 episodes: m.episodes ?? 'N/A',
                 score: typeof m.averageScore === 'number' ? (m.averageScore / 10).toFixed(1) : 'N/A',
-                image: m.coverImage?.extraLarge || m.coverImage?.large || '',
-                url: buildAnimeaniUrl(englishTitle, m.idMal)
+                image: cover,
+                images: cover ? [cover] : [],
+                url: buildAnimeaniUrl(englishTitle || romajiTitle, m.idMal)
             });
         }
         return out;
@@ -393,6 +404,105 @@ async function getAnimeById(malId) {
     return null;
 }
 
+/* ----------------------- Reliable Image Buffer Loader -------------------- */
+
+function runFfmpeg(args) {
+    return new Promise((resolve, reject) => {
+        execFile('ffmpeg', args, { timeout: 15000 }, (err, _stdout, stderr) => {
+            if (err) {
+                reject(new Error(stderr || err.message || 'FFmpeg execution failed'));
+                return;
+            }
+            resolve();
+        });
+    });
+}
+
+async function ensureJpegBuffer(rawBuffer) {
+    if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length < 32) return null;
+
+    // Quick magic-byte check: JPEG (FF D8) or PNG (89 50 4E 47)
+    const isJpeg = rawBuffer[0] === 0xff && rawBuffer[1] === 0xd8;
+    const isPng =
+        rawBuffer[0] === 0x89 &&
+        rawBuffer[1] === 0x50 &&
+        rawBuffer[2] === 0x4e &&
+        rawBuffer[3] === 0x47;
+
+    if (isJpeg || isPng) {
+        return rawBuffer;
+    }
+
+    // Convert WebP/AVIF/other raster formats to JPEG so WhatsApp never rejects the image
+    const tmpDir = path.join(process.cwd(), 'temp');
+    if (!fs.existsSync(tmpDir)) {
+        fs.mkdirSync(tmpDir, { recursive: true });
+    }
+
+    const stamp = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const inFile = path.join(tmpDir, `cover_in_${stamp}`);
+    const outFile = path.join(tmpDir, `cover_out_${stamp}.jpg`);
+
+    try {
+        fs.writeFileSync(inFile, rawBuffer);
+        await runFfmpeg(['-y', '-i', inFile, '-frames:v', '1', '-q:v', '3', outFile]);
+        if (fs.existsSync(outFile)) {
+            const outBuf = fs.readFileSync(outFile);
+            if (outBuf.length > 32) return outBuf;
+        }
+        return rawBuffer;
+    } catch (_) {
+        return rawBuffer;
+    } finally {
+        try { fs.unlinkSync(inFile); } catch (_) {}
+        try { fs.unlinkSync(outFile); } catch (_) {}
+    }
+}
+
+async function fetchCoverImageBuffer(candidateUrls = []) {
+    const urls = [...candidateUrls.filter(Boolean), ...FALLBACK_ANIME_COVERS];
+    for (const url of urls) {
+        try {
+            const res = await axios.get(url, {
+                responseType: 'arraybuffer',
+                timeout: MEDIA_TIMEOUT_MS,
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                    'Accept': 'image/*,*/*;q=0.8',
+                    'Referer': 'https://myanimelist.net/'
+                }
+            });
+            const buf = Buffer.from(res.data);
+            const normalized = await ensureJpegBuffer(buf);
+            if (normalized) return normalized;
+        } catch (_) {}
+    }
+    return null;
+}
+
+async function sendAnimeCardWithCover(sock, chatId, message, item, headerOverride = '') {
+    const cardText = formatAnimeCard(item, headerOverride);
+    const coverBuffer = await fetchCoverImageBuffer(item.images || [item.image]);
+
+    if (coverBuffer) {
+        await sock.sendMessage(
+            chatId,
+            {
+                image: coverBuffer,
+                caption: cardText
+            },
+            { quoted: message }
+        );
+        return;
+    }
+
+    await sock.sendMessage(
+        chatId,
+        { text: cardText },
+        { quoted: message }
+    );
+}
+
 /* ---------------------------- Query handling ----------------------------- */
 
 function expandAliases(query) {
@@ -419,13 +529,148 @@ function extractMalId(raw) {
     return null;
 }
 
-/* --------------------------- Anime Card Format --------------------------- */
+function parseIndexLetter(query) {
+    const clean = String(query || '').trim();
+    if (!clean) return null;
+    if (/^[a-zA-Z]$/.test(clean)) return clean.toUpperCase();
+    if (clean === '#') return '#';
+    return null;
+}
 
-function formatAnimeCard(item) {
-    const statusTag = item.status === 'FINISHED' ? '#completed' : '#ongoing';
+function startsWithLetter(title, letter) {
+    const clean = String(title || '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/^[^A-Za-z0-9]+/, '')
+        .trim();
+    if (!clean) return false;
+    if (letter === '#') {
+        return !/^[A-Za-z]/.test(clean);
+    }
+    return clean[0].toUpperCase() === letter;
+}
+
+/* --------------------------- Anime Index Flow -------------------------- */
+
+async function getAnimeByLetter(letter) {
+    const cacheKey = `index:${letter}`;
+    const cached = getCachedLookup(cacheKey);
+    if (cached) return cached;
+
+    let titles = [];
+    if (letter === '#') {
+        const data = await jikanGet('/anime', {
+            limit: 15,
+            sfw: true,
+            order_by: 'popularity',
+            sort: 'asc'
+        });
+        const list = Array.isArray(data?.data) ? data.data : [];
+        titles = list
+            .map((item) => toResult(item))
+            .filter((item) => startsWithLetter(item.title, '#'));
+    } else {
+        const data = await jikanGet('/anime', {
+            letter: letter.toLowerCase(),
+            limit: 15,
+            sfw: true,
+            order_by: 'popularity',
+            sort: 'asc'
+        });
+        const list = Array.isArray(data?.data) ? data.data : [];
+        titles = list
+            .map((item) => toResult(item))
+            .filter((item) => startsWithLetter(item.title, letter));
+    }
+
+    const seen = new Set();
+    const unique = [];
+    for (const entry of titles) {
+        const key = entry.title.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        unique.push(entry);
+        if (unique.length >= 10) break;
+    }
+
+    if (unique.length > 0) {
+        setCachedLookup(cacheKey, unique);
+    }
+    return unique;
+}
+
+function formatAnimeIndexCard(letter, entries, prefix) {
+    const listLines = entries.map((item, idx) => {
+        const epLabel = item.episodes && item.episodes !== 'N/A' ? ` (${item.episodes} eps)` : '';
+        return `${idx + 1}. ${item.title}${epLabel}`;
+    });
+
     return [
         '┏━━━━━━━━━━━━━❥❥❥',
-        `┃ 🌸㊂ ${item.title}㊂🌸`,
+        `┃ 🌸㊂ ANIME INDEX [ ${letter} ]㊂🌸`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        ...listLines.map((line) => `⊙ ${line}`),
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Tip        : ${prefix}anime <title>`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        `#animeindex #letter${letter.toLowerCase()} #anime #animeani`,
+        '✩ Powered by ANIME ANICADE'
+    ].join('\n');
+}
+
+async function handleAnimeIndex(sock, chatId, message, letter, prefix) {
+    const entries = await getAnimeByLetter(letter);
+    if (!entries || entries.length === 0) {
+        await sock.sendMessage(
+            chatId,
+            {
+                text: formatSimpleCard([
+                    `Letter  : ${letter}`,
+                    `Status  : No entries found`,
+                    `Tip     : Try another letter (e.g. ${prefix}anime A)`
+                ], `ANIME INDEX [ ${letter} ]`)
+            },
+            { quoted: message }
+        );
+        return;
+    }
+
+    const cardText = formatAnimeIndexCard(letter, entries, prefix);
+    const coverBuffer = await fetchCoverImageBuffer(entries[0]?.images || []);
+
+    if (coverBuffer) {
+        await sock.sendMessage(
+            chatId,
+            {
+                image: coverBuffer,
+                caption: cardText
+            },
+            { quoted: message }
+        );
+        return;
+    }
+
+    await sock.sendMessage(
+        chatId,
+        { text: cardText },
+        { quoted: message }
+    );
+}
+
+/* --------------------------- Anime Card Format --------------------------- */
+
+function formatAnimeCard(item, headerOverride = '') {
+    const statusTag = item.status === 'FINISHED' ? '#completed' : '#ongoing';
+    const headerTitle = headerOverride ? `${headerOverride}: ${item.title}` : item.title;
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ 🌸㊂ ${headerTitle}㊂🌸`,
         '┗━━━━━━━━━━━━━❥❥❥',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         `⊙ Genres     : ${item.genresText}`,
@@ -460,13 +705,20 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
             {
                 text: formatSimpleCard([
                     `Usage   : *${prefix}anime <title>*`,
-                    `Example : ${prefix}anime attack on titan`,
+                    `Index   : *${prefix}anime <A-Z>*`,
+                    `Random  : *${prefix}animerec*`,
                     `Example : ${prefix}anime solo leveling`,
-                    `Example : ${prefix}anime 52299`
+                    `Example : ${prefix}anime A`
                 ], 'ANIME LINKS')
             },
             { quoted: message }
         );
+        return;
+    }
+
+    const indexLetter = parseIndexLetter(cleanQuery);
+    if (indexLetter) {
+        await handleAnimeIndex(sock, chatId, message, indexLetter, prefix);
         return;
     }
 
@@ -496,34 +748,62 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         return;
     }
 
-    const primary = results[0];
-    const cardText = formatAnimeCard(primary);
+    await sendAnimeCardWithCover(sock, chatId, message, results[0]);
+}
 
-    if (primary.image) {
+/* ------------------------ Random Recommendation -------------------------- */
+
+async function animeRecCommand(sock, chatId, message) {
+    try {
+        if (!sock || !chatId || !message?.key) return;
+
+        const randomPage = Math.floor(Math.random() * 6) + 1;
+        const data = await jikanGet('/top/anime', {
+            page: randomPage,
+            limit: 25,
+            sfw: true
+        });
+        const list = Array.isArray(data?.data) ? data.data : [];
+
+        if (list.length > 0) {
+            const pick = list[Math.floor(Math.random() * list.length)];
+            const mapped = toResult(pick);
+            await sendAnimeCardWithCover(sock, chatId, message, mapped, 'ANIME REC');
+            return;
+        }
+
+        const fallback = await searchAniListFallback('anime');
+        if (fallback.length > 0) {
+            const pick = fallback[Math.floor(Math.random() * fallback.length)];
+            await sendAnimeCardWithCover(sock, chatId, message, pick, 'ANIME REC');
+            return;
+        }
+
+        await sock.sendMessage(
+            chatId,
+            {
+                text: formatSimpleCard([
+                    'Status : Recommendation unavailable',
+                    'Reason : Could not fetch random anime right now'
+                ], 'ANIME REC')
+            },
+            { quoted: message }
+        );
+    } catch (err) {
+        console.error('[ANIME] Error in animeRecCommand:', err?.message || err);
         try {
-            const imgRes = await axios.get(primary.image, {
-                responseType: 'arraybuffer',
-                timeout: MEDIA_TIMEOUT_MS,
-                headers: { 'User-Agent': 'Mozilla/5.0' }
-            });
-            const imgBuffer = Buffer.from(imgRes.data);
             await sock.sendMessage(
                 chatId,
                 {
-                    image: imgBuffer,
-                    caption: cardText
+                    text: formatSimpleCard([
+                        'Status : Error',
+                        `Reason : ${String(err?.message || 'Failed to pick anime').slice(0, 100)}`
+                    ], 'ANIME REC')
                 },
                 { quoted: message }
             );
-            return;
         } catch (_) {}
     }
-
-    await sock.sendMessage(
-        chatId,
-        { text: cardText },
-        { quoted: message }
-    );
 }
 
 /* ---------------------------- Animu (stickers) --------------------------- */
@@ -559,18 +839,6 @@ function resolveSubArg(message, args) {
     if (!raw) return '';
     const cleaned = raw.replace(/^[.!#/\\]?(?:animu|anime)\b/i, '').trim();
     return cleaned ? cleaned.split(/\s+/)[0] : '';
-}
-
-function runFfmpeg(args) {
-    return new Promise((resolve, reject) => {
-        execFile('ffmpeg', args, { timeout: 15000 }, (err, _stdout, stderr) => {
-            if (err) {
-                reject(new Error(stderr || err.message || 'FFmpeg execution failed'));
-                return;
-            }
-            resolve();
-        });
-    });
 }
 
 function buildExifBuffer(packname, author) {
@@ -684,10 +952,11 @@ async function sendAnimu(sock, chatId, message, type) {
             }
         }
 
+        const imgBuf = await fetchCoverImageBuffer([link]);
         await sock.sendMessage(
             chatId,
             {
-                image: { url: link },
+                image: imgBuf || { url: link },
                 caption: formatSimpleCard([
                     `Type : ${type}`,
                     `By   : ${getBrandTitle()}`
@@ -731,12 +1000,19 @@ async function sendAnimu(sock, chatId, message, type) {
 async function animeCommand(sock, chatId, message, args) {
     const prefix = settings?.prefix || '.';
     const rawText = resolveRawText(message, args);
-    const cleanedQuery = rawText.replace(/^[.!#/\\]?(?:animu|anime)\b/i, '').trim();
+    const cleanedQuery = rawText.replace(/^[.!#/\\]?(?:animu|animeindex|anime)\b/i, '').trim();
     const subArg = resolveSubArg(message, args);
     const sub = normalizeType(subArg);
 
     try {
         if (!sock || !chatId || !message?.key) return;
+
+        const isIndexCmd = /^[.!#/\\]?animeindex\b/i.test(rawText);
+        if (isIndexCmd) {
+            const letter = parseIndexLetter(cleanedQuery) || 'A';
+            await handleAnimeIndex(sock, chatId, message, letter, prefix);
+            return;
+        }
 
         const isExplicitAnimeCmd = /^[.!#/\\]?anime\b/i.test(rawText);
         if (isExplicitAnimeCmd || (cleanedQuery && !SUPPORTED_TYPES.includes(sub))) {
@@ -790,4 +1066,4 @@ async function animeCommand(sock, chatId, message, args) {
     }
 }
 
-module.exports = { animeCommand };
+module.exports = { animeCommand, animeRecCommand };
