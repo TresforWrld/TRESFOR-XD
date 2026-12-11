@@ -4,7 +4,8 @@
  * File        : commands/help.js
  * Description : Displays the TRESFOR-XD command menu with live active command
  *               count, alphabetically sorted sections and commands per section,
- *               a section list command, and a 1-month New Commands section.
+ *               a section list command, a single-section filter command, and a
+ *               1-month New Commands section.
  * ============================================================================ */
 
 const settings = require('../settings');
@@ -27,6 +28,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}reqcmd <idea>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}cmdreqs [clear]`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}sections`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}section <name|#>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}info`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}ping` },
                 { cmd: `${prefix}alive` },
@@ -429,6 +431,50 @@ ${lines}
 `.trim();
 }
 
+function extractQuotedText(message) {
+    const quoted = message?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+    if (!quoted) return '';
+    return (
+        quoted.conversation ||
+        quoted.extendedTextMessage?.text ||
+        quoted.imageMessage?.caption ||
+        quoted.videoMessage?.caption ||
+        ''
+    ).trim();
+}
+
+function findMatchingSection(sections, queryText) {
+    const cleanedQuery = String(queryText || '').trim().toLowerCase();
+    if (!cleanedQuery) return null;
+
+    if (/^\d+$/.test(cleanedQuery)) {
+        const idx = parseInt(cleanedQuery, 10) - 1;
+        return idx >= 0 && idx < sections.length ? sections[idx] : null;
+    }
+
+    const normalizedQuery = stripLeadingDecoration(cleanedQuery)
+        .replace(/[-_]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (!normalizedQuery) return null;
+
+    const exactMatch = sections.find(
+        (sec) => stripLeadingDecoration(sec.title).toLowerCase() === normalizedQuery
+    );
+    if (exactMatch) return exactMatch;
+
+    return (
+        sections.find((sec) =>
+            stripLeadingDecoration(sec.title).toLowerCase().startsWith(normalizedQuery)
+        ) ||
+        sections.find((sec) =>
+            stripLeadingDecoration(sec.title).toLowerCase().includes(normalizedQuery)
+        ) ||
+        null
+    );
+}
+
 async function getSectionsMenuText(prefix = settings.prefix || '.') {
     const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
     const sections = getMenuSections(prefix);
@@ -442,9 +488,9 @@ async function getSectionsMenuText(prefix = settings.prefix || '.') {
         `┃ ❄️🌹${botName}🌹❄️`,
         '┗━━━━━━━━━━━━━❥❥❥',
         '',
-        `┏━━━━━━━━━━━━━❥❥❥`,
+        '┏━━━━━━━━━━━━━❥❥❥',
         `┃ 📂 COMMAND SECTIONS (${sections.length})`,
-        `┗━━━━━━━━━━━━━❥❥❥`,
+        '┗━━━━━━━━━━━━━❥❥❥',
         `✩ Total Commands : ${totalCommands}`,
         ...sectionLines,
         '',
@@ -470,6 +516,94 @@ async function sectionsCommand(sock, chatId, message) {
     }
 }
 
+async function getSectionMenuText(prefix = settings.prefix || '.', sectionQuery = '') {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+    const sections = getMenuSections(prefix);
+    const trimmedQuery = String(sectionQuery || '').trim();
+
+    if (!trimmedQuery) {
+        const available = sections.map((sec, idx) => `${idx + 1}. ${stripLeadingDecoration(sec.title)}`);
+        return [
+            '┏━━━━━━━━━━━━━❥❥❥',
+            `┃ ❄️🌹${botName}🌹❄️`,
+            '┗━━━━━━━━━━━━━❥❥❥',
+            '',
+            'Specify a section name or number:',
+            `✩ ${prefix}section <name or #>`,
+            `✩ Example: ${prefix}section university`,
+            `✩ Example: ${prefix}section 1`,
+            '',
+            `Available: ${available.join(', ')}`,
+            '',
+            '━━━━━━━━━━━━━━━━━━━━',
+            '',
+            '✩ Brought to you by ANICADE Tech',
+            '',
+            `🚘 ❄️🌹${botName}🌹❄️`
+        ].join('\n').trim();
+    }
+
+    const matchedSection = findMatchingSection(sections, trimmedQuery);
+    if (!matchedSection) {
+        return [
+            '┏━━━━━━━━━━━━━❥❥❥',
+            `┃ ❄️🌹${botName}🌹❄️`,
+            '┗━━━━━━━━━━━━━❥❥❥',
+            '',
+            `❌ Section not found: *${trimmedQuery}*`,
+            `Use *${prefix}sections* to see all section names and numbers.`,
+            '',
+            '━━━━━━━━━━━━━━━━━━━━',
+            '',
+            '✩ Brought to you by ANICADE Tech',
+            '',
+            `🚘 ❄️🌹${botName}🌹❄️`
+        ].join('\n').trim();
+    }
+
+    const sectionBlock = renderSectionBlock(
+        `${matchedSection.title} (${matchedSection.commands.length})`,
+        matchedSection.commands.map((c) => c.cmd)
+    );
+
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ ❄️🌹${botName}🌹❄️`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '',
+        sectionBlock,
+        '',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '',
+        '✩ Brought to you by ANICADE Tech',
+        '',
+        `🚘 ❄️🌹${botName}🌹❄️`
+    ].join('\n').trim();
+}
+
+async function sectionCommand(sock, chatId, message, sectionQuery = '') {
+    try {
+        if (!sock || !chatId || !message?.key) return;
+        const prefix = settings.prefix || '.';
+        let resolvedQuery = String(sectionQuery || '').trim();
+
+        if (!resolvedQuery) {
+            const quotedText = extractQuotedText(message);
+            if (quotedText) {
+                resolvedQuery = quotedText;
+            }
+        }
+
+        const text = await getSectionMenuText(prefix, resolvedQuery);
+        await sock.sendMessage(chatId, { text }, { quoted: message });
+    } catch (error) {
+        console.error('[HELP] Error in single section menu:', error?.message || error);
+        try {
+            await sock.sendMessage(chatId, { text: '❌ Failed to load section commands.' }, { quoted: message });
+        } catch (_) {}
+    }
+}
+
 async function getNewCommandsMenuText(prefix = settings.prefix || '.') {
     const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
     const sections = getMenuSections(prefix);
@@ -477,9 +611,9 @@ async function getNewCommandsMenuText(prefix = settings.prefix || '.') {
     const newBlock = buildNewCommandsBlock(allCommands, Date.now());
 
     return [
-        `┏━━━━━━━━━━━━━❥❥❥`,
+        '┏━━━━━━━━━━━━━❥❥❥',
         `┃ ❄️🌹${botName}🌹❄️`,
-        `┗━━━━━━━━━━━━━❥❥❥`,
+        '┗━━━━━━━━━━━━━❥❥❥',
         '',
         newBlock,
         '',
@@ -593,3 +727,5 @@ module.exports.newCommandsCommand = newCommandsCommand;
 module.exports.getNewCommandsMenuText = getNewCommandsMenuText;
 module.exports.sectionsCommand = sectionsCommand;
 module.exports.getSectionsMenuText = getSectionsMenuText;
+module.exports.sectionCommand = sectionCommand;
+module.exports.getSectionMenuText = getSectionMenuText;
