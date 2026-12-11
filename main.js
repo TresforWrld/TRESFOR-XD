@@ -19,6 +19,98 @@ process.env.TMPDIR = customTemp;
 process.env.TEMP = customTemp;
 process.env.TMP = customTemp;
 
+// ============================================================================
+// DEFAULT CONSOLE UI OVERRIDE (TRESFOR-XD CARD FORMAT)
+// Set CONSOLE_CARD_UI=false in env to disable if needed.
+// ============================================================================
+const CONSOLE_CARD_ENABLED = process.env.CONSOLE_CARD_UI !== 'false';
+const RAW_CONSOLE = {
+    log: console.log.bind(console),
+    warn: console.warn.bind(console),
+    error: console.error.bind(console)
+};
+let isFormattingConsoleCard = false;
+
+function buildConsoleCard(title, lines = [], options = {}) {
+    const { isError = false, isWarn = false, includeFooterEmoji = true } = options;
+    const badge = isError ? '❌' : (isWarn ? '⚠️' : '❄️🌹');
+    const cleanLines = (Array.isArray(lines) ? lines : [String(lines ?? '')])
+        .flatMap((entry) => String(entry ?? '').split('\n'))
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const body = cleanLines.map((line) => `✩ ${line}`).join('\n');
+    const footer = includeFooterEmoji ? '\n\n🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️' : '';
+
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ ${badge} 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃 ${badge}`,
+        `┃ ${title}`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '',
+        body
+    ].join('\n').trim() + footer;
+}
+
+function logCommandCard(title, lines = [], options = {}) {
+    if (!CONSOLE_CARD_ENABLED) {
+        RAW_CONSOLE.log(`[${title}]`, ...lines);
+        return;
+    }
+    const card = buildConsoleCard(title, lines, options);
+    isFormattingConsoleCard = true;
+    try {
+        if (options.isError) {
+            RAW_CONSOLE.error(card);
+        } else if (options.isWarn) {
+            RAW_CONSOLE.warn(card);
+        } else {
+            RAW_CONSOLE.log(card);
+        }
+    } finally {
+        isFormattingConsoleCard = false;
+    }
+}
+
+if (CONSOLE_CARD_ENABLED) {
+    const installConsoleOverride = (levelName, targetFn, opts) => {
+        console[levelName] = (...args) => {
+            if (isFormattingConsoleCard) {
+                return targetFn(...args);
+            }
+            const messageStr = args
+                .map((item) => {
+                    if (item instanceof Error) return item.stack || item.message;
+                    if (typeof item === 'object' && item !== null) {
+                        try {
+                            return JSON.stringify(item);
+                        } catch (_) {
+                            return String(item);
+                        }
+                    }
+                    return String(item);
+                })
+                .join(' ')
+                .trim();
+
+            if (!messageStr) return;
+            if (messageStr.startsWith('┏━━━━━━━━━━━━━❥❥❥')) {
+                return targetFn(messageStr);
+            }
+
+            const title =
+                levelName === 'error'
+                    ? '𝐂𝐎𝐍𝐒𝐎𝐋𝐄 𝐄𝐑𝐑𝐎𝐑'
+                    : (levelName === 'warn' ? '𝐂𝐎𝐍𝐒𝐎𝐋𝐄 𝐖𝐀𝐑𝐍𝐈𝐍𝐆' : '𝐂𝐎𝐍𝐒𝐎𝐋𝐄 𝐋𝐎𝐆');
+
+            logCommandCard(title, [messageStr], opts);
+        };
+    };
+
+    installConsoleOverride('log', RAW_CONSOLE.log, { isError: false, isWarn: false });
+    installConsoleOverride('warn', RAW_CONSOLE.warn, { isError: false, isWarn: true });
+    installConsoleOverride('error', RAW_CONSOLE.error, { isError: true, isWarn: false });
+}
+
 // Auto-cleaner every 3 hours
 const tempCleanerTimer = setInterval(() => {
     fs.readdir(customTemp, (err, files) => {
@@ -32,7 +124,7 @@ const tempCleanerTimer = setInterval(() => {
             });
         }
     });
-    console.log('🧹 Temp folder auto-cleaned');
+    logCommandCard('𝐓𝐄𝐌𝐏 𝐆𝐔𝐀𝐑𝐃', ['Temp folder auto-cleaned']);
 }, 3 * 60 * 60 * 1000);
 if (typeof tempCleanerTimer.unref === 'function') tempCleanerTimer.unref();
 
@@ -502,7 +594,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         );
 
         if (userMessage.startsWith('.')) {
-            console.log(`📝 Command used in ${isGroup ? 'group' : 'private'}: ${userMessage}`);
+            logCommandCard('𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐃𝐈𝐒𝐏𝐀𝐓𝐂𝐇', [
+                `𝐂𝐨𝐦𝐦𝐚𝐧𝐝 : ${userMessage}`,
+                `𝐒𝐜𝐨𝐩𝐞   : ${isGroup ? 'Group' : 'Private'}`,
+                `𝐂𝐡𝐚𝐭    : ${chatId}`,
+                `𝐒𝐞𝐧𝐝𝐞𝐫  : ${senderId}`
+            ]);
         }
 
         const { isPublic } = readBotAccessMode();
@@ -1925,7 +2022,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         }
     } catch (error) {
-        console.error('❌ Error in message handler:', error?.stack || error?.message || error);
+        logCommandCard('𝐌𝐄𝐒𝐒𝐀𝐆𝐄 𝐇𝐀𝐍𝐃𝐋𝐄𝐑 𝐄𝐑𝐑𝐎𝐑', [
+            `𝐂𝐡𝐚𝐭   : ${chatId || 'unknown'}`,
+            `𝐑𝐞𝐚𝐬𝐨𝐧 : ${error?.message || error}`
+        ], { isError: true });
         if (chatId) {
             try {
                 const detail = String(error?.message || 'Unknown error').slice(0, 120);
