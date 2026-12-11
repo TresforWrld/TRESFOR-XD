@@ -16,8 +16,6 @@ const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 const SWEEP_EVERY_MS = 15 * 60 * 1000;
 
-/* ------------------------- Message unwrapping ---------------------------- */
-
 function unwrapContent(content) {
     let current = content;
     let viewOnce = false;
@@ -128,8 +126,6 @@ function normalizeJid(jid) {
     return String(jid || '').replace(/:\d+@/, '@').trim();
 }
 
-/* ------------------------------ Disk cache ------------------------------- */
-
 function ensureCacheDir() {
     if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
 }
@@ -194,8 +190,6 @@ const sweeper = setInterval(sweepCache, SWEEP_EVERY_MS);
 if (typeof sweeper.unref === 'function') sweeper.unref();
 sweepCache();
 
-/* ------------------------------- Downloading ----------------------------- */
-
 async function streamToBuffer(stream) {
     const chunks = [];
     let total = 0;
@@ -223,14 +217,12 @@ function canDownload(msg) {
 
 async function downloadMedia(media) {
     if (!canDownload(media?.msg)) {
-        throw new Error('No valid media URL, directPath, or mediaKey present in message');
+        throw new Error('Missing mediaKey, url, or directPath');
     }
     const cleanMsg = sanitizeMediaMsg(media.msg);
     const stream = await downloadContentFromMessage(cleanMsg, media.type);
     return streamToBuffer(stream);
 }
-
-/* ------------------------------ Caching hook ----------------------------- */
 
 const inFlight = new Map();
 const placeholderIds = new Set();
@@ -251,7 +243,15 @@ async function cacheViewOnce(message) {
         const media = getMedia(content);
         if (!media || !isViewOnceMedia(media, viewOnce)) return false;
 
-        if (!canDownload(media.msg)) {
+        const hasKey = Boolean(normalizeMediaKey(media.msg?.mediaKey)?.length);
+        const hasUrl = typeof media.msg?.url === 'string' && media.msg.url.trim().length > 0;
+        const hasPath = typeof media.msg?.directPath === 'string' && media.msg.directPath.trim().length > 0;
+
+        console.log(
+            `[VV-ARRIVE] id=${id} type=${media.type} vo=${viewOnce || Boolean(media.msg?.viewOnce)} hasKey=${hasKey} hasUrl=${hasUrl} hasPath=${hasPath}`
+        );
+
+        if (!hasKey || (!hasUrl && !hasPath)) {
             return false;
         }
 
@@ -274,10 +274,10 @@ async function cacheViewOnce(message) {
                     buffer
                 };
                 saveToDiskCache(id, payload);
-                console.log(`[VV] Cached view-once ${id} (${media.type}, ${buffer.length} bytes)`);
+                console.log(`[VV-CACHED] id=${id} bytes=${buffer.length}`);
                 return true;
             } catch (dlErr) {
-                console.warn(`[VV] Failed to cache view-once ${id}:`, dlErr?.message || dlErr);
+                console.warn(`[VV-ERR] id=${id} cache download failed:`, dlErr?.message || dlErr);
                 return false;
             } finally {
                 inFlight.delete(id);
@@ -287,12 +287,10 @@ async function cacheViewOnce(message) {
         inFlight.set(id, task);
         return await task;
     } catch (err) {
-        console.warn('[VV] cacheViewOnce error:', err?.message || err);
+        console.warn('[VV-ERR] cacheViewOnce:', err?.message || err);
         return false;
     }
 }
-
-/* ---------------------- Fallback: the bot's message store ---------------------- */
 
 function findStoredMessageById(store, chatId, stanzaId) {
     if (!store || !stanzaId) return null;
@@ -348,12 +346,10 @@ async function loadFromStore(chatId, stanzaId) {
         saveToDiskCache(stanzaId, item);
         return item;
     } catch (err) {
-        console.warn(`[VV] Store fallback failed for ${stanzaId}:`, err?.message || err);
+        console.warn(`[VV-ERR] store lookup ${stanzaId}:`, err?.message || err);
         return null;
     }
 }
-
-/* -------------------------------- Sending -------------------------------- */
 
 async function sendUnlocked(sock, chatId, message, item) {
     const { type, buffer, mimetype, caption, ptt } = item;
@@ -395,8 +391,6 @@ async function sendUnlocked(sock, chatId, message, item) {
     }
 }
 
-/* -------------------------------- Command -------------------------------- */
-
 async function viewonceCommand(sock, chatId, message) {
     if (!sock || !chatId || !message?.key) return;
 
@@ -411,16 +405,16 @@ async function viewonceCommand(sock, chatId, message) {
         }
 
         const targetId = ctx.stanzaId;
-        console.log(`[VV] Command invoked. targetId=${targetId || 'none'} chatId=${chatId}`);
-
-        // 1. Disk cache
         const cached = targetId ? loadCached(targetId) : null;
+        const hasCacheFile = Boolean(cached);
+
+        console.log(`[VV-CMD] targetId=${targetId || 'none'} cached=${hasCacheFile} chatId=${chatId}`);
+
         if (cached) {
             await sendUnlocked(sock, chatId, message, cached);
             return;
         }
 
-        // 2. Message store fallback (checks chat JID + any stored chat with stanzaId)
         if (targetId) {
             const fromStore = await loadFromStore(chatId, targetId);
             if (fromStore) {
@@ -429,7 +423,6 @@ async function viewonceCommand(sock, chatId, message) {
             }
         }
 
-        // 3. Quoted message fallback (only attempt if url/directPath and mediaKey exist)
         const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
         const media = getMedia(content);
         if (media && canDownload(media.msg)) {
@@ -453,10 +446,10 @@ async function viewonceCommand(sock, chatId, message) {
 
         await sendErr(
             'View-Once Unavailable',
-            'WhatsApp did not include downloadable media URLs or keys for this message, and it was not cached when sent.'
+            'Media was not cached on arrival and WhatsApp did not include download URLs/keys in the reply.'
         );
     } catch (err) {
-        console.error('[VV] Unexpected command error:', err?.stack || err?.message || err);
+        console.error('[VV-ERR] command:', err?.stack || err?.message || err);
         try {
             await sendErr('View-Once Error', err?.message || 'Failed to unlock view-once media.');
         } catch (_) {}
