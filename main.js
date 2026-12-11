@@ -163,7 +163,7 @@ const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager
 // ============================================================================
 const tagAllCommand = require('./commands/tagall');
 const helpCommand = require('./commands/help');
-const { newCommandsCommand, sectionsCommand } = require('./commands/help');
+const { newCommandsCommand, sectionsCommand, sectionCommand } = require('./commands/help');
 const progressCommandsCmd = require('./commands/progresscmds');
 const banCommand = require('./commands/ban');
 const { promoteCommand } = require('./commands/promote');
@@ -458,6 +458,24 @@ const REPLY_FAMILIES = {
     menus: ['.play', '.mp3', '.ytmp3', '.song', '.music', '.spotify', '.video', '.ytmp4', '.tiktok', '.tt'],
     waifu: ['.waifu', '.roll', '.harem', '.wallet']
 };
+
+function normalizeJidUser(jid) {
+    return String(jid || '').split('@')[0].split(':')[0];
+}
+
+function isReplyToBotMessage(sock, message) {
+    const ctx = message?.message?.extendedTextMessage?.contextInfo;
+    if (!ctx?.quotedMessage || !ctx?.participant) return false;
+    const quotedUser = normalizeJidUser(ctx.participant);
+    if (!quotedUser) return false;
+
+    const botIds = new Set([
+        normalizeJidUser(sock?.user?.id),
+        normalizeJidUser(sock?.user?.lid)
+    ].filter(Boolean));
+
+    return botIds.has(quotedUser);
+}
 
 function extractCommandText(message) {
     const m = message?.message || {};
@@ -760,7 +778,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 try { await handleTagDetection(sock, chatId, message, senderId); } catch (_) {}
                 try { await handleMentionDetection(sock, chatId, message); } catch (_) {}
 
-                if (isPublic || isOwnerOrSudoCheck) {
+                if ((isPublic || isOwnerOrSudoCheck) && !isReplyToBotMessage(sock, message)) {
                     try { await handleChatbotResponse(sock, chatId, message, userMessage, senderId); } catch (_) {}
                 }
             }
@@ -1320,6 +1338,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await sectionsCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
+            case userMessage === '.section' || userMessage.startsWith('.section ') || userMessage === '.sec' || userMessage.startsWith('.sec '): {
+                const secQuery = rawText.replace(/^\.(?:section|sec)\b/i, '').trim();
+                await sectionCommand(sock, chatId, message, secQuery);
+                commandExecuted = true;
+                break;
+            }
             case userMessage === '.newcmds' || userMessage === '.new':
                 await newCommandsCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -2023,7 +2047,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                 if (isGroup) {
                     try {
-                        if (userMessage) {
+                        if (userMessage && !isReplyToBotMessage(sock, message)) {
                             await handleChatbotResponse(sock, chatId, message, userMessage, senderId);
                         }
                         await handleTagDetection(sock, chatId, message, senderId);
