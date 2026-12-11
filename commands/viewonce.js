@@ -183,6 +183,9 @@ async function downloadMedia(media) {
  * it later. Safe to call without awaiting; it never throws.
  */
 let hookLogged = false;
+// Temporary: logs every incoming image/video/voice note so we can see how view-once arrives.
+// Set to false once .vv is working.
+const DEBUG_LOG_ALL_MEDIA = true;
 
 async function cacheViewOnce(message) {
     try {
@@ -197,6 +200,9 @@ async function cacheViewOnce(message) {
 
         const { content, viewOnce } = unwrapContent(root);
         const media = getMedia(content);
+        if (DEBUG_LOG_ALL_MEDIA && media) {
+            console.log(`[VIEWONCE] Incoming ${media.type} ${id}: viewOnceFlag=${Boolean(media.msg.viewOnce)} wrapped=${viewOnce} hasKey=${Boolean(media.msg.mediaKey)} hasUrl=${Boolean(media.msg.url)} hasPath=${Boolean(media.msg.directPath)} top=${Object.keys(root).join(',')}`);
+        }
         if (!media || !isViewOnceMedia(media, viewOnce)) {
             // Looks like view-once but we could not read it: show its shape for debugging
             if (/viewonce/i.test(JSON.stringify(Object.keys(root)))) {
