@@ -230,7 +230,11 @@ async function cacheViewOnce(message) {
         const { content, viewOnce } = unwrapContent(root);
         const media = getMedia(content);
         if (!media || !isViewOnceMedia(media, viewOnce)) return false;
-        if (!canDownload(media.msg)) return false;
+
+        if (!canDownload(media.msg)) {
+            console.log(`[VV] Incoming view-once ${id} (${media.type}) missing mediaKey or url/directPath`);
+            return false;
+        }
 
         const p = cachePaths(id);
         if (!p) return false;
@@ -255,8 +259,10 @@ async function cacheViewOnce(message) {
                         savedAt: Date.now()
                     })
                 );
+                console.log(`[VV] Cached view-once ${id} (${media.type}, ${buffer.length} bytes)`);
                 return true;
-            } catch (_) {
+            } catch (dlErr) {
+                console.warn(`[VV] Failed to cache view-once ${id}:`, dlErr?.message || dlErr);
                 return false;
             } finally {
                 inFlight.delete(id);
@@ -265,7 +271,8 @@ async function cacheViewOnce(message) {
 
         inFlight.set(id, task);
         return await task;
-    } catch (_) {
+    } catch (err) {
+        console.warn('[VV] cacheViewOnce error:', err?.message || err);
         return false;
     }
 }
@@ -283,7 +290,7 @@ async function loadFromStore(chatId, stanzaId) {
 
         const { content } = unwrapContent(stored.message);
         const media = getMedia(content);
-        if (!media || !canDownload(media.msg)) return null;
+        if (!media) return null;
 
         const buffer = await downloadMedia(media);
         return {
@@ -293,7 +300,8 @@ async function loadFromStore(chatId, stanzaId) {
             caption: media.msg.caption,
             ptt: media.msg.ptt
         };
-    } catch (_) {
+    } catch (err) {
+        console.warn(`[VV] Store fallback failed for ${stanzaId}:`, err?.message || err);
         return null;
     }
 }
@@ -351,11 +359,13 @@ async function viewonceCommand(sock, chatId, message) {
     try {
         const ctx = getReplyContext(message);
         if (!ctx?.quotedMessage) {
+            console.log('[VV] No quotedMessage found in reply context');
             await sendErr('View-Once', 'Reply to a view-once image, video, or audio message with .vv.');
             return;
         }
 
         const targetId = ctx.stanzaId;
+        console.log(`[VV] Command invoked. targetId=${targetId || 'none'} chatId=${chatId}`);
 
         // 1. Disk cache
         const cached = targetId ? loadCached(targetId) : null;
@@ -373,19 +383,23 @@ async function viewonceCommand(sock, chatId, message) {
             }
         }
 
-        // 3. Quoted message fallback
+        // 3. Quoted message fallback (attempt download even if mediaKey looks non-standard)
         const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
         const media = getMedia(content);
-        if (media && canDownload(media.msg)) {
-            const buffer = await downloadMedia(media);
-            await sendUnlocked(sock, chatId, message, {
-                type: media.type,
-                buffer,
-                mimetype: media.msg.mimetype,
-                caption: media.msg.caption,
-                ptt: media.msg.ptt
-            });
-            return;
+        if (media) {
+            try {
+                const buffer = await downloadMedia(media);
+                await sendUnlocked(sock, chatId, message, {
+                    type: media.type,
+                    buffer,
+                    mimetype: media.msg.mimetype,
+                    caption: media.msg.caption,
+                    ptt: media.msg.ptt
+                });
+                return;
+            } catch (qErr) {
+                console.warn(`[VV] Quoted media download failed for ${targetId || 'unknown'}:`, qErr?.message || qErr);
+            }
         }
 
         if (!media || !isViewOnceMedia(media, viewOnce)) {
@@ -398,6 +412,7 @@ async function viewonceCommand(sock, chatId, message) {
             'Could not retrieve downloadable media data for this view-once message.'
         );
     } catch (err) {
+        console.error('[VV] Unexpected command error:', err?.stack || err?.message || err);
         try {
             await sendErr('View-Once Error', err?.message || 'Failed to unlock view-once media.');
         } catch (_) {}
