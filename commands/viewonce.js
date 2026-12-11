@@ -185,7 +185,10 @@ async function downloadMedia(media) {
 let hookLogged = false;
 // Temporary: logs every incoming image/video/voice note so we can see how view-once arrives.
 // Set to false once .vv is working.
-const DEBUG_LOG_ALL_MEDIA = true;
+const DEBUG_LOG_ALL_MEDIA = false;
+
+// Prevents the same message being downloaded twice when two hooks see it at once
+const inFlight = new Set();
 
 async function cacheViewOnce(message) {
     try {
@@ -219,8 +222,15 @@ async function cacheViewOnce(message) {
         if (!p) return false;
         ensureCacheDir();
         if (fs.existsSync(p.meta)) return true; // already saved
+        if (inFlight.has(id)) return true;      // another hook is already saving it
+        inFlight.add(id);
 
-        const buffer = await downloadMedia(media);
+        let buffer;
+        try {
+            buffer = await downloadMedia(media);
+        } finally {
+            inFlight.delete(id);
+        }
 
         fs.writeFileSync(p.bin, buffer);
         fs.writeFileSync(
@@ -238,6 +248,37 @@ async function cacheViewOnce(message) {
     } catch (err) {
         console.error('[VIEWONCE] Cache failed:', err?.message || err);
         return false;
+    }
+}
+
+/* ---------------------- Fallback: the bot's message store ---------------------- */
+
+// The bot's own message store keeps the original message (with its media key),
+// so it can still unlock a view-once that was not saved by the hook.
+async function loadFromStore(chatId, stanzaId) {
+    try {
+        const store = require('../lib/lightweight_store');
+        if (!store || typeof store.loadMessage !== 'function') return null;
+
+        const jid = String(chatId).replace(/:\d+@/, '@');
+        const stored = await store.loadMessage(jid, stanzaId);
+        if (!stored?.message) return null;
+
+        const { content } = unwrapContent(stored.message);
+        const media = getMedia(content);
+        if (!media || !canDownload(media.msg)) return null;
+
+        const buffer = await downloadMedia(media);
+        return {
+            type: media.type,
+            buffer,
+            mimetype: media.msg.mimetype,
+            caption: media.msg.caption,
+            ptt: media.msg.ptt
+        };
+    } catch (err) {
+        console.log('[VIEWONCE] Store lookup failed:', err?.message || err);
+        return null;
     }
 }
 
@@ -306,6 +347,13 @@ async function viewonceCommand(sock, chatId, message) {
             await sendUnlocked(sock, chatId, message, cached);
             return;
         }
+        const fromStore = await loadFromStore(chatId, ctx.stanzaId);
+        if (fromStore) {
+            console.log(`[VIEWONCE] Recovered ${ctx.stanzaId} from the message store`);
+            await sendUnlocked(sock, chatId, message, fromStore);
+            return;
+        }
+
         let savedCount = 0;
         try { savedCount = fs.existsSync(CACHE_DIR) ? fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith('.json')).length : 0; } catch (_) {}
         console.log(`[VIEWONCE] No saved copy for ${ctx.stanzaId} (${savedCount} view-once item(s) saved so far)`);
