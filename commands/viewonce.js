@@ -182,15 +182,28 @@ async function downloadMedia(media) {
  * note, the media is downloaded right away and stored so `.viewonce` can send
  * it later. Safe to call without awaiting; it never throws.
  */
+let hookLogged = false;
+
 async function cacheViewOnce(message) {
     try {
+        if (!hookLogged) {
+            hookLogged = true;
+            console.log('[VIEWONCE] Hook active: watching incoming messages for view-once media');
+        }
+
         const id = message?.key?.id;
         const root = message?.message;
         if (!id || !root) return false;
 
         const { content, viewOnce } = unwrapContent(root);
         const media = getMedia(content);
-        if (!media || !isViewOnceMedia(media, viewOnce)) return false;
+        if (!media || !isViewOnceMedia(media, viewOnce)) {
+            // Looks like view-once but we could not read it: show its shape for debugging
+            if (/viewonce/i.test(JSON.stringify(Object.keys(root)))) {
+                console.log(`[VIEWONCE] Unrecognised view-once layout in ${id}: top=${Object.keys(root).join(',')} inner=${Object.keys(content || {}).join(',')}`);
+            }
+            return false;
+        }
         if (!canDownload(media.msg)) {
             console.log(`[VIEWONCE] Saw view-once ${media.type} ${id} but it has no mediaKey/url, cannot save it`);
             return false;
@@ -294,6 +307,7 @@ async function viewonceCommand(sock, chatId, message) {
         // 2. Fallback: try the quoted copy (works only if WhatsApp kept the key)
         const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
         const media = getMedia(content);
+        console.log(`[VIEWONCE] Quoted layout: top=${Object.keys(ctx.quotedMessage).join(',')} wrapped=${viewOnce} media=${media ? media.type : 'none'} hasKey=${Boolean(media?.msg?.mediaKey)} hasUrl=${Boolean(media?.msg?.url)} hasPath=${Boolean(media?.msg?.directPath)}`);
 
         if (!media || !isViewOnceMedia(media, viewOnce)) {
             await reply(['❌ 𝐓𝐡𝐚𝐭 𝐢𝐬𝐧’𝐭 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']);
