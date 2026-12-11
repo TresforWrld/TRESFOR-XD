@@ -30,6 +30,7 @@ const MEDIA_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'];
 const HTTP_TIMEOUT_MS = 9000;
 const INDEX_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 15 * 60 * 1000;
+const MAX_INDEX_ITEMS = 12;
 
 const indexCache = new Map();
 const indexSessions = new Map();
@@ -207,6 +208,35 @@ function formatAnimeLinkCard(item) {
     ].join('\n');
 }
 
+function appendMatchingEntry(targetList, seenTitles, letter, romaji, english, malId, status, episodes) {
+    const cleanRomaji = String(romaji || '').trim();
+    const cleanEnglish = String(english || '').trim();
+    const fallbackTitle = cleanEnglish || cleanRomaji;
+    if (!fallbackTitle || !malId) return;
+
+    const englishMatches = startsWithIndexKey(cleanEnglish, letter);
+    const romajiMatches = startsWithIndexKey(cleanRomaji, letter);
+    const fallbackMatches = startsWithIndexKey(fallbackTitle, letter);
+
+    if (!englishMatches && !romajiMatches && !fallbackMatches) return;
+
+    const chosenTitle = englishMatches
+        ? cleanEnglish
+        : (romajiMatches ? cleanRomaji : fallbackTitle);
+
+    const dedupeKey = chosenTitle.toLowerCase();
+    if (seenTitles.has(dedupeKey)) return;
+    seenTitles.add(dedupeKey);
+
+    targetList.push({
+        malId,
+        title: chosenTitle,
+        status: status || 'N/A',
+        episodes: episodes ?? 'N/A',
+        url: buildAnimeaniUrl(chosenTitle, malId)
+    });
+}
+
 async function fetchIndexEntries(letter) {
     const cached = indexCache.get(letter);
     if (cached && Date.now() - cached.savedAt < INDEX_TTL_MS) {
@@ -216,40 +246,42 @@ async function fetchIndexEntries(letter) {
     const mapped = [];
     const seenTitles = new Set();
 
-    try {
-        const params = letter === '#'
-            ? { limit: 25, sfw: true, order_by: 'popularity', sort: 'asc' }
-            : { letter: letter.toLowerCase(), limit: 25, sfw: true, order_by: 'popularity', sort: 'asc' };
+    for (const page of [1, 2]) {
+        if (mapped.length >= MAX_INDEX_ITEMS) break;
+        try {
+            const params = letter === '#'
+                ? { page, limit: 25, sfw: true, order_by: 'popularity', sort: 'asc' }
+                : { page, letter: letter.toLowerCase(), limit: 25, sfw: true, order_by: 'popularity', sort: 'asc' };
 
-        const res = await axios.get(`${JIKAN_BASE}/anime`, {
-            params,
-            timeout: HTTP_TIMEOUT_MS,
-            headers: { 'User-Agent': 'TRESFOR-XD/1.0' }
-        });
-
-        const list = Array.isArray(res?.data?.data) ? res.data.data : [];
-        for (const item of list) {
-            const title = item.title_english || item.title || '';
-            if (!title || !item.mal_id) continue;
-            if (!startsWithIndexKey(title, letter)) continue;
-
-            const key = title.toLowerCase();
-            if (seenTitles.has(key)) continue;
-            seenTitles.add(key);
-
-            mapped.push({
-                malId: item.mal_id,
-                title,
-                status: item.airing ? 'AIRING' : (item.status ? String(item.status).toUpperCase() : 'FINISHED'),
-                episodes: item.episodes ?? 'N/A',
-                url: buildAnimeaniUrl(title, item.mal_id)
+            const res = await axios.get(`${JIKAN_BASE}/anime`, {
+                params,
+                timeout: HTTP_TIMEOUT_MS,
+                headers: { 'User-Agent': 'TRESFOR-XD/1.0' }
             });
 
-            if (mapped.length >= 10) break;
-        }
-    } catch (_) {}
+            const list = Array.isArray(res?.data?.data) ? res.data.data : [];
+            if (list.length === 0) break;
 
-    if (mapped.length === 0) {
+            for (const item of list) {
+                const statusLabel = item.airing
+                    ? 'AIRING'
+                    : (item.status ? String(item.status).toUpperCase() : 'FINISHED');
+                appendMatchingEntry(
+                    mapped,
+                    seenTitles,
+                    letter,
+                    item.title,
+                    item.title_english,
+                    item.mal_id,
+                    statusLabel,
+                    item.episodes
+                );
+                if (mapped.length >= MAX_INDEX_ITEMS) break;
+            }
+        } catch (_) {}
+    }
+
+    if (mapped.length < 8) {
         try {
             const gql = `
                 query ($perPage: Int) {
@@ -270,23 +302,17 @@ async function fetchIndexEntries(letter) {
             );
             const list = res?.data?.data?.Page?.media || [];
             for (const m of list) {
-                const title = m.title?.english || m.title?.romaji || '';
-                if (!title || !m.idMal) continue;
-                if (!startsWithIndexKey(title, letter)) continue;
-
-                const key = title.toLowerCase();
-                if (seenTitles.has(key)) continue;
-                seenTitles.add(key);
-
-                mapped.push({
-                    malId: m.idMal,
-                    title,
-                    status: m.status ? String(m.status).toUpperCase() : 'N/A',
-                    episodes: m.episodes ?? 'N/A',
-                    url: buildAnimeaniUrl(title, m.idMal)
-                });
-
-                if (mapped.length >= 10) break;
+                appendMatchingEntry(
+                    mapped,
+                    seenTitles,
+                    letter,
+                    m.title?.romaji,
+                    m.title?.english,
+                    m.idMal,
+                    m.status ? String(m.status).toUpperCase() : 'N/A',
+                    m.episodes
+                );
+                if (mapped.length >= MAX_INDEX_ITEMS) break;
             }
         } catch (_) {}
     }
