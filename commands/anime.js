@@ -3,10 +3,10 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/anime.js
  * Description : Finds exact anime matches via Jikan (with AniList fallback),
- *               lists anime by starting letter (ANIME INDEX), provides random
- *               anime recommendations (animeRecCommand), attaches cover images
- *               or assests/anicademedia guide.jpg on assisting cards, and
- *               handles animu reaction stickers/images/quotes.
+ *               delegates letter index queries to animeIndexCommand, provides
+ *               random anime recommendations (animeRecCommand), attaches cover
+ *               images or assests/anicademedia guide.jpg on assisting cards,
+ *               and handles animu reaction stickers/images/quotes.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -16,6 +16,7 @@ const path = require('path');
 const webp = require('node-webpmux');
 const crypto = require('crypto');
 const settings = require('../settings');
+const { animeIndexCommand } = require('./animeIndex');
 
 const ANIMEANI_HOME = 'https://animeani.web.app';
 const ANIMEANI_BASE = 'https://animeani.web.app/anime';
@@ -144,7 +145,7 @@ function formatSimpleCard(lines, headerTag = 'ANIME') {
     ].join('\n');
 }
 
-/* --------------------- Local Media (guide.jpg / letters) ----------------- */
+/* --------------------- Local Media (guide.jpg) -------------------------- */
 
 function readFileIfValid(filePath) {
     try {
@@ -176,13 +177,6 @@ function getLocalMediaBuffer(baseName) {
 
 function getGuideMediaBuffer() {
     return getLocalMediaBuffer('guide');
-}
-
-function getLetterMediaBuffer(letter) {
-    const clean = String(letter || '').trim();
-    if (!clean) return getGuideMediaBuffer();
-    const targetBase = clean === '#' ? '#' : clean.toLowerCase();
-    return getLocalMediaBuffer(targetBase) || getGuideMediaBuffer();
 }
 
 async function sendGuideCard(sock, chatId, message, cardText, preferredBuffer = null) {
@@ -598,114 +592,6 @@ function parseIndexLetter(query) {
     return null;
 }
 
-function startsWithLetter(title, letter) {
-    const clean = String(title || '')
-        .normalize('NFKD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/^[^A-Za-z0-9]+/, '')
-        .trim();
-    if (!clean) return false;
-    if (letter === '#') {
-        return /^[0-9]/.test(clean);
-    }
-    return clean[0].toUpperCase() === letter;
-}
-
-/* --------------------------- Anime Index Flow -------------------------- */
-
-async function getAnimeByLetter(letter) {
-    const cacheKey = `index:${letter}`;
-    const cached = getCachedLookup(cacheKey);
-    if (cached) return cached;
-
-    const params = letter === '#'
-        ? { limit: 20, sfw: true, order_by: 'popularity', sort: 'asc' }
-        : { letter: letter.toLowerCase(), limit: 20, sfw: true, order_by: 'popularity', sort: 'asc' };
-
-    const data = await jikanGet('/anime', params);
-    const list = Array.isArray(data?.data) ? data.data : [];
-
-    const titles = list
-        .map((item) => toResult(item))
-        .filter((item) => startsWithLetter(item.title, letter));
-
-    const seen = new Set();
-    const unique = [];
-    for (const entry of titles) {
-        const key = entry.title.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        unique.push(entry);
-        if (unique.length >= 10) break;
-    }
-
-    if (unique.length > 0) {
-        setCachedLookup(cacheKey, unique);
-    }
-    return unique;
-}
-
-function formatAnimeIndexCard(letter, entries, prefix) {
-    const listLines = entries.map((item, idx) => `${idx + 1}. ${item.title}`);
-
-    return [
-        '┏━━━━━━━━━━━━━❥❥❥',
-        `┃ 🌸㊂ ANIME INDEX [ ${letter} ]㊂🌸`,
-        '┗━━━━━━━━━━━━━❥❥❥',
-        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        ...listLines.map((line) => `⊙ ${line}`),
-        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        `⌬ Tip        : ${prefix}anime <title>`,
-        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
-        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        '━━━━━━━━━━━━━━━━━━━━',
-        `#animeindex #letter${letter === '#' ? 'num' : letter.toLowerCase()} #anime #animeani`,
-        '✩ Powered by ANIME ANICADE'
-    ].join('\n');
-}
-
-async function handleAnimeIndex(sock, chatId, message, letter, prefix) {
-    const entries = await getAnimeByLetter(letter);
-    if (!entries || entries.length === 0) {
-        await sendGuideCard(
-            sock,
-            chatId,
-            message,
-            formatSimpleCard([
-                `Letter  : ${letter}`,
-                `Status  : No entries found`,
-                `Tip     : Try another letter (e.g. ${prefix}anime A)`
-            ], `ANIME INDEX [ ${letter} ]`),
-            getGuideMediaBuffer()
-        );
-        return;
-    }
-
-    const cardText = formatAnimeIndexCard(letter, entries, prefix);
-    const letterBuffer = getLetterMediaBuffer(letter) || await fetchCoverImageBuffer(entries[0]?.images || []);
-
-    if (letterBuffer) {
-        await sock.sendMessage(
-            chatId,
-            {
-                image: letterBuffer,
-                caption: cardText
-            },
-            { quoted: message }
-        );
-        return;
-    }
-
-    await sock.sendMessage(
-        chatId,
-        { text: cardText },
-        { quoted: message }
-    );
-}
-
 /* --------------------------- Anime Card Format --------------------------- */
 
 function formatAnimeCard(item, headerOverride = '') {
@@ -761,7 +647,7 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
 
     const indexLetter = parseIndexLetter(cleanQuery);
     if (indexLetter) {
-        await handleAnimeIndex(sock, chatId, message, indexLetter, prefix);
+        await animeIndexCommand(sock, chatId, message, indexLetter);
         return;
     }
 
@@ -1053,7 +939,7 @@ async function animeCommand(sock, chatId, message, args) {
         const isIndexCmd = /^[.!#/\\]?animeindex\b/i.test(rawText);
         if (isIndexCmd) {
             const letter = parseIndexLetter(cleanedQuery) || 'A';
-            await handleAnimeIndex(sock, chatId, message, letter, prefix);
+            await animeIndexCommand(sock, chatId, message, letter);
             return;
         }
 
