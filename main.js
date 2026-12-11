@@ -20,13 +20,13 @@ process.env.TEMP = customTemp;
 process.env.TMP = customTemp;
 
 // Auto-cleaner every 3 hours
-setInterval(() => {
+const tempCleanerTimer = setInterval(() => {
     fs.readdir(customTemp, (err, files) => {
         if (err) return;
         for (const file of files) {
             const filePath = path.join(customTemp, file);
-            fs.stat(filePath, (err, stats) => {
-                if (!err && Date.now() - stats.mtimeMs > 3 * 60 * 60 * 1000) {
+            fs.stat(filePath, (statErr, stats) => {
+                if (!statErr && Date.now() - stats.mtimeMs > 3 * 60 * 60 * 1000) {
                     fs.unlink(filePath, () => { });
                 }
             });
@@ -34,6 +34,7 @@ setInterval(() => {
     });
     console.log('🧹 Temp folder auto-cleaned');
 }, 3 * 60 * 60 * 1000);
+if (typeof tempCleanerTimer.unref === 'function') tempCleanerTimer.unref();
 
 // ============================================================================
 // CORE & LIBRARY IMPORTS
@@ -440,7 +441,9 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         // Handle message revocation (delete-for-everyone)
         if (message.message?.protocolMessage?.type === 0) {
-            await handleMessageRevocation(sock, message);
+            try { await handleMessageRevocation(sock, message); } catch (revErr) {
+                console.warn('[ANTIDELETE] Revocation error:', revErr?.message || revErr);
+            }
             return;
         }
 
@@ -506,63 +509,79 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         const isOwnerOrSudoCheck = Boolean(message.key.fromMe || senderIsOwnerOrSudo);
 
         // Enforce global ban list (allow .unban)
-        if (isBanned(senderId) && !userMessage.startsWith('.unban')) {
-            if (Math.random() < 0.1) {
-                await sock.sendMessage(chatId, {
-                    text: formatError('🚫 𝐁𝐀𝐍𝐍𝐄𝐃', 'You are banned from using the bot. Contact an admin to get unbanned.'),
-                    ...channelInfo
-                });
+        try {
+            if (isBanned(senderId) && !userMessage.startsWith('.unban')) {
+                if (Math.random() < 0.1) {
+                    await sock.sendMessage(chatId, {
+                        text: formatError('🚫 𝐁𝐀𝐍𝐍𝐄𝐃', 'You are banned from using the bot. Contact an admin to get unbanned.'),
+                        ...channelInfo
+                    });
+                }
+                return;
             }
-            return;
-        }
+        } catch (_) {}
 
         // Broadcast target selection / stop replies
-        const handledBcReply = await handleBroadcastSelectionReply(sock, chatId, message);
-        if (handledBcReply) return;
+        try {
+            const handledBcReply = await handleBroadcastSelectionReply(sock, chatId, message);
+            if (handledBcReply) return;
+        } catch (bcErr) {
+            console.warn('[BROADCAST] Reply check warning:', bcErr?.message || bcErr);
+        }
 
         // ------------------------------------------------------------------
         // REPLY-DRIVEN FLOWS
         // ------------------------------------------------------------------
 
-        const docGate = checkReply(sock, message, REPLY_FAMILIES.docfind);
-        if (docGate.allowed) {
-            adoptGate(gateCtx, docGate);
-            const handledDocFormat = await handleDocFormatReply(sock, chatId, message, rawText);
-            if (handledDocFormat) return;
-        }
-
-        if (/^[1-3](?:[.)\s]|$)/.test(userMessage)) {
-            const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
-            if (menuGate.allowed) {
-                adoptGate(gateCtx, menuGate);
-
-                const handledTikTok = await handleTikTokReply(sock, chatId, message);
-                if (handledTikTok) return;
-
-                const handledSong = await handleSongReply(sock, chatId, message);
-                if (handledSong) return;
+        try {
+            const docGate = checkReply(sock, message, REPLY_FAMILIES.docfind);
+            if (docGate.allowed) {
+                adoptGate(gateCtx, docGate);
+                const handledDocFormat = await handleDocFormatReply(sock, chatId, message, rawText);
+                if (handledDocFormat) return;
             }
-        }
+        } catch (_) {}
 
-        if (/^claim\b/i.test(userMessage)) {
-            const waifuGate = checkReply(sock, message, REPLY_FAMILIES.waifu);
-            if (waifuGate.allowed) {
-                adoptGate(gateCtx, waifuGate);
-                const claimed = await handleWaifuClaim(sock, chatId, message);
-                if (claimed) return;
+        try {
+            if (/^[1-3](?:[.)\s]|$)/.test(userMessage)) {
+                const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
+                if (menuGate.allowed) {
+                    adoptGate(gateCtx, menuGate);
+
+                    const handledTikTok = await handleTikTokReply(sock, chatId, message);
+                    if (handledTikTok) return;
+
+                    const handledSong = await handleSongReply(sock, chatId, message);
+                    if (handledSong) return;
+                }
             }
-        }
+        } catch (_) {}
 
-        if (/^(?:c|drop\s*)([1-7])$/i.test(userMessage)) {
-            const colMatch = userMessage.match(/^(?:c|drop\s*)([1-7])$/i);
-            const dropped = await handleConnect4Drop(sock, chatId, senderId, Number(colMatch[1]), message);
-            if (dropped) return;
-        }
+        try {
+            if (/^claim\b/i.test(userMessage)) {
+                const waifuGate = checkReply(sock, message, REPLY_FAMILIES.waifu);
+                if (waifuGate.allowed) {
+                    adoptGate(gateCtx, waifuGate);
+                    const claimed = await handleWaifuClaim(sock, chatId, message);
+                    if (claimed) return;
+                }
+            }
+        } catch (_) {}
 
-        if (/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') {
-            await handleTicTacToeMove(sock, chatId, senderId, userMessage);
-            return;
-        }
+        try {
+            if (/^(?:c|drop\s*)([1-7])$/i.test(userMessage)) {
+                const colMatch = userMessage.match(/^(?:c|drop\s*)([1-7])$/i);
+                const dropped = await handleConnect4Drop(sock, chatId, senderId, Number(colMatch[1]), message);
+                if (dropped) return;
+            }
+        } catch (_) {}
+
+        try {
+            if (/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') {
+                await handleTicTacToeMove(sock, chatId, senderId, userMessage);
+                return;
+            }
+        } catch (_) {}
 
         if (!message.key.fromMe) {
             try { incrementMessageCount(chatId, senderId); } catch (_) {}
@@ -580,27 +599,36 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         }
 
         if (isGroup) {
-            const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
-            if (wasTimedOut) {
-                await enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimedOut);
-                return;
-            }
+            try {
+                const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
+                if (wasTimedOut) {
+                    await enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimedOut);
+                    return;
+                }
+            } catch (_) {}
 
-            const mentionAdminStatus = await getCachedGroupAdminStatus();
-            const blockedGroupMention = await handleAntiGroupMention(
-                sock,
-                chatId,
-                message,
-                senderId,
-                mentionAdminStatus.isSenderAdmin,
-                mentionAdminStatus.isBotAdmin
-            );
-            if (blockedGroupMention) return;
+            try {
+                const mentionAdminStatus = await getCachedGroupAdminStatus();
+                const blockedGroupMention = await handleAntiGroupMention(
+                    sock,
+                    chatId,
+                    message,
+                    senderId,
+                    mentionAdminStatus.isSenderAdmin,
+                    mentionAdminStatus.isBotAdmin
+                );
+                if (blockedGroupMention) return;
+            } catch (_) {}
 
-            if (userMessage) {
-                await handleBadwordDetection(sock, chatId, message, userMessage, senderId);
-            }
-            await Antilink(message, sock);
+            try {
+                if (userMessage) {
+                    await handleBadwordDetection(sock, chatId, message, userMessage, senderId);
+                }
+            } catch (_) {}
+
+            try {
+                await Antilink(message, sock);
+            } catch (_) {}
         }
 
         if (!isGroup && !message.key.fromMe && !senderIsSudo) {
@@ -618,14 +646,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         }
 
         if (!userMessage.startsWith('.')) {
-            await handleAutotypingForMessage(sock, chatId, userMessage);
+            try { await handleAutotypingForMessage(sock, chatId, userMessage); } catch (_) {}
 
             if (isGroup) {
-                await handleTagDetection(sock, chatId, message, senderId);
-                await handleMentionDetection(sock, chatId, message);
+                try { await handleTagDetection(sock, chatId, message, senderId); } catch (_) {}
+                try { await handleMentionDetection(sock, chatId, message); } catch (_) {}
 
                 if (isPublic || isOwnerOrSudoCheck) {
-                    await handleChatbotResponse(sock, chatId, message, userMessage, senderId);
+                    try { await handleChatbotResponse(sock, chatId, message, userMessage, senderId); } catch (_) {}
                 }
             }
             return;
@@ -693,7 +721,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         }
 
         if (userMessage.startsWith('.')) {
-            await reactHourglass(sock, message);
+            try { await reactHourglass(sock, message); } catch (_) {}
         }
 
         // ====================================================================
@@ -1412,8 +1440,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.translate') || userMessage.startsWith('.trt'): {
                 const commandLength = userMessage.startsWith('.translate') ? 10 : 4;
                 await handleTranslateCommand(sock, chatId, message, rawText.slice(commandLength));
-                await reactCommandDone(sock, message, userMessage);
-                return;
+                commandExecuted = true;
+                break;
             }
             case userMessage.startsWith('.ss') || userMessage.startsWith('.ssweb') || userMessage.startsWith('.screenshot'): {
                 const ssCommandLength = userMessage.startsWith('.screenshot') ? 11 : (userMessage.startsWith('.ssweb') ? 6 : 3);
@@ -1878,11 +1906,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 }
 
                 if (isGroup) {
-                    if (userMessage) {
-                        await handleChatbotResponse(sock, chatId, message, userMessage, senderId);
-                    }
-                    await handleTagDetection(sock, chatId, message, senderId);
-                    await handleMentionDetection(sock, chatId, message);
+                    try {
+                        if (userMessage) {
+                            await handleChatbotResponse(sock, chatId, message, userMessage, senderId);
+                        }
+                        await handleTagDetection(sock, chatId, message, senderId);
+                        await handleMentionDetection(sock, chatId, message);
+                    } catch (_) {}
                 }
                 commandExecuted = false;
                 break;
@@ -1895,11 +1925,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         }
     } catch (error) {
-        console.error('❌ Error in message handler:', error?.message || error);
+        console.error('❌ Error in message handler:', error?.stack || error?.message || error);
         if (chatId) {
             try {
+                const detail = String(error?.message || 'Unknown error').slice(0, 120);
                 await sock.sendMessage(chatId, {
-                    text: formatError('❌ 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐄𝐑𝐑𝐎𝐑', 'Failed to process command!'),
+                    text: formatError('❌ 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐄𝐑𝐑𝐎𝐑', `Failed to process command!\nReason: ${detail}`),
                     ...channelInfo
                 });
             } catch (_) {}
