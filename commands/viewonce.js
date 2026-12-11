@@ -147,6 +147,23 @@ function cachePaths(id) {
     };
 }
 
+function saveToDiskCache(id, item) {
+    const p = cachePaths(id);
+    if (!p || !item?.buffer?.length) return;
+    ensureCacheDir();
+    fs.writeFileSync(p.bin, item.buffer);
+    fs.writeFileSync(
+        p.meta,
+        JSON.stringify({
+            type: item.type,
+            mimetype: item.mimetype || null,
+            caption: item.caption || '',
+            ptt: Boolean(item.ptt),
+            savedAt: Date.now()
+        })
+    );
+}
+
 function loadCached(id) {
     try {
         const p = cachePaths(id);
@@ -205,6 +222,9 @@ function canDownload(msg) {
 }
 
 async function downloadMedia(media) {
+    if (!canDownload(media?.msg)) {
+        throw new Error('No valid media URL, directPath, or mediaKey present in message');
+    }
     const cleanMsg = sanitizeMediaMsg(media.msg);
     const stream = await downloadContentFromMessage(cleanMsg, media.type);
     return streamToBuffer(stream);
@@ -232,13 +252,11 @@ async function cacheViewOnce(message) {
         if (!media || !isViewOnceMedia(media, viewOnce)) return false;
 
         if (!canDownload(media.msg)) {
-            console.log(`[VV] Incoming view-once ${id} (${media.type}) missing mediaKey or url/directPath`);
             return false;
         }
 
         const p = cachePaths(id);
         if (!p) return false;
-        ensureCacheDir();
         if (fs.existsSync(p.meta) && fs.existsSync(p.bin)) return true;
 
         if (inFlight.has(id)) {
@@ -248,17 +266,14 @@ async function cacheViewOnce(message) {
         const task = (async () => {
             try {
                 const buffer = await downloadMedia(media);
-                fs.writeFileSync(p.bin, buffer);
-                fs.writeFileSync(
-                    p.meta,
-                    JSON.stringify({
-                        type: media.type,
-                        mimetype: media.msg.mimetype || null,
-                        caption: media.msg.caption || '',
-                        ptt: Boolean(media.msg.ptt),
-                        savedAt: Date.now()
-                    })
-                );
+                const payload = {
+                    type: media.type,
+                    mimetype: media.msg.mimetype || null,
+                    caption: media.msg.caption || '',
+                    ptt: Boolean(media.msg.ptt),
+                    buffer
+                };
+                saveToDiskCache(id, payload);
                 console.log(`[VV] Cached view-once ${id} (${media.type}, ${buffer.length} bytes)`);
                 return true;
             } catch (dlErr) {
@@ -279,27 +294,59 @@ async function cacheViewOnce(message) {
 
 /* ---------------------- Fallback: the bot's message store ---------------------- */
 
+function findStoredMessageById(store, chatId, stanzaId) {
+    if (!store || !stanzaId) return null;
+
+    const candidateJids = [chatId, normalizeJid(chatId)].filter(Boolean);
+    if (typeof store.loadMessage === 'function') {
+        for (const jid of candidateJids) {
+            try {
+                const res = store.loadMessage(jid, stanzaId);
+                if (res?.message) return res;
+            } catch (_) {}
+        }
+    }
+
+    const bucket = store.messages;
+    if (bucket && typeof bucket === 'object') {
+        const entries = bucket instanceof Map ? Array.from(bucket.entries()) : Object.entries(bucket);
+        for (const [, chatMsgs] of entries) {
+            if (!chatMsgs) continue;
+            const list = chatMsgs instanceof Map
+                ? Array.from(chatMsgs.values())
+                : (Array.isArray(chatMsgs) ? chatMsgs : Object.values(chatMsgs));
+            for (const item of list) {
+                if (item?.key?.id === stanzaId && item?.message) {
+                    return item;
+                }
+            }
+        }
+    }
+
+    return null;
+}
+
 async function loadFromStore(chatId, stanzaId) {
     try {
+        if (!stanzaId) return null;
         const store = require('../lib/lightweight_store');
-        if (!store || typeof store.loadMessage !== 'function' || !stanzaId) return null;
-
-        const jid = normalizeJid(chatId);
-        const stored = await store.loadMessage(jid, stanzaId);
+        const stored = await findStoredMessageById(store, chatId, stanzaId);
         if (!stored?.message) return null;
 
         const { content } = unwrapContent(stored.message);
         const media = getMedia(content);
-        if (!media) return null;
+        if (!media || !canDownload(media.msg)) return null;
 
         const buffer = await downloadMedia(media);
-        return {
+        const item = {
             type: media.type,
             buffer,
             mimetype: media.msg.mimetype,
             caption: media.msg.caption,
             ptt: media.msg.ptt
         };
+        saveToDiskCache(stanzaId, item);
+        return item;
     } catch (err) {
         console.warn(`[VV] Store fallback failed for ${stanzaId}:`, err?.message || err);
         return null;
@@ -359,7 +406,6 @@ async function viewonceCommand(sock, chatId, message) {
     try {
         const ctx = getReplyContext(message);
         if (!ctx?.quotedMessage) {
-            console.log('[VV] No quotedMessage found in reply context');
             await sendErr('View-Once', 'Reply to a view-once image, video, or audio message with .vv.');
             return;
         }
@@ -374,7 +420,7 @@ async function viewonceCommand(sock, chatId, message) {
             return;
         }
 
-        // 2. Message store fallback
+        // 2. Message store fallback (checks chat JID + any stored chat with stanzaId)
         if (targetId) {
             const fromStore = await loadFromStore(chatId, targetId);
             if (fromStore) {
@@ -383,23 +429,21 @@ async function viewonceCommand(sock, chatId, message) {
             }
         }
 
-        // 3. Quoted message fallback (attempt download even if mediaKey looks non-standard)
+        // 3. Quoted message fallback (only attempt if url/directPath and mediaKey exist)
         const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
         const media = getMedia(content);
-        if (media) {
-            try {
-                const buffer = await downloadMedia(media);
-                await sendUnlocked(sock, chatId, message, {
-                    type: media.type,
-                    buffer,
-                    mimetype: media.msg.mimetype,
-                    caption: media.msg.caption,
-                    ptt: media.msg.ptt
-                });
-                return;
-            } catch (qErr) {
-                console.warn(`[VV] Quoted media download failed for ${targetId || 'unknown'}:`, qErr?.message || qErr);
-            }
+        if (media && canDownload(media.msg)) {
+            const buffer = await downloadMedia(media);
+            const item = {
+                type: media.type,
+                buffer,
+                mimetype: media.msg.mimetype,
+                caption: media.msg.caption,
+                ptt: media.msg.ptt
+            };
+            if (targetId) saveToDiskCache(targetId, item);
+            await sendUnlocked(sock, chatId, message, item);
+            return;
         }
 
         if (!media || !isViewOnceMedia(media, viewOnce)) {
@@ -409,7 +453,7 @@ async function viewonceCommand(sock, chatId, message) {
 
         await sendErr(
             'View-Once Unavailable',
-            'Could not retrieve downloadable media data for this view-once message.'
+            'WhatsApp did not include downloadable media URLs or keys for this message, and it was not cached when sent.'
         );
     } catch (err) {
         console.error('[VV] Unexpected command error:', err?.stack || err?.message || err);
