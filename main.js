@@ -53,7 +53,7 @@ const { autoreadCommand, isAutoreadEnabled, handleAutoread } = require('./comman
 const { sendTresforLinkedNotice, attachTresforLinking } = require('./lib/tresforLink');
 const { reactHourglass, reactCommandDone } = require('./lib/commandReact');
 const { formatCard, formatError } = require('./lib/uiFormat');
-const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
+const { attachMiniBotRouter } = require('./lib/miniBotManager');
 
 // ============================================================================
 // COMMAND & FEATURE IMPORTS
@@ -349,7 +349,6 @@ async function groupJidCommand(sock, chatId, message) {
 // ============================================================================
 // MAIN INCOMING MESSAGE HANDLER
 // ============================================================================
-// Reply-driven flows and the command families whose bot messages they may answer
 const REPLY_FAMILIES = {
     docfind: ['.docfind', '.finddoc'],
     menus: ['.play', '.mp3', '.ytmp3', '.song', '.music', '.spotify', '.video', '.ytmp4', '.tiktok', '.tt'],
@@ -378,7 +377,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
     // Save view-once media the moment it arrives (WhatsApp strips it from quotes later)
     for (const m of batch) {
-        try { cacheViewOnce(m); } catch (_) {}
+        try { await cacheViewOnce(m); } catch (_) {}
     }
 
     const first = batch[0];
@@ -523,12 +522,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         // ------------------------------------------------------------------
         // REPLY-DRIVEN FLOWS
-        // Only run when the reply quotes a bot message that is awaiting a
-        // response AND the replier is the person who started that command.
-        // Anyone else's reply is ignored silently.
         // ------------------------------------------------------------------
 
-        // Document format selection replies (1/2/3 or pdf/doc/md)
         const docGate = checkReply(sock, message, REPLY_FAMILIES.docfind);
         if (docGate.allowed) {
             adoptGate(gateCtx, docGate);
@@ -536,7 +531,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             if (handledDocFormat) return;
         }
 
-        // Interactive menu selection replies (1, 2, 3) for TikTok and Song menus
         if (/^[1-3](?:[.)\s]|$)/.test(userMessage)) {
             const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
             if (menuGate.allowed) {
@@ -550,7 +544,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         }
 
-        // Waifu claim reply check ("claim")
         if (/^claim\b/i.test(userMessage)) {
             const waifuGate = checkReply(sock, message, REPLY_FAMILIES.waifu);
             if (waifuGate.allowed) {
@@ -560,14 +553,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         }
 
-        // Connect Four quick column drop ("c1".."c7" or "drop 1".."drop 7")
         if (/^(?:c|drop\s*)([1-7])$/i.test(userMessage)) {
             const colMatch = userMessage.match(/^(?:c|drop\s*)([1-7])$/i);
             const dropped = await handleConnect4Drop(sock, chatId, senderId, Number(colMatch[1]), message);
             if (dropped) return;
         }
 
-        // Tic-Tac-Toe move or surrender check
         if (/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') {
             await handleTicTacToeMove(sock, chatId, senderId, userMessage);
             return;
@@ -588,7 +579,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             return cachedGroupAdminStatus;
         }
 
-        // Group timeout enforcement (with 5-strike removal), anti-group-mention, badword & antilink checks
         if (isGroup) {
             const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
             if (wasTimedOut) {
@@ -613,7 +603,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             await Antilink(message, sock);
         }
 
-        // Private message blocker for non-owner/non-sudo DMs
         if (!isGroup && !message.key.fromMe && !senderIsSudo) {
             try {
                 const pmState = readPmBlockerState();
@@ -628,7 +617,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             } catch (e) { }
         }
 
-        // Non-command messages: typing indicator, group tags/mentions, and chatbot
         if (!userMessage.startsWith('.')) {
             await handleAutotypingForMessage(sock, chatId, userMessage);
 
@@ -643,7 +631,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             return;
         }
 
-        // Restrict commands in private mode to owner/sudo
         if (!isPublic && !isOwnerOrSudoCheck) {
             return;
         }
@@ -705,7 +692,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         }
 
-        // React with hourglass while processing command
         if (userMessage.startsWith('.')) {
             await reactHourglass(sock, message);
         }
@@ -716,7 +702,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         let commandExecuted = false;
 
         switch (true) {
-            // --- Mini-Bot Session Pairing, Refresh & Panel ---
             case userMessage.startsWith('.minibot') || userMessage.startsWith('.mb'): {
                 const mbArgs = rawText.trim().split(/\s+/).slice(1);
                 await minibotCommand(sock, chatId, message, mbArgs);
@@ -735,8 +720,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 commandExecuted = true;
                 break;
             }
-
-            // --- Sticker, Image & Anime Wallpaper Utilities ---
             case userMessage === '.simage': {
                 const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
                 if (quotedMessage?.stickerMessage) {
@@ -800,8 +783,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await reminiCommand(sock, chatId, message, userMessage.split(' ').slice(1));
                 commandExecuted = true;
                 break;
-
-            // --- Group Moderation, Contacts, Status, History & Management ---
             case userMessage.startsWith('.broadcast') || userMessage.startsWith('.bc'): {
                 const bcArgs = rawText.replace(/^\.(?:broadcast|bc)\b/i, '').trim();
                 await broadcastCommand(sock, chatId, message, bcArgs);
@@ -1195,8 +1176,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await groupJidCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
-
-            // --- General, Info & Owner Controls ---
             case userMessage === '.newcmds' || userMessage === '.new':
                 await newCommandsCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -1372,8 +1351,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 commandExecuted = true;
                 break;
             }
-
-            // --- Media Downloaders, Music & AI ---
             case userMessage.startsWith('.instagram') || userMessage.startsWith('.insta') || (userMessage === '.ig' || userMessage.startsWith('.ig ')):
                 await instagramCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -1448,8 +1425,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await viewOnceCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
-
-            // --- Useful Tools ---
             case userMessage.startsWith('.calc'): {
                 const expr = rawText.slice(5).trim();
                 await calcCommand(sock, chatId, message, expr);
@@ -1469,8 +1444,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 commandExecuted = true;
                 break;
             }
-
-            // --- Games, Fun, Waifu Trade & Text Makers ---
             case userMessage.startsWith('.connect4') || userMessage.startsWith('.c4'): {
                 const parts = rawText.trim().split(/\s+/);
                 await connect4Command(sock, chatId, message, parts.slice(1));
@@ -1810,8 +1783,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await piesAlias(sock, chatId, message, 'thailand');
                 commandExecuted = true;
                 break;
-
-            // --- Text Maker Effects ---
             case userMessage.startsWith('.metallic'):
                 await textmakerCommand(sock, chatId, message, userMessage, 'metallic');
                 commandExecuted = true;
@@ -1975,8 +1946,6 @@ async function handleGroupParticipantUpdate(sock, update) {
         console.error('Error in handleGroupParticipantUpdate:', error);
     }
 }
-
-setMessageHandler(handleMessages);
 
 module.exports = {
     handleMessages,
