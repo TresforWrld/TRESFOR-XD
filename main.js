@@ -163,7 +163,7 @@ const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager
 // ============================================================================
 const tagAllCommand = require('./commands/tagall');
 const helpCommand = require('./commands/help');
-const { newCommandsCommand } = require('./commands/help');
+const { newCommandsCommand, sectionsCommand } = require('./commands/help');
 const progressCommandsCmd = require('./commands/progresscmds');
 const banCommand = require('./commands/ban');
 const { promoteCommand } = require('./commands/promote');
@@ -1314,6 +1314,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 break;
             case userMessage === '.jid':
                 await groupJidCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.sections' || userMessage === '.cmdsections' || userMessage === '.categories':
+                await sectionsCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
             case userMessage === '.newcmds' || userMessage === '.new':
