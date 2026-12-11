@@ -291,7 +291,7 @@ const { pmblockerCommand, readState: readPmBlockerState } = require('./commands/
 const settingsCommand = require('./commands/settings');
 const soraCommand = require('./commands/sora');
 const waifuCommand = require('./commands/waifu');
-const { handleWaifuClaim } = require('./commands/waifu');
+const { handleCharacterClaim } = require('./commands/waifu');
 const addCommand = require('./commands/add');
 const infoCommand = require('./commands/info');
 const vcfCommand = require('./commands/vcf');
@@ -458,7 +458,7 @@ async function groupJidCommand(sock, chatId, message) {
 const REPLY_FAMILIES = {
     docfind: ['.docfind', '.finddoc'],
     menus: ['.play', '.mp3', '.ytmp3', '.song', '.music', '.spotify', '.video', '.ytmp4', '.tiktok', '.tt'],
-    waifu: ['.waifu', '.roll', '.harem', '.wallet']
+    waifu: ['.character', '.char', '.waifu', '.roll', '.harem', '.wallet']
 };
 
 function normalizeJidUser(jid) {
@@ -698,7 +698,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const waifuGate = checkReply(sock, message, REPLY_FAMILIES.waifu);
                 if (waifuGate.allowed) {
                     adoptGate(gateCtx, waifuGate);
-                    const claimed = await handleWaifuClaim(sock, chatId, message);
+                    const claimed = await handleCharacterClaim(sock, chatId, message);
                     if (claimed) return;
                 }
             }
@@ -1652,7 +1652,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await flipCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.waifu') || userMessage.startsWith('.roll') || userMessage.startsWith('.harem') || userMessage.startsWith('.wallet'): {
+            case userMessage.startsWith('.character') || userMessage.startsWith('.char') || userMessage.startsWith('.waifu') || userMessage.startsWith('.roll') || userMessage.startsWith('.harem') || userMessage.startsWith('.wallet'): {
                 const parts = rawText.trim().split(/\s+/);
                 const firstWord = parts[0].toLowerCase();
                 let args = parts.slice(1);
@@ -1797,7 +1797,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await flirtCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.character'):
+            case userMessage.startsWith('.vibecheck') || userMessage.startsWith('.charcheck'):
                 await characterCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
