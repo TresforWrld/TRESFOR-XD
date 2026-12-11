@@ -14,6 +14,12 @@ const UA_HEADERS = {
     'Accept': 'application/json, image/*, */*'
 };
 
+const FALLBACK_WALLPAPER_IMAGES = [
+    'https://img.magnific.com/free-photo/anime-moon-landscape_23-2151645871.jpg?semt=ais_hybrid&w=740&q=80',
+    'https://cdn.myanimelist.net/images/anime/10/47347l.jpg',
+    'https://cdn.myanimelist.net/images/anime/13/33465l.jpg'
+];
+
 function extractQuery(message) {
     const m = message?.message || {};
     const raw = (
@@ -27,7 +33,7 @@ function extractQuery(message) {
     return parts.slice(1).join(' ').trim();
 }
 
-async function downloadImageBuffer(url) {
+async function downloadImageBuffer(url, minBytes = 2048) {
     if (!url || typeof url !== 'string' || !url.startsWith('http')) {
         throw new Error('Invalid image URL');
     }
@@ -39,10 +45,24 @@ async function downloadImageBuffer(url) {
     });
     const buf = Buffer.from(res.data || '');
     const ct = String(res.headers?.['content-type'] || '').toLowerCase();
-    if (buf.length < 2048 || ct.includes('text/html') || ct.includes('application/json')) {
+    if (buf.length < minBytes || ct.includes('text/html') || ct.includes('application/json')) {
         throw new Error('Response is not a valid image');
     }
     return buf;
+}
+
+async function fetchFallbackWallpaperBuffer() {
+    for (const url of FALLBACK_WALLPAPER_IMAGES) {
+        try {
+            const buffer = await downloadImageBuffer(url, 512);
+            return {
+                buffer,
+                source: 'animeani fallback',
+                resolution: 'HD'
+            };
+        } catch (_) {}
+    }
+    return null;
 }
 
 function mapCategoryForApis(query = '') {
@@ -154,6 +174,10 @@ async function resolveWallpaper(query = '') {
             lastErr = err;
         }
     }
+
+    const fallback = await fetchFallbackWallpaperBuffer();
+    if (fallback) return fallback;
+
     throw lastErr || new Error('All anime wallpaper providers failed');
 }
 
