@@ -244,288 +244,188 @@ async function startXeonBotInc() {
 
         sock.public = true;
         global.__mainWhatsAppSock = sock;
-        sock.ev.on('creds.update', saveCreds);
 
-        try {
-            store.bind(sock.ev);
-        } catch (_) {}
-
-        // Single unified messages.upsert handler
-        sock.ev.on('messages.upsert', async (chatUpdate) => {
-            try {
-                await processUpsertOnSocket(sock, chatUpdate);
-            } catch (err) {
-                console.error('[MESSAGES.UPSERT ERROR]:', err?.message || err);
-            }
-        });
+        // Bind lightweight store to capture incoming messages for fallbacks
+        store.bind(sock.ev);
 
         sock.decodeJid = (jid) => {
             if (!jid) return jid;
             if (/:\d+@/gi.test(jid)) {
-                const decoded = jidDecode(jid) || {};
-                return (decoded.user && decoded.server && `${decoded.user}@${decoded.server}`) || jid;
+                const decode = jidDecode(jid) || {};
+                return (decode.user && decode.server && `${decode.user}@${decode.server}`) || jid;
             }
             return jid;
         };
 
-        sock.ev.on('contacts.update', (update) => {
-            if (!Array.isArray(update)) return;
-            for (const contact of update) {
-                const id = sock.decodeJid(contact.id);
-                if (store?.contacts && id) {
-                    store.contacts[id] = { id, name: contact.notify };
-                }
-            }
-        });
-
-        sock.getName = (jid, withoutContact = false) => {
+        sock.getName = async (jid, withoutContact = false) => {
             const id = sock.decodeJid(jid);
-            const skipContact = sock.withoutContact || withoutContact;
-            if (String(id).endsWith('@g.us')) {
+            withoutContact = sock.withoutContact || withoutContact;
+            let v;
+            if (id.endsWith('@g.us')) {
                 return new Promise(async (resolve) => {
-                    const cached = store?.contacts?.[id] || {};
-                    let meta = cached;
-                    if (!(cached.name || cached.subject) && typeof sock.groupMetadata === 'function') {
+                    v = store.contacts[id] || {};
+                    if (!(v.name || v.subject)) {
                         try {
-                            meta = (await sock.groupMetadata(id)) || {};
-                        } catch (_) {
-                            meta = {};
-                        }
+                            v = await sock.groupMetadata(id);
+                        } catch (_) {}
                     }
                     resolve(
-                        meta.name ||
-                        meta.subject ||
-                        PhoneNumber('+' + String(id).replace('@s.whatsapp.net', '')).getNumber('international')
+                        v.name ||
+                        v.subject ||
+                        PhoneNumber('+' + id.replace('@s.whatsapp.net', '')).getNumber('international')
                     );
                 });
+            } else {
+                v = id === '0@s.whatsapp.net'
+                    ? { id, name: 'WhatsApp' }
+                    : id === sock.decodeJid(sock.user?.id)
+                        ? sock.user
+                        : store.contacts[id] || {};
+                return (
+                    (withoutContact ? '' : v.name) ||
+                    v.subject ||
+                    v.verifiedName ||
+                    PhoneNumber('+' + jid.replace('@s.whatsapp.net', '')).getNumber('international')
+                );
             }
-
-            const entry = id === '0@s.whatsapp.net'
-                ? { id, name: 'WhatsApp' }
-                : id === sock.decodeJid(sock.user?.id || '')
-                    ? (sock.user || {})
-                    : (store?.contacts?.[id] || {});
-
-            return (
-                (skipContact ? '' : entry.name) ||
-                entry.subject ||
-                entry.verifiedName ||
-                PhoneNumber('+' + String(jid).replace('@s.whatsapp.net', '')).getNumber('international')
-            );
         };
 
         sock.serializeM = (m) => smsg(sock, m, store);
 
-        // Pairing code flow
+        // --- Pairing Code Handling ---
         if (pairingCode && !sock.authState.creds.registered) {
-            if (useMobile) {
-                throw new Error('Cannot use pairing code with mobile api');
-            }
+            if (useMobile) throw new Error('Cannot use pairing code with mobile api');
 
-            let targetNumber = phoneNumber;
-            if (!targetNumber) {
-                targetNumber = await question(
-                    chalk.bgBlack(
-                        chalk.greenBright(
-                            'Please type your WhatsApp number\nFormat: 260769563483 (without + or spaces) : '
-                        )
-                    )
+            let targetPhone = phoneNumber;
+            if (!targetPhone) {
+                targetPhone = await question(
+                    chalk.bgBlack(chalk.greenBright('Please type your WhatsApp number (e.g. 260769563483): '))
                 );
             }
-
-            targetNumber = String(targetNumber || '').replace(/[^0-9]/g, '');
-            const pn = PhoneNumber('+' + targetNumber);
-            if (!pn.isValid()) {
-                console.log(
-                    chalk.red('Invalid phone number. Please enter your full international number without + or spaces.')
-                );
-                process.exit(1);
-            }
+            targetPhone = String(targetPhone).replace(/[^0-9]/g, '');
 
             setTimeout(async () => {
                 try {
-                    let code = await sock.requestPairingCode(targetNumber);
+                    let code = await sock.requestPairingCode(targetPhone);
                     code = code?.match(/.{1,4}/g)?.join('-') || code;
-                    console.log(chalk.black(chalk.bgGreen('Your Pairing Code : ')), chalk.black(chalk.white(code)));
                     console.log(
-                        chalk.yellow(
-                            '\nPlease enter this code in your WhatsApp app:\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device"\n4. Enter the code shown above'
+                        formatIndexBanner(
+                            [`Pairing Number : ${targetPhone}`, `Pairing Code   : ${code}`],
+                            '🔑 𝐏𝐀𝐈𝐑𝐈𝐍𝐆 𝐂𝐎𝐃𝐄'
                         )
                     );
-                } catch (error) {
-                    console.error('[PAIRING] Error requesting pairing code:', error?.message || error);
-                    console.log(chalk.red('Failed to get pairing code. Please check your phone number and try again.'));
+                } catch (err) {
+                    console.error('[PAIRING ERROR]:', err?.message || err);
                 }
             }, 3000);
         }
 
-        // Connection status handling
-        sock.ev.on('connection.update', async (update) => {
-            const { connection, lastDisconnect, qr } = update;
-
-            if (qr) {
-                console.log(chalk.yellow('📱 QR Code generated. Please scan with WhatsApp.'));
+        // --- Core Message Listeners ---
+        sock.ev.on('messages.upsert', async (chatUpdate) => {
+            try {
+                await processUpsertOnSocket(sock, chatUpdate);
+            } catch (err) {
+                console.error('[UPSERT ERROR]:', err?.message || err);
             }
+        });
 
-            if (connection === 'connecting') {
-                console.log(chalk.yellow('🔄 Connecting to WhatsApp...'));
-            }
-
-            if (connection === 'open') {
-                isReconnecting = false;
-                console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
-
-                if (!miniSessionsRestored) {
-                    miniSessionsRestored = true;
-                    restoreAllMiniSessions((miniSock) => {
-                        decorateMiniSocket(miniSock, sock);
-                    }).catch((err) => {
-                        console.error('[MINIBOT RESTORE ERROR]:', err?.message || err);
-                    });
-                }
-
+        // CRITICAL FIX: Catch decrypted view-once payloads delivered via messages.update
+        // after an initial empty placeholder stub in messages.upsert
+        sock.ev.on('messages.update', async (updates) => {
+            if (!Array.isArray(updates)) return;
+            for (const item of updates) {
                 try {
-                    const botNumber = String(sock.user?.id || '').split(':')[0] + '@s.whatsapp.net';
-                    if (botNumber && botNumber !== '@s.whatsapp.net') {
-                        await sock.sendMessage(botNumber, {
-                            text: formatIndexBanner([
-                                '🤖 𝐁𝐨𝐭 𝐂𝐨𝐧𝐧𝐞𝐜𝐭𝐞𝐝 𝐒𝐮𝐜𝐜𝐞𝐬𝐬𝐟𝐮𝐥𝐥𝐲!',
-                                `⏰ 𝐓𝐢𝐦𝐞   : ${new Date().toLocaleString()}`,
-                                '✅ 𝐒𝐭𝐚𝐭𝐮𝐬 : 𝐎𝐧𝐥𝐢𝐧𝐞 𝐚𝐧𝐝 𝐑𝐞𝐚𝐝𝐲!'
-                            ], '⚡ 𝐁𝐎𝐓 𝐎𝐍𝐋𝐈𝐍𝐄')
+                    if (item?.update?.message) {
+                        await cacheViewOnce({
+                            key: item.key,
+                            message: item.update.message
                         });
                     }
-                } catch (error) {
-                    console.error('[CONNECTION] Error sending connection message:', error?.message || error);
-                }
-
-                await delay(1500);
-                console.log(chalk.yellow(`\n\n                  ${chalk.bold.blue(`[ ${getBrandTitle()} ]`)}\n\n`));
-                console.log(chalk.cyan('< ================================================== >'));
-                console.log(chalk.magenta(`\n${global.themeemoji || '•'} CREATOR : Tresfor Wrld (ANICADE Tech)`));
-                console.log(chalk.magenta(`${global.themeemoji || '•'} GITHUB  : tresforwrld`));
-                console.log(chalk.magenta(`${global.themeemoji || '•'} OWNER   : ${JSON.stringify(owner)}`));
-                console.log(chalk.green(`${global.themeemoji || '•'} 🤖 Bot Connected Successfully! ✅`));
-                console.log(chalk.blue(`Bot Version: ${settings.version || '1.0.0'}`));
-            }
-
-            if (connection === 'close') {
-                const statusCode = lastDisconnect?.error?.output?.statusCode;
-                const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-
-                console.log(
-                    chalk.red(`Connection closed due to ${lastDisconnect?.error}, reconnecting=${shouldReconnect}`)
-                );
-
-                if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
-                    try {
-                        if (fs.existsSync('./session')) {
-                            fs.rmSync('./session', { recursive: true, force: true });
-                            console.log(chalk.yellow('Session folder deleted. Please re-authenticate.'));
-                        }
-                    } catch (error) {
-                        console.error('[SESSION] Error deleting session:', error?.message || error);
-                    }
-                    return;
-                }
-
-                if (shouldReconnect && !isReconnecting) {
-                    isReconnecting = true;
-                    console.log(chalk.yellow('Reconnecting...'));
-                    await delay(5000);
-                    startXeonBotInc();
-                }
+                } catch (_) {}
             }
         });
 
-        // Anticall listener
-        const antiCallNotified = new Set();
-        sock.ev.on('call', async (calls) => {
+        sock.ev.on('group-participants.update', async (anu) => {
             try {
-                const { readState: readAnticallState } = require('./commands/anticall');
-                const state = readAnticallState();
-                if (!state.enabled || !Array.isArray(calls)) return;
-
-                for (const call of calls) {
-                    const callerJid = call?.from || call?.peerJid || call?.chatId;
-                    if (!callerJid) continue;
-
-                    try {
-                        if (typeof sock.rejectCall === 'function' && call.id) {
-                            await sock.rejectCall(call.id, callerJid);
-                        } else if (typeof sock.sendCallOfferAck === 'function' && call.id) {
-                            await sock.sendCallOfferAck(call.id, callerJid, 'reject');
-                        }
-                    } catch (_) {}
-
-                    if (!antiCallNotified.has(callerJid)) {
-                        antiCallNotified.add(callerJid);
-                        setTimeout(() => antiCallNotified.delete(callerJid), 60000);
-                        try {
-                            await sock.sendMessage(callerJid, {
-                                text: formatIndexBanner([
-                                    '📵 𝐀𝐧𝐭𝐢𝐜𝐚𝐥𝐥 𝐢𝐬 𝐞𝐧𝐚𝐛𝐥𝐞𝐝.',
-                                    '𝐘𝐨𝐮𝐫 𝐜𝐚𝐥𝐥 𝐰𝐚𝐬 𝐫𝐞𝐣𝐞𝐜𝐭𝐞𝐝 𝐚𝐧𝐝 𝐲𝐨𝐮 𝐰𝐢𝐥𝐥 𝐛𝐞 𝐛𝐥𝐨𝐜𝐤𝐞𝐝.'
-                                ], '📞 𝐀𝐍𝐓𝐈𝐂𝐀𝐋𝐋')
-                            });
-                        } catch (_) {}
-                    }
-
-                    setTimeout(async () => {
-                        try {
-                            if (typeof sock.updateBlockStatus === 'function') {
-                                await sock.updateBlockStatus(callerJid, 'block');
-                            }
-                        } catch (_) {}
-                    }, 800);
-                }
-            } catch (_) {}
-        });
-
-        sock.ev.on('group-participants.update', async (update) => {
-            try {
-                await handleGroupParticipantUpdate(sock, update);
+                await handleGroupParticipantUpdate(sock, anu);
             } catch (err) {
                 console.error('[GROUP UPDATE ERROR]:', err?.message || err);
             }
         });
 
-        sock.ev.on('status.update', async (status) => {
-            try {
-                await handleStatus(sock, status);
-            } catch (err) {
-                console.error('[STATUS UPDATE ERROR]:', err?.message || err);
-            }
-        });
+        sock.ev.on('creds.update', saveCreds);
 
-        sock.ev.on('messages.reaction', async (reactionUpdate) => {
-            try {
-                await handleStatus(sock, reactionUpdate);
-            } catch (err) {
-                console.error('[REACTION STATUS ERROR]:', err?.message || err);
+        // --- Connection Lifecycle ---
+        sock.ev.on('connection.update', async (update) => {
+            const { connection, lastDisconnect } = update;
+
+            if (connection === 'open') {
+                console.log(
+                    formatIndexBanner(
+                        [
+                            `Bot Connected : ${sock.user?.name || getBrandTitle()}`,
+                            `User JID      : ${sock.decodeJid(sock.user?.id || '')}`,
+                            `Mode          : ${sock.public ? 'Public' : 'Self'}`
+                        ],
+                        '✅ 𝐂𝐎𝐍𝐍𝐄𝐂𝐓𝐄𝐃'
+                    )
+                );
+
+                if (!miniSessionsRestored) {
+                    miniSessionsRestored = true;
+                    try {
+                        await restoreAllMiniSessions(sock);
+                    } catch (err) {
+                        console.warn('[MINI-BOT RESTORE]:', err?.message || err);
+                    }
+                }
+            }
+
+            if (connection === 'close') {
+                const statusCode = new Boom(lastDisconnect?.error)?.output?.statusCode;
+                const shouldReconnect =
+                    statusCode !== DisconnectReason.loggedOut &&
+                    statusCode !== DisconnectReason.badSession;
+
+                console.log(
+                    chalk.yellow(`[CONNECTION CLOSED] Code: ${statusCode || 'Unknown'} | Reconnecting: ${shouldReconnect}`)
+                );
+
+                if (shouldReconnect && !isReconnecting) {
+                    isReconnecting = true;
+                    await delay(3000);
+                    startXeonBotInc();
+                } else if (!shouldReconnect) {
+                    console.log(chalk.red('[SESSION INVALID] Logged out or bad session. Delete ./session and re-pair.'));
+                }
             }
         });
 
         return sock;
-    } catch (error) {
-        console.error('[START ERROR]:', error?.message || error);
+    } catch (err) {
+        console.error('[START BOT ERROR]:', err?.stack || err?.message || err);
         if (!isReconnecting) {
             isReconnecting = true;
             await delay(5000);
-            return startXeonBotInc();
+            startXeonBotInc();
         }
     }
 }
 
-startXeonBotInc().catch((error) => {
-    console.error('[FATAL ERROR]:', error);
-    process.exit(1);
-});
+startXeonBotInc();
 
 process.on('uncaughtException', (err) => {
-    console.error('[UNCAUGHT EXCEPTION]:', err);
+    const msg = String(err?.message || err);
+    if (
+        msg.includes('Conflict') ||
+        msg.includes('Socket connection timeout') ||
+        msg.includes('rate-overlimit')
+    ) {
+        return;
+    }
+    console.error('[UNCAUGHT EXCEPTION]:', err?.stack || err);
 });
 
 process.on('unhandledRejection', (err) => {
-    console.error('[UNHANDLED REJECTION]:', err);
+    console.error('[UNHANDLED REJECTION]:', err?.stack || err);
 });
