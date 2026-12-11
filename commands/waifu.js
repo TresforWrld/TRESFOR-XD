@@ -4,8 +4,8 @@
  * File        : commands/waifu.js
  * Description : Full 339-character anime/waifu collector, virtual wallet, and
  *               player-to-player trading/gifting game with CSV catalog +
- *               multi-API image fetching, buffer validation, CAT timestamps,
- *               and TRESFOR-XD banner formatting.
+ *               character-first multi-API card fetching, buffer validation,
+ *               CAT timestamps, and TRESFOR-XD banner formatting.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -21,7 +21,7 @@ const DB_FILE = path.join(DATA_DIR, 'waifu_economy.json');
 const CSV_FILE = path.join(DATA_DIR, 'waifus.csv');
 
 const activeSpawns = new Map(); // chatId -> spawn object
-const imageUrlCache = new Map(); // characterName -> direct image URL
+const imageUrlCache = new Map(); // normalizedKey -> direct image URL
 const SPAWN_TTL_MS = 2 * 60 * 1000;
 const DAILY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const STARTER_BALANCE = 300;
@@ -122,7 +122,15 @@ function parseCsvLine(line) {
     return fields;
 }
 
-function findCsvImageUrl(characterName) {
+function isUsableCardImageUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return false;
+    if (/questionmark|no-image|default_avatar|placeholder/i.test(trimmed)) return false;
+    return true;
+}
+
+function findCsvImageUrl(characterName, seriesName = '', allowAnyFallback = false) {
     try {
         if (!fs.existsSync(CSV_FILE)) return '';
         const raw = fs.readFileSync(CSV_FILE, 'utf8').replace(/^\uFEFF/, '');
@@ -131,25 +139,43 @@ function findCsvImageUrl(characterName) {
 
         const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
         const nameCol = headers.indexOf('name');
+        const animeCol = headers.indexOf('anime') !== -1 ? headers.indexOf('anime') : headers.indexOf('series');
         const imgCol = headers.indexOf('image') !== -1 ? headers.indexOf('image') : headers.indexOf('url');
-        if (nameCol === -1 || imgCol === -1) return '';
+        if (imgCol === -1) return '';
 
-        const target = String(characterName || '').trim().toLowerCase();
-        const matches = [];
+        const targetName = String(characterName || '').trim().toLowerCase();
+        const targetSeries = String(seriesName || '').trim().toLowerCase();
+        const exactMatches = [];
+        const partialMatches = [];
+        const allValidUrls = [];
 
         for (let i = 1; i < lines.length; i++) {
             const cols = parseCsvLine(lines[i]);
-            const rowName = String(cols[nameCol] || '').trim().toLowerCase();
+            const rowName = nameCol !== -1 ? String(cols[nameCol] || '').trim().toLowerCase() : '';
+            const rowAnime = animeCol !== -1 ? String(cols[animeCol] || '').trim().toLowerCase() : '';
             const rowImg = String(cols[imgCol] || '').trim();
-            if (!rowImg || !/^https?:\/\//i.test(rowImg)) continue;
+            if (!isUsableCardImageUrl(rowImg)) continue;
 
-            if (target && rowName && (rowName === target || rowName.includes(target) || target.includes(rowName))) {
-                matches.push(rowImg);
+            allValidUrls.push(rowImg);
+
+            if (targetName && rowName === targetName) {
+                exactMatches.push(rowImg);
+            } else if (
+                (targetName && rowName && (rowName.includes(targetName) || targetName.includes(rowName))) ||
+                (targetSeries && rowAnime && (rowAnime.includes(targetSeries) || targetSeries.includes(rowAnime)))
+            ) {
+                partialMatches.push(rowImg);
             }
         }
 
-        if (matches.length) {
-            return matches[Math.floor(Math.random() * matches.length)];
+        if (exactMatches.length) {
+            return exactMatches[Math.floor(Math.random() * exactMatches.length)];
+        }
+        if (partialMatches.length) {
+            return partialMatches[Math.floor(Math.random() * partialMatches.length)];
+        }
+        if (allowAnyFallback && allValidUrls.length) {
+            return allValidUrls[Math.floor(Math.random() * allValidUrls.length)];
         }
         return '';
     } catch (_) {
@@ -159,7 +185,7 @@ function findCsvImageUrl(characterName) {
 
 function appendVerifiedCsvRow(character, imageUrl) {
     try {
-        if (!imageUrl || !/^https?:\/\//i.test(imageUrl)) return;
+        if (!isUsableCardImageUrl(imageUrl)) return;
         if (!fs.existsSync(DATA_DIR)) {
             fs.mkdirSync(DATA_DIR, { recursive: true });
         }
@@ -181,7 +207,6 @@ function appendVerifiedCsvRow(character, imageUrl) {
             existingLines.push('id,name,anime,rarity,price,image');
         }
 
-        // Avoid duplicate exact URLs
         if (existingLines.some((line) => line.endsWith(`,${escapeField(imageUrl)}`) || line.includes(imageUrl))) {
             return;
         }
@@ -276,39 +301,180 @@ async function downloadBuffer(url) {
     return isValidImageResponse(buf, ct) ? buf : null;
 }
 
-// --- Fetch Character-Matched Artwork With CSV + Multi-API Fallbacks ---
+async function searchJikanCharacterCardUrl(cleanName, seriesName = '') {
+    if (!cleanName) return '';
+    const queries = [cleanName];
+    if (seriesName && !cleanName.toLowerCase().includes(seriesName.toLowerCase())) {
+        queries.push(`${cleanName} ${seriesName}`);
+    }
+
+    for (const q of queries) {
+        try {
+            const jikanUrl = `https://api.jikan.moe/v4/characters?q=${encodeURIComponent(q)}&limit=3`;
+            const res = await axios.get(jikanUrl, {
+                timeout: 12000,
+                headers: BROWSER_HEADERS
+            });
+            const list = Array.isArray(res?.data?.data) ? res.data.data : [];
+            for (const charData of list) {
+                const imgUrl =
+                    charData?.images?.jpg?.image_url ||
+                    charData?.images?.webp?.image_url ||
+                    '';
+                if (isUsableCardImageUrl(imgUrl)) {
+                    return imgUrl;
+                }
+            }
+        } catch (err) {
+            console.log(`[WAIFU CARD] Jikan failed for "${q}":`, err?.response?.status || err?.message);
+        }
+    }
+    return '';
+}
+
+async function searchAniListCharacterCardUrl(cleanName) {
+    if (!cleanName) return '';
+    try {
+        const gql = `
+            query ($search: String) {
+                Character(search: $search) {
+                    name { full }
+                    image { large medium }
+                }
+            }
+        `;
+        const res = await axios.post(
+            'https://graphql.anilist.co',
+            { query: gql, variables: { search: cleanName } },
+            {
+                timeout: 12000,
+                headers: {
+                    ...BROWSER_HEADERS,
+                    'Content-Type': 'application/json'
+                }
+            }
+        );
+        const charObj = res?.data?.data?.Character;
+        const imgUrl = charObj?.image?.large || charObj?.image?.medium || '';
+        if (isUsableCardImageUrl(imgUrl)) {
+            return imgUrl;
+        }
+    } catch (err) {
+        console.log(`[WAIFU CARD] AniList failed for "${cleanName}":`, err?.response?.status || err?.message);
+    }
+    return '';
+}
+
+// --- Fetch Character-Matched Waifu Card Artwork (Character Sources First, Then Anime Card APIs) ---
 async function fetchCharacterImageBuffer(characterMeta) {
     const charObj = typeof characterMeta === 'string' ? { name: characterMeta } : (characterMeta || {});
     const cleanName = String(charObj.name || '')
         .replace(/\s*\([^)]*\)/g, '')
         .trim();
+    const seriesName = String(charObj.series || '').trim();
+    const cacheKey = `${cleanName.toLowerCase()}::${seriesName.toLowerCase()}`;
 
-    // 0. Check CSV first if available
-    const csvUrl = findCsvImageUrl(cleanName);
-    if (csvUrl) {
+    // 0. Check saved card imageUrl first
+    if (isUsableCardImageUrl(charObj.imageUrl)) {
         try {
-            const buf = await downloadBuffer(csvUrl);
-            if (buf) return { buffer: buf, imageUrl: csvUrl };
+            const buf = await downloadBuffer(charObj.imageUrl);
+            if (buf) return { buffer: buf, imageUrl: charObj.imageUrl };
         } catch (_) {}
     }
 
-    // 1. Check in-memory URL cache
-    if (cleanName && imageUrlCache.has(cleanName)) {
+    // 1. Check character-matched CSV entry
+    const csvCharacterUrl = findCsvImageUrl(cleanName, seriesName, false);
+    if (csvCharacterUrl) {
         try {
-            const cachedUrl = imageUrlCache.get(cleanName);
+            const buf = await downloadBuffer(csvCharacterUrl);
+            if (buf) {
+                if (cleanName) imageUrlCache.set(cacheKey, csvCharacterUrl);
+                return { buffer: buf, imageUrl: csvCharacterUrl };
+            }
+        } catch (_) {}
+    }
+
+    // 2. Check in-memory character cache
+    if (cleanName && imageUrlCache.has(cacheKey)) {
+        try {
+            const cachedUrl = imageUrlCache.get(cacheKey);
             const buf = await downloadBuffer(cachedUrl);
             if (buf) return { buffer: buf, imageUrl: cachedUrl };
         } catch (err) {
-            console.log(`[WAIFU IMG] Cached URL failed for ${cleanName}:`, err?.response?.status || err?.message);
-            imageUrlCache.delete(cleanName);
+            console.log(`[WAIFU CARD] Cached URL failed for ${cleanName}:`, err?.response?.status || err?.message);
+            imageUrlCache.delete(cacheKey);
         }
     }
 
-    // 2. Fast anime artwork APIs
+    // 3. Jikan character card lookup (matches the spawned character)
+    const jikanUrl = await searchJikanCharacterCardUrl(cleanName, seriesName);
+    if (jikanUrl) {
+        try {
+            const buf = await downloadBuffer(jikanUrl);
+            if (buf) {
+                if (cleanName) imageUrlCache.set(cacheKey, jikanUrl);
+                appendVerifiedCsvRow(charObj, jikanUrl);
+                return { buffer: buf, imageUrl: jikanUrl };
+            }
+        } catch (_) {}
+    }
+
+    // 4. AniList character card lookup
+    const aniListUrl = await searchAniListCharacterCardUrl(cleanName);
+    if (aniListUrl) {
+        try {
+            const buf = await downloadBuffer(aniListUrl);
+            if (buf) {
+                if (cleanName) imageUrlCache.set(cacheKey, aniListUrl);
+                appendVerifiedCsvRow(charObj, aniListUrl);
+                return { buffer: buf, imageUrl: aniListUrl };
+            }
+        } catch (_) {}
+    }
+
+    // 5. Anime waifu card APIs (waifu.im, waifu.best, waifu.pics, nekos.best)
+    try {
+        const res = await axios.get('https://api.waifu.im/search', {
+            params: { is_nsfw: 'false', limit: 1 },
+            timeout: 12000,
+            headers: BROWSER_HEADERS
+        });
+        const imgUrl = res?.data?.images?.[0]?.url || '';
+        if (isUsableCardImageUrl(imgUrl)) {
+            const buf = await downloadBuffer(imgUrl);
+            if (buf) {
+                if (cleanName) imageUrlCache.set(cacheKey, imgUrl);
+                appendVerifiedCsvRow(charObj, imgUrl);
+                return { buffer: buf, imageUrl: imgUrl };
+            }
+        }
+    } catch (err) {
+        console.log('[WAIFU CARD] waifu.im failed:', err?.response?.status || err?.message);
+    }
+
+    try {
+        const res = await axios.get('https://waifu.best/images', {
+            params: { IsNsfw: 'False', PageSize: 1 },
+            timeout: 12000,
+            headers: BROWSER_HEADERS
+        });
+        const imgUrl = res?.data?.items?.[0]?.url || '';
+        if (isUsableCardImageUrl(imgUrl)) {
+            const buf = await downloadBuffer(imgUrl);
+            if (buf) {
+                if (cleanName) imageUrlCache.set(cacheKey, imgUrl);
+                appendVerifiedCsvRow(charObj, imgUrl);
+                return { buffer: buf, imageUrl: imgUrl };
+            }
+        }
+    } catch (err) {
+        console.log('[WAIFU CARD] waifu.best failed:', err?.response?.status || err?.message);
+    }
+
     const fastEndpoints = [
         'https://api.waifu.pics/sfw/waifu',
-        'https://api.waifu.pics/sfw/neko',
         'https://nekos.best/api/v2/waifu',
+        'https://api.waifu.pics/sfw/neko',
         'https://nekos.best/api/v2/neko'
     ];
 
@@ -322,87 +488,29 @@ async function fetchCharacterImageBuffer(characterMeta) {
                 res?.data?.url ||
                 res?.data?.results?.[0]?.url ||
                 '';
-            if (typeof imgUrl === 'string' && /^https?:\/\//i.test(imgUrl)) {
+            if (isUsableCardImageUrl(imgUrl)) {
                 const buf = await downloadBuffer(imgUrl);
                 if (buf) {
-                    if (cleanName) imageUrlCache.set(cleanName, imgUrl);
+                    if (cleanName) imageUrlCache.set(cacheKey, imgUrl);
                     appendVerifiedCsvRow(charObj, imgUrl);
                     return { buffer: buf, imageUrl: imgUrl };
                 }
             }
         } catch (err) {
-            console.log(`[WAIFU IMG] Fallback ${url} failed:`, err?.response?.status || err?.message);
+            console.log(`[WAIFU CARD] Fallback ${url} failed:`, err?.response?.status || err?.message);
         }
     }
 
-    // 3. waifu.im search API
-    try {
-        const res = await axios.get('https://api.waifu.im/search', {
-            params: { is_nsfw: 'false', limit: 1 },
-            timeout: 12000,
-            headers: BROWSER_HEADERS
-        });
-        const imgUrl = res?.data?.images?.[0]?.url || '';
-        if (typeof imgUrl === 'string' && /^https?:\/\//i.test(imgUrl)) {
-            const buf = await downloadBuffer(imgUrl);
-            if (buf) {
-                if (cleanName) imageUrlCache.set(cleanName, imgUrl);
-                appendVerifiedCsvRow(charObj, imgUrl);
-                return { buffer: buf, imageUrl: imgUrl };
-            }
-        }
-    } catch (err) {
-        console.log('[WAIFU IMG] waifu.im failed:', err?.response?.status || err?.message);
-    }
-
-    // 4. waifu.best API
-    try {
-        const res = await axios.get('https://waifu.best/images', {
-            params: { IsNsfw: 'False', PageSize: 1 },
-            timeout: 12000,
-            headers: BROWSER_HEADERS
-        });
-        const imgUrl = res?.data?.items?.[0]?.url || '';
-        if (typeof imgUrl === 'string' && /^https?:\/\//i.test(imgUrl)) {
-            const buf = await downloadBuffer(imgUrl);
-            if (buf) {
-                if (cleanName) imageUrlCache.set(cleanName, imgUrl);
-                appendVerifiedCsvRow(charObj, imgUrl);
-                return { buffer: buf, imageUrl: imgUrl };
-            }
-        }
-    } catch (err) {
-        console.log('[WAIFU IMG] waifu.best failed:', err?.response?.status || err?.message);
-    }
-
-    // 5. Jikan (MyAnimeList) Character Artwork Lookup
-    if (cleanName) {
+    // 6. Any verified CSV card fallback so waifu spawns still return a card image
+    const anyCsvUrl = findCsvImageUrl('', '', true);
+    if (anyCsvUrl) {
         try {
-            const jikanUrl = `https://api.jikan.moe/v4/characters?q=${encodeURIComponent(cleanName)}&limit=1`;
-            const res = await axios.get(jikanUrl, {
-                timeout: 12000,
-                headers: BROWSER_HEADERS
-            });
-            const charData = Array.isArray(res?.data?.data) ? res.data.data[0] : null;
-            const imgUrl =
-                charData?.images?.jpg?.image_url ||
-                charData?.images?.webp?.image_url ||
-                '';
-
-            if (typeof imgUrl === 'string' && /^https?:\/\//i.test(imgUrl) && !imgUrl.includes('questionmark')) {
-                const buf = await downloadBuffer(imgUrl);
-                if (buf) {
-                    imageUrlCache.set(cleanName, imgUrl);
-                    appendVerifiedCsvRow(charObj, imgUrl);
-                    return { buffer: buf, imageUrl: imgUrl };
-                }
-            }
-        } catch (err) {
-            console.log(`[WAIFU IMG] Jikan lookup failed for ${cleanName}:`, err?.response?.status || err?.message);
-        }
+            const buf = await downloadBuffer(anyCsvUrl);
+            if (buf) return { buffer: buf, imageUrl: anyCsvUrl };
+        } catch (_) {}
     }
 
-    console.log(`[WAIFU IMG] All image sources failed for ${cleanName || 'character'}, sending text fallback.`);
+    console.log(`[WAIFU CARD] All image sources failed for ${cleanName || 'character'}, sending text fallback.`);
     return { buffer: null, imageUrl: '' };
 }
 
