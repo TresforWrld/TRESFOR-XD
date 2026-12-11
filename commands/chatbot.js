@@ -2,8 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/chatbot.js
- * Description : Manages per-chat chatbot toggle state, tracks lightweight user
- *               memory, generates natural English replies, and formats status
+ * Description : Manages per-chat chatbot toggle state (default OFF for all
+ *               chats), tracks lightweight user memory, generates natural
+ *               English replies only when explicitly enabled, and formats status
  *               banners in TRESFOR-XD style.
  * ============================================================================ */
 
@@ -49,6 +50,7 @@ function formatSetupBanner(prefix = '.') {
 ┃ 🤖 𝐂𝐇𝐀𝐓𝐁𝐎𝐓 𝐒𝐄𝐓𝐔𝐏
 ┗━━━━━━━━━━━━━❥❥❥
 
+✩ 𝐃𝐞𝐟𝐚𝐮𝐥𝐭 : 🔴 𝐎𝐅𝐅 (𝐀𝐥𝐥 𝐂𝐡𝐚𝐭𝐬)
 ✩ *${prefix}chatbot on*  : 𝐄𝐧𝐚𝐛𝐥𝐞 𝐜𝐡𝐚𝐭𝐛𝐨𝐭
 ✩ *${prefix}chatbot off* : 𝐃𝐢𝐬𝐚𝐛𝐥𝐞 𝐜𝐡𝐚𝐭𝐛𝐨𝐭
 
@@ -56,16 +58,25 @@ function formatSetupBanner(prefix = '.') {
 `.trim();
 }
 
-// --- Load User Group Data ---
+// --- Load User Group Data (Default OFF for all chats) ---
 function loadUserGroupData() {
     try {
         if (!fs.existsSync(USER_GROUP_DATA)) {
             return { groups: [], chatbot: {} };
         }
         const parsed = JSON.parse(fs.readFileSync(USER_GROUP_DATA, 'utf8'));
+        const rawChatbot = parsed?.chatbot && typeof parsed.chatbot === 'object' ? parsed.chatbot : {};
+        const strictChatbot = {};
+
+        for (const [key, val] of Object.entries(rawChatbot)) {
+            if (val === true) {
+                strictChatbot[key] = true;
+            }
+        }
+
         return {
             groups: Array.isArray(parsed?.groups) ? parsed.groups : [],
-            chatbot: parsed?.chatbot && typeof parsed.chatbot === 'object' ? parsed.chatbot : {}
+            chatbot: strictChatbot
         };
     } catch (error) {
         console.error('[CHATBOT] Error loading user group data:', error?.message || error);
@@ -84,6 +95,12 @@ function saveUserGroupData(data) {
     } catch (error) {
         console.error('[CHATBOT] Error saving user group data:', error?.message || error);
     }
+}
+
+function isChatbotEnabledForChat(chatId) {
+    if (!chatId) return false;
+    const data = loadUserGroupData();
+    return data.chatbot[chatId] === true;
 }
 
 // Add random delay between 2-5 seconds
@@ -218,7 +235,7 @@ async function handleChatbotCommand(sock, chatId, message, match) {
 
         if (normalizedMatch === 'on') {
             await showTyping(sock, chatId);
-            if (data.chatbot[chatId]) {
+            if (data.chatbot[chatId] === true) {
                 return sock.sendMessage(
                     chatId,
                     { text: formatChatbotBanner('🟢 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐄𝐧𝐚𝐛𝐥𝐞𝐝') },
@@ -237,10 +254,10 @@ async function handleChatbotCommand(sock, chatId, message, match) {
 
         if (normalizedMatch === 'off') {
             await showTyping(sock, chatId);
-            if (!data.chatbot[chatId]) {
+            if (data.chatbot[chatId] !== true) {
                 return sock.sendMessage(
                     chatId,
-                    { text: formatChatbotBanner('🔴 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝') },
+                    { text: formatChatbotBanner('🔴 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐃𝐢𝐬𝐚𝐛𝐥𝐞𝐝 (𝐃𝐞𝐟𝐚𝐮𝐥𝐭 𝐎𝐅𝐅)') },
                     { quoted: message }
                 );
             }
@@ -277,8 +294,8 @@ async function handleChatbotResponse(sock, chatId, message, userMessage, senderI
     try {
         if (!sock || !chatId || !message?.key || message.key.fromMe) return;
 
-        const data = loadUserGroupData();
-        if (!data.chatbot[chatId]) return;
+        // Strictly OFF by default unless explicitly turned ON for this chatId
+        if (!isChatbotEnabledForChat(chatId)) return;
 
         const botId = sock?.user?.id || '';
         const botNumber = botId.split('@')[0].split(':')[0];
@@ -335,9 +352,7 @@ async function handleChatbotResponse(sock, chatId, message, userMessage, senderI
         if (isBotMentioned && botNumber) {
             cleanedMessage = cleanedMessage.replace(new RegExp(`@${botNumber}`, 'g'), '').trim();
         }
-        if (!cleanedMessage) {
-            cleanedMessage = 'Hey!';
-        }
+        if (!cleanedMessage) return;
 
         const memoryKey = stripDevice(senderId || message.key.participant || message.key.remoteJid || chatId);
         if (!chatMemory.messages.has(memoryKey)) {
@@ -367,16 +382,8 @@ async function handleChatbotResponse(sock, chatId, message, userMessage, senderI
             userInfo: chatMemory.userInfo.get(memoryKey)
         });
 
-        if (!aiReply) {
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: "Hmm, let me think about that... 🤔\nI'm having a little trouble replying right now."
-                },
-                { quoted: message }
-            );
-            return;
-        }
+        // Stay silent instead of sending fallback canned messages when AI returns nothing
+        if (!aiReply) return;
 
         await sleep(getRandomDelay());
 
@@ -387,23 +394,8 @@ async function handleChatbotResponse(sock, chatId, message, userMessage, senderI
         );
     } catch (error) {
         console.error('[CHATBOT] Response error:', error?.message || error);
-
-        if (error?.message && error.message.includes('No sessions')) {
-            console.error('[CHATBOT] Session error - skipping error response');
-            return;
-        }
-
-        try {
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: "Oops! 😅 I got a bit confused there. Could you try saying that again?"
-                },
-                { quoted: message }
-            );
-        } catch (sendError) {
-            console.error('[CHATBOT] Failed to send error message:', sendError?.message || sendError);
-        }
+        // Stay silent on errors so uncalled/error replies are never sent into chat
+        return;
     }
 }
 
