@@ -8,7 +8,6 @@
  *               hourglass auto-react, mini-bot dispatch, and temp guard.
  * ============================================================================ */
 
-// 🧹 Fix for ENOSPC / temp overflow in hosted panels
 const fs = require('fs');
 const path = require('path');
 
@@ -20,7 +19,7 @@ process.env.TEMP = customTemp;
 process.env.TMP = customTemp;
 
 // ============================================================================
-// DEFAULT CONSOLE UI OVERRIDE (TRESFOR-XD CARD FORMAT)
+// DEFAULT CONSOLE UI OVERRIDE (TRESFOR-XD STANDARD FORMAT)
 // Set CONSOLE_CARD_UI=false in env to disable if needed.
 // ============================================================================
 const CONSOLE_CARD_ENABLED = process.env.CONSOLE_CARD_UI !== 'false';
@@ -31,32 +30,43 @@ const RAW_CONSOLE = {
 };
 let isFormattingConsoleCard = false;
 
-function buildConsoleCard(title, lines = [], options = {}) {
-    const { isError = false, isWarn = false, includeFooterEmoji = true } = options;
-    const badge = isError ? '❌' : (isWarn ? '⚠️' : '❄️🌹');
-    const cleanLines = (Array.isArray(lines) ? lines : [String(lines ?? '')])
+function buildConsoleCard(title, rows = [], options = {}) {
+    const { isError = false, isWarn = false, includeFooter = true } = options;
+    const levelLabel = isError ? 'ERROR' : (isWarn ? 'WARN' : 'INFO');
+    const cleanTitle = String(title || 'LOG').trim().toUpperCase();
+
+    const formattedRows = (Array.isArray(rows) ? rows : [String(rows ?? '')])
         .flatMap((entry) => String(entry ?? '').split('\n'))
         .map((line) => line.trim())
-        .filter(Boolean);
-    const body = cleanLines.map((line) => `✩ ${line}`).join('\n');
-    const footer = includeFooterEmoji ? '\n\n🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️' : '';
+        .filter(Boolean)
+        .map((line) => {
+            const sepIndex = line.indexOf(' : ');
+            if (sepIndex !== -1) {
+                const key = line.slice(0, sepIndex).trim().padEnd(10, ' ');
+                const val = line.slice(sepIndex + 3).trim();
+                return `  ${key} : ${val}`;
+            }
+            return `  - ${line}`;
+        });
 
-    return [
-        '┏━━━━━━━━━━━━━❥❥❥',
-        `┃ ${badge} 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃 ${badge}`,
-        `┃ ${title}`,
-        '┗━━━━━━━━━━━━━❥❥❥',
-        '',
-        body
-    ].join('\n').trim() + footer;
+    const header = [
+        '+------------------------------------------+',
+        `| TRESFOR-XD  |  ${levelLabel.padEnd(5, ' ')}  |  ${cleanTitle.padEnd(16, ' ')} |`,
+        '+------------------------------------------+'
+    ].join('\n');
+
+    const body = formattedRows.join('\n');
+    const footer = includeFooter ? '\n+------------------------------------------+' : '';
+
+    return body ? `${header}\n${body}${footer}` : `${header}${footer}`;
 }
 
-function logCommandCard(title, lines = [], options = {}) {
+function logCommandCard(title, rows = [], options = {}) {
     if (!CONSOLE_CARD_ENABLED) {
-        RAW_CONSOLE.log(`[${title}]`, ...lines);
+        RAW_CONSOLE.log(`[${title}]`, ...rows);
         return;
     }
-    const card = buildConsoleCard(title, lines, options);
+    const card = buildConsoleCard(title, rows, options);
     isFormattingConsoleCard = true;
     try {
         if (options.isError) {
@@ -93,14 +103,14 @@ if (CONSOLE_CARD_ENABLED) {
                 .trim();
 
             if (!messageStr) return;
-            if (messageStr.startsWith('┏━━━━━━━━━━━━━❥❥❥')) {
+            if (messageStr.startsWith('+------------------------------------------+')) {
                 return targetFn(messageStr);
             }
 
             const title =
                 levelName === 'error'
-                    ? '𝐂𝐎𝐍𝐒𝐎𝐋𝐄 𝐄𝐑𝐑𝐎𝐑'
-                    : (levelName === 'warn' ? '𝐂𝐎𝐍𝐒𝐎𝐋𝐄 𝐖𝐀𝐑𝐍𝐈𝐍𝐆' : '𝐂𝐎𝐍𝐒𝐎𝐋𝐄 𝐋𝐎𝐆');
+                    ? 'CONSOLE ERROR'
+                    : (levelName === 'warn' ? 'CONSOLE WARN' : 'CONSOLE LOG');
 
             logCommandCard(title, [messageStr], opts);
         };
@@ -124,7 +134,7 @@ const tempCleanerTimer = setInterval(() => {
             });
         }
     });
-    logCommandCard('𝐓𝐄𝐌𝐏 𝐆𝐔𝐀𝐑𝐃', ['Temp folder auto-cleaned']);
+    logCommandCard('TEMP GUARD', ['Temp folder auto-cleaned']);
 }, 3 * 60 * 60 * 1000);
 if (typeof tempCleanerTimer.unref === 'function') tempCleanerTimer.unref();
 
@@ -375,7 +385,7 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
         try {
             await sock.groupParticipantsUpdate(chatId, [mentionJid], 'remove');
             await sock.sendMessage(chatId, {
-                text: formatCard('🚫 𝐌𝐔𝐓𝐄 𝐒𝐓𝐑𝐈𝐊𝐄 𝐑𝐄𝐌𝐎𝐕𝐀𝐋', [
+                text: formatCard('MUTE STRIKE REMOVAL', [
                     `${userTag} reached *${MAX_MUTED_STRIKES}/${MAX_MUTED_STRIKES}* deleted messages while muted.`,
                     'Removed from the group automatically.'
                 ]),
@@ -388,7 +398,7 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
     }
 
     await sock.sendMessage(chatId, {
-        text: formatCard('⚠️ 𝐌𝐔𝐓𝐄 𝐖𝐀𝐑𝐍𝐈𝐍𝐆', [
+        text: formatCard('MUTE WARNING', [
             `${userTag}, you are muted/on timeout.`,
             'Message deleted to keep chat clean.',
             `Strikes : *${nextCount}/${MAX_MUTED_STRIKES}* (Removal at *${MAX_MUTED_STRIKES}*)`
@@ -424,14 +434,14 @@ async function groupJidCommand(sock, chatId, message) {
 
     if (!groupJid.endsWith('@g.us')) {
         return await sock.sendMessage(chatId, {
-            text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in a group.')
+            text: formatError('GROUP ONLY', 'This command can only be used in a group.')
         }, {
             quoted: message
         });
     }
 
     await sock.sendMessage(chatId, {
-        text: formatCard('✅ 𝐆𝐑𝐎𝐔𝐏 𝐉𝐈𝐃', [
+        text: formatCard('GROUP JID', [
             `JID : ${groupJid}`
         ])
     }, {
@@ -557,7 +567,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
             if (buttonId === 'channel') {
                 await sock.sendMessage(chatId, {
-                    text: formatCard('📢 𝐎𝐅𝐅𝐈𝐂𝐈𝐀𝐋 𝐂𝐇𝐀𝐍𝐍𝐄𝐋', [
+                    text: formatCard('OFFICIAL CHANNEL', [
                         'Join our channel for updates.'
                     ])
                 }, { quoted: message });
@@ -567,7 +577,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 return;
             } else if (buttonId === 'support') {
                 await sock.sendMessage(chatId, {
-                    text: formatCard('🔗 𝐒𝐔𝐏𝐏𝐎𝐑𝐓 𝐆𝐑𝐎𝐔𝐏', [
+                    text: formatCard('SUPPORT GROUP', [
                         'https://chat.whatsapp.com/GA4WrOFythU6g3BFVubYM7?mode=wwt'
                     ])
                 }, { quoted: message });
@@ -594,11 +604,11 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         );
 
         if (userMessage.startsWith('.')) {
-            logCommandCard('𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐃𝐈𝐒𝐏𝐀𝐓𝐂𝐇', [
-                `𝐂𝐨𝐦𝐦𝐚𝐧𝐝 : ${userMessage}`,
-                `𝐒𝐜𝐨𝐩𝐞   : ${isGroup ? 'Group' : 'Private'}`,
-                `𝐂𝐡𝐚𝐭    : ${chatId}`,
-                `𝐒𝐞𝐧𝐝𝐞𝐫  : ${senderId}`
+            logCommandCard('COMMAND', [
+                `Command : ${userMessage}`,
+                `Scope   : ${isGroup ? 'Group' : 'Private'}`,
+                `Chat    : ${chatId}`,
+                `Sender  : ${senderId}`
             ]);
         }
 
@@ -610,7 +620,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             if (isBanned(senderId) && !userMessage.startsWith('.unban')) {
                 if (Math.random() < 0.1) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('🚫 𝐁𝐀𝐍𝐍𝐄𝐃', 'You are banned from using the bot. Contact an admin to get unbanned.'),
+                        text: formatError('BANNED', 'You are banned from using the bot. Contact an admin to get unbanned.'),
                         ...channelInfo
                     });
                 }
@@ -733,7 +743,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const pmState = readPmBlockerState();
                 if (pmState.enabled) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('🔒 𝐏𝐌 𝐁𝐋𝐎𝐂𝐊𝐄𝐃', pmState.message || 'Private messages are blocked. Please contact the owner in groups only.')
+                        text: formatError('PM BLOCKED', pmState.message || 'Private messages are blocked. Please contact the owner in groups only.')
                     });
                     await new Promise(r => setTimeout(r, 1500));
                     try { await sock.updateBlockStatus(chatId, 'block'); } catch (e) { }
@@ -779,7 +789,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
             if (!isBotAdmin) {
                 await sock.sendMessage(chatId, {
-                    text: formatError('⚠️ 𝐀𝐃𝐌𝐈𝐍 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Please make the bot an admin to use admin commands.'),
+                    text: formatError('ADMIN REQUIRED', 'Please make the bot an admin to use admin commands.'),
                     ...channelInfo
                 }, { quoted: message });
                 return;
@@ -800,7 +810,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             ) {
                 if (!isSenderAdmin && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('🔒 𝐀𝐃𝐌𝐈𝐍 𝐎𝐍𝐋𝐘', 'Sorry, only group admins can use this command.'),
+                        text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -811,7 +821,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         if (isOwnerCommand) {
             if (!message.key.fromMe && !senderIsOwnerOrSudo) {
                 await sock.sendMessage(chatId, {
-                    text: formatError('🔒 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'This command is only available for the owner or sudo!')
+                    text: formatError('OWNER ONLY', 'This command is only available for the owner or sudo!')
                 }, { quoted: message });
                 return;
             }
@@ -851,7 +861,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await simageCommand(sock, quotedMessage, chatId);
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐒𝐓𝐈𝐂𝐊𝐄𝐑 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Please reply to a sticker with *.simage* to convert it.'),
+                        text: formatError('STICKER REQUIRED', 'Please reply to a sticker with *.simage* to convert it.'),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1046,7 +1056,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const muteDuration = muteArg !== undefined ? parseInt(muteArg, 10) : undefined;
                 if (muteArg !== undefined && (isNaN(muteDuration) || muteDuration <= 0)) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐈𝐍𝐕𝐀𝐋𝐈𝐃 𝐌𝐈𝐍𝐔𝐓𝐄𝐒', 'Please provide a valid number of minutes or use *.mute* with no number.'),
+                        text: formatError('INVALID MINUTES', 'Please provide a valid number of minutes or use *.mute* with no number.'),
                         ...channelInfo
                     }, { quoted: message });
                 } else {
@@ -1062,7 +1072,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.ban'):
                 if (!isGroup && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('🔒 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'Only owner/sudo can use *.ban* in private chat.')
+                        text: formatError('OWNER ONLY', 'Only owner/sudo can use *.ban* in private chat.')
                     }, { quoted: message });
                     break;
                 }
@@ -1072,7 +1082,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.unban'):
                 if (!isGroup && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('🔒 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'Only owner/sudo can use *.unban* in private chat.')
+                        text: formatError('OWNER ONLY', 'Only owner/sudo can use *.unban* in private chat.')
                     }, { quoted: message });
                     break;
                 }
@@ -1120,14 +1130,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.antilink'):
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
                 }
                 if (!isBotAdmin) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐀𝐃𝐌𝐈𝐍 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Please make the bot an admin first.'),
+                        text: formatError('ADMIN REQUIRED', 'Please make the bot an admin first.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1138,14 +1148,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.antitag'):
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
                 }
                 if (!isBotAdmin) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐀𝐃𝐌𝐈𝐍 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Please make the bot an admin first.'),
+                        text: formatError('ADMIN REQUIRED', 'Please make the bot an admin first.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1176,13 +1186,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                         await welcomeCommand(sock, chatId, message);
                     } else {
                         await sock.sendMessage(chatId, {
-                            text: formatError('🔒 𝐀𝐃𝐌𝐈𝐍 𝐎𝐍𝐋𝐘', 'Sorry, only group admins can use this command.'),
+                            text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.'),
                             ...channelInfo
                         }, { quoted: message });
                     }
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1195,13 +1205,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                         await goodbyeCommand(sock, chatId, message);
                     } else {
                         await sock.sendMessage(chatId, {
-                            text: formatError('🔒 𝐀𝐃𝐌𝐈𝐍 𝐎𝐍𝐋𝐘', 'Sorry, only group admins can use this command.'),
+                            text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.'),
                             ...channelInfo
                         }, { quoted: message });
                     }
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1210,7 +1220,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.antibadword'): {
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1218,7 +1228,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const adminStatus = await getCachedGroupAdminStatus();
                 if (!adminStatus.isBotAdmin) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐀𝐃𝐌𝐈𝐍 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Bot must be admin to use this feature.'),
+                        text: formatError('ADMIN REQUIRED', 'Bot must be admin to use this feature.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1230,7 +1240,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.chatbot'): {
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1238,7 +1248,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const chatbotAdminStatus = await getCachedGroupAdminStatus();
                 if (!chatbotAdminStatus.isSenderAdmin && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('🔒 𝐀𝐃𝐌𝐈𝐍 𝐎𝐍𝐋𝐘', 'Only admins or bot owner can use this command.'),
+                        text: formatError('ADMIN ONLY', 'Only admins or bot owner can use this command.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1251,7 +1261,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage === '.groupinfo' || userMessage === '.infogp' || userMessage === '.infogrupo':
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups!'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups!'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1262,7 +1272,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage === '.resetlink' || userMessage === '.revoke' || userMessage === '.anularlink':
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups!'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups!'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1273,7 +1283,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage === '.staff' || userMessage === '.admins' || userMessage === '.listadmin':
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups!'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups!'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1330,7 +1340,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.mode'): {
                 if (!message.key.fromMe && !senderIsOwnerOrSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('🔒 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'Only bot owner can use this command!'),
+                        text: formatError('OWNER ONLY', 'Only bot owner can use this command!'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1340,7 +1350,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 if (!action) {
                     const currentMode = readBotAccessMode().isPublic ? 'public' : 'private';
                     await sock.sendMessage(chatId, {
-                        text: formatCard('⚙️ 𝐁𝐎𝐓 𝐌𝐎𝐃𝐄', [
+                        text: formatCard('BOT MODE', [
                             `Current Mode : *${currentMode}*`,
                             'Usage        : *.mode public/private*',
                             'Public       : Allow everyone to use bot',
@@ -1354,7 +1364,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                 if (action !== 'public' && action !== 'private') {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐈𝐍𝐕𝐀𝐋𝐈𝐃 𝐌𝐎𝐃𝐄', 'Use *.mode public* or *.mode private*.'),
+                        text: formatError('INVALID MODE', 'Use *.mode public* or *.mode private*.'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1363,7 +1373,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 try {
                     writeBotAccessMode(action === 'public');
                     await sock.sendMessage(chatId, {
-                        text: formatCard('✅ 𝐌𝐎𝐃𝐄 𝐔𝐏𝐃𝐀𝐓𝐄𝐃', [
+                        text: formatCard('MODE UPDATED', [
                             `Bot is now in *${action}* mode.`
                         ]),
                         ...channelInfo
@@ -1371,7 +1381,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 } catch (error) {
                     console.error('Error updating access mode:', error);
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐌𝐎𝐃𝐄 𝐄𝐑𝐑𝐎𝐑', 'Failed to update bot access mode.'),
+                        text: formatError('MODE ERROR', 'Failed to update bot access mode.'),
                         ...channelInfo
                     });
                 }
@@ -1381,7 +1391,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.anticall'): {
                 if (!message.key.fromMe && !senderIsOwnerOrSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('🔒 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'Only owner/sudo can use anticall.')
+                        text: formatError('OWNER ONLY', 'Only owner/sudo can use anticall.')
                     }, { quoted: message });
                     break;
                 }
@@ -1621,7 +1631,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await weatherCommand(sock, chatId, message, city);
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐂𝐈𝐓𝐘 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Please specify a city, e.g., *.weather London*.'),
+                        text: formatError('CITY REQUIRED', 'Please specify a city, e.g., *.weather London*.'),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1642,7 +1652,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const position = parseInt(userMessage.split(' ')[1], 10);
                 if (isNaN(position)) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐈𝐍𝐕𝐀𝐋𝐈𝐃 𝐌𝐎𝐕𝐄', 'Please provide a valid position number for Tic-Tac-Toe move.'),
+                        text: formatError('INVALID MOVE', 'Please provide a valid position number for Tic-Tac-Toe move.'),
                         ...channelInfo
                     }, { quoted: message });
                 } else {
@@ -1669,7 +1679,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await guessLetter(sock, chatId, guessedLetter);
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐋𝐄𝐓𝐓𝐄𝐑 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Please guess a letter using *.guess <letter>*.'),
+                        text: formatError('LETTER REQUIRED', 'Please guess a letter using *.guess <letter>*.'),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1686,7 +1696,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await answerTrivia(sock, chatId, answer);
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐀𝐍𝐒𝐖𝐄𝐑 𝐑𝐄𝐐𝐔𝐈𝐑𝐄𝐃', 'Please provide an answer using *.answer <answer>*.'),
+                        text: formatError('ANSWER REQUIRED', 'Please provide an answer using *.answer <answer>*.'),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1745,7 +1755,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage === '.ship':
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐎𝐍𝐋𝐘', 'This command can only be used in groups!'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups!'),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1991,7 +2001,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                     const unknownCmd = userMessage.split(/\s+/)[0];
                     await sock.sendMessage(chatId, {
-                        text: formatCard('❓ 𝐔𝐍𝐊𝐍𝐎𝐖𝐍 𝐂𝐎𝐌𝐌𝐀𝐍𝐃', [
+                        text: formatCard('UNKNOWN COMMAND', [
                             `Command not recognized : *${unknownCmd}*`,
                             'Type *.help* or *.menu* to see the list of commands.',
                             'Want a new command? Use *.reqcmd <idea>*.'
@@ -2022,15 +2032,15 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         }
     } catch (error) {
-        logCommandCard('𝐌𝐄𝐒𝐒𝐀𝐆𝐄 𝐇𝐀𝐍𝐃𝐋𝐄𝐑 𝐄𝐑𝐑𝐎𝐑', [
-            `𝐂𝐡𝐚𝐭   : ${chatId || 'unknown'}`,
-            `𝐑𝐞𝐚𝐬𝐨𝐧 : ${error?.message || error}`
+        logCommandCard('HANDLER ERROR', [
+            `Chat   : ${chatId || 'unknown'}`,
+            `Reason : ${error?.message || error}`
         ], { isError: true });
         if (chatId) {
             try {
                 const detail = String(error?.message || 'Unknown error').slice(0, 120);
                 await sock.sendMessage(chatId, {
-                    text: formatError('❌ 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐄𝐑𝐑𝐎𝐑', `Failed to process command!\nReason: ${detail}`),
+                    text: formatError('COMMAND ERROR', `Failed to process command!\nReason: ${detail}`),
                     ...channelInfo
                 });
             } catch (_) {}
