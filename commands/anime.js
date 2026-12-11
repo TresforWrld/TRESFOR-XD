@@ -98,30 +98,34 @@ function getBrandTitle() {
 }
 
 function formatSimpleCard(lines, headerTag = 'ANIME') {
-    const brand = getBrandTitle();
     const cleanHeader = String(headerTag || 'ANIME').trim().toUpperCase();
-    const body = lines
+    const formattedRows = lines
         .map((line) => {
             if (line === '') return '';
             const sepIndex = line.indexOf(' : ');
             if (sepIndex !== -1) {
-                const key = line.slice(0, sepIndex).trim().padEnd(9, ' ');
+                const key = line.slice(0, sepIndex).trim().padEnd(10, ' ');
                 const val = line.slice(sepIndex + 3).trim();
-                return `  ${key} : ${val}`;
+                return `⊙ ${key} : ${val}`;
             }
-            return `  ${line}`;
+            return `⌬ ${line}`;
         })
-        .join('\n');
+        .filter((part, idx, arr) => !(part === '' && arr[idx - 1] === ''));
 
     return [
-        '+------------------------------------------+',
-        `| ${brand.padEnd(12, ' ')} | ${cleanHeader.padEnd(23, ' ')} |`,
-        '+------------------------------------------+',
-        body,
-        '+------------------------------------------+'
-    ]
-        .filter((part, idx, arr) => !(part === '' && arr[idx - 1] === ''))
-        .join('\n');
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ 🌸㊂ ${cleanHeader}㊂🌸`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        ...formattedRows,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '#anime #subbed #animeani',
+        '✩ Powered by ANIME ANICADE'
+    ].join('\n');
 }
 
 /* ----------------------------- URL building ------------------------------ */
