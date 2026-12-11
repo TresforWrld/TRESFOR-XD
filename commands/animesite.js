@@ -2,8 +2,8 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/animesite.js
- * Description : Sends the Anime Anicade web app link with an anime image
- *               and short description to watch and download anime for free.
+ * Description : Sends the Anime Anicade web app card with an anime image,
+ *               stream/download details, and direct web link.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -21,31 +21,32 @@ function getBrandTitle() {
     return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
 }
 
-function formatSiteCard(lines, headerTag = 'ANIME SITE') {
+function formatAnimeSiteCard() {
     const brand = getBrandTitle();
-    const cleanHeader = String(headerTag || 'ANIME SITE').trim().toUpperCase();
-    const formattedRows = lines
-        .map((line) => {
-            if (line === '') return '';
-            const sepIndex = line.indexOf(' : ');
-            if (sepIndex !== -1) {
-                const key = line.slice(0, sepIndex).trim().padEnd(9, ' ');
-                const val = line.slice(sepIndex + 3).trim();
-                return `  ${key} : ${val}`;
-            }
-            return `  ${line}`;
-        })
-        .join('\n');
-
     return [
-        '+------------------------------------------+',
-        `| ${brand.padEnd(12, ' ')} | ${cleanHeader.padEnd(23, ' ')} |`,
-        '+------------------------------------------+',
-        formattedRows,
-        '+------------------------------------------+'
-    ]
-        .filter((part, idx, arr) => !(part === '' && arr[idx - 1] === ''))
-        .join('\n');
+        '┏━━━━━━━━━━━━━❥❥❥',
+        '┃ 🌸㊂ ANIME ANICADE㊂🌸',
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '⊙ Genres     : ⚔️ #Action,  🧭 #Adventure,  🪄 #Fantasy',
+        '⊙ Status     : ONLINE',
+        '⊙ Source     : ANIME ANICADE',
+        '⊙ Access     : Stream & Download',
+        '⊙ Audio      : Japanese',
+        '⊙ Subtitle   : English',
+        '⊙ Codec      : HEVC | AAC',
+        '⊙ Resolution : 1080p',
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Web App    : ${ANIME_SITE_URL}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Bot By     : ${brand}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '#anime #stream #download #animeani',
+        '✩ Powered by ANIME ANICADE'
+    ].join('\n');
 }
 
 async function fetchAnimeBannerBuffer() {
@@ -67,14 +68,9 @@ async function fetchAnimeBannerBuffer() {
 async function animeSiteCommand(sock, chatId, message) {
     if (!sock || !chatId || !message?.key) return;
 
-    const caption = formatSiteCard([
-        `Site    : ${ANIME_SITE_URL}`,
-        `Info    : Watch and download anime for free.`,
-        `Access  : Stream or save episodes anytime`,
-        `By      : ${getBrandTitle()}`
-    ], 'ANIME ANICADE');
-
+    const caption = formatAnimeSiteCard();
     const imgBuffer = await fetchAnimeBannerBuffer();
+
     if (imgBuffer) {
         await sock.sendMessage(
             chatId,
