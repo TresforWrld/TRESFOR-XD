@@ -17,7 +17,15 @@ const ANIMEANI_HOME = 'https://animeani.web.app';
 const ANIMEANI_BASE = 'https://animeani.web.app/anime';
 const JIKAN_BASE = 'https://api.jikan.moe/v4';
 const ANILIST_BASE = 'https://graphql.anilist.co';
-const MEDIA_DIR = path.join(process.cwd(), 'assests', 'anicademedia');
+
+const CANDIDATE_MEDIA_DIRS = [
+    path.join(process.cwd(), 'assests', 'anicademedia'),
+    path.join(__dirname, '..', 'assests', 'anicademedia'),
+    path.join(process.cwd(), 'assets', 'anicademedia'),
+    path.join(__dirname, '..', 'assets', 'anicademedia')
+];
+
+const MEDIA_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'];
 
 const HTTP_TIMEOUT_MS = 9000;
 const INDEX_TTL_MS = 10 * 60 * 1000;
@@ -46,31 +54,71 @@ function buildAnimeaniUrl(titleEnglish, malId) {
     return `${ANIMEANI_BASE}/${slugify(safeTitle)}-${malId}`;
 }
 
-function getLocalMediaBuffer(filename) {
-    const candidateNames = [filename, filename.toLowerCase(), filename.toUpperCase()];
-    for (const name of candidateNames) {
-        const fullPath = path.join(MEDIA_DIR, name);
+function resolveMediaDirectory() {
+    for (const dir of CANDIDATE_MEDIA_DIRS) {
         try {
-            if (fs.existsSync(fullPath)) {
-                const buf = fs.readFileSync(fullPath);
-                if (buf && buf.length > 0) return buf;
+            if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+                return dir;
             }
         } catch (_) {}
     }
+    return CANDIDATE_MEDIA_DIRS[0];
+}
+
+function readFileIfValid(filePath) {
+    try {
+        if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+            const buf = fs.readFileSync(filePath);
+            if (buf && buf.length > 0) return buf;
+        }
+    } catch (_) {}
+    return null;
+}
+
+function getLocalMediaBuffer(baseName) {
+    const cleanBase = String(baseName || '').trim();
+    if (!cleanBase) return null;
+
+    const dirsToCheck = [
+        resolveMediaDirectory(),
+        ...CANDIDATE_MEDIA_DIRS
+    ];
+    const uniqueDirs = [...new Set(dirsToCheck)];
+    const baseVariants = [...new Set([cleanBase, cleanBase.toLowerCase(), cleanBase.toUpperCase()])];
+
+    for (const dir of uniqueDirs) {
+        for (const base of baseVariants) {
+            for (const ext of MEDIA_EXTENSIONS) {
+                const buf = readFileIfValid(path.join(dir, `${base}${ext}`));
+                if (buf) return buf;
+            }
+            const exactBuf = readFileIfValid(path.join(dir, base));
+            if (exactBuf) return exactBuf;
+        }
+    }
+
     return null;
 }
 
 function getGuideImageBuffer() {
-    return getLocalMediaBuffer('guide.jpg');
+    const buf = getLocalMediaBuffer('guide');
+    if (!buf) {
+        console.warn('[ANIME-INDEX] guide image not found in:', CANDIDATE_MEDIA_DIRS);
+    }
+    return buf;
 }
 
 function getLetterImageBuffer(letter) {
-    const clean = String(letter || '').trim().toLowerCase();
+    const clean = String(letter || '').trim();
     if (!clean) return getGuideImageBuffer();
-    if (clean === '#') {
-        return getLocalMediaBuffer('#.jpg') || getGuideImageBuffer();
+
+    const targetBase = clean === '#' ? '#' : clean.toLowerCase();
+    const buf = getLocalMediaBuffer(targetBase);
+    if (!buf) {
+        console.warn(`[ANIME-INDEX] Letter image for "${clean}" not found in:`, CANDIDATE_MEDIA_DIRS);
+        return getGuideImageBuffer();
     }
-    return getLocalMediaBuffer(`${clean}.jpg`) || getGuideImageBuffer();
+    return buf;
 }
 
 function parseLetterInput(rawInput) {
@@ -104,7 +152,8 @@ function formatIndexCard(letter, entries, prefix = '.') {
         ...nameLines,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        '⌬ Reply with number or anime name for link',
+        `⌬ Reply with number or anime name for link`,
+        `⌬ Next index : ${prefix}index <A-Z or #>`,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         `⌬ Watch More ~ ${ANIMEANI_HOME}`,
@@ -282,7 +331,7 @@ function getActiveIndexSession(chatId) {
     return latest;
 }
 
-async function sendWithOptionalImage(sock, chatId, message, text, imageBuffer) {
+async function sendWithImage(sock, chatId, message, text, imageBuffer) {
     if (imageBuffer) {
         await sock.sendMessage(
             chatId,
@@ -308,7 +357,7 @@ async function animeIndexCommand(sock, chatId, message, rawArg = '') {
             `Numbers : ${prefix}index #`,
             'Reply   : Send number or anime name for link'
         ]);
-        await sendWithOptionalImage(sock, chatId, message, guideCard, getGuideImageBuffer());
+        await sendWithImage(sock, chatId, message, guideCard, getGuideImageBuffer());
         return;
     }
 
@@ -319,13 +368,13 @@ async function animeIndexCommand(sock, chatId, message, rawArg = '') {
             'Status  : No anime titles found right now',
             `Try     : ${prefix}index A or ${prefix}index #`
         ]);
-        await sendWithOptionalImage(sock, chatId, message, errCard, getGuideImageBuffer());
+        await sendWithImage(sock, chatId, message, errCard, getGuideImageBuffer());
         return;
     }
 
     saveIndexSession(chatId, senderId, letter, entries);
     const indexCard = formatIndexCard(letter, entries, prefix);
-    await sendWithOptionalImage(sock, chatId, message, indexCard, getLetterImageBuffer(letter));
+    await sendWithImage(sock, chatId, message, indexCard, getLetterImageBuffer(letter));
 }
 
 function extractReplyText(message) {
@@ -371,7 +420,7 @@ async function handleAnimeIndexReply(sock, chatId, message) {
                 `Range   : 1 to ${session.entries.length}`,
                 'Tip     : Reply with a valid number or anime name'
             ]);
-            await sendWithOptionalImage(sock, chatId, message, errCard, getGuideImageBuffer());
+            await sendWithImage(sock, chatId, message, errCard, getGuideImageBuffer());
             return true;
         }
     }
@@ -389,14 +438,14 @@ async function handleAnimeIndexReply(sock, chatId, message) {
                 `Index   : ${session.letter}`,
                 'Tip     : Reply with the list number or exact anime name'
             ]);
-            await sendWithOptionalImage(sock, chatId, message, errCard, getGuideImageBuffer());
+            await sendWithImage(sock, chatId, message, errCard, getGuideImageBuffer());
             return true;
         }
         return false;
     }
 
     const linkCard = formatAnimeLinkCard(matched);
-    await sendWithOptionalImage(sock, chatId, message, linkCard, getLetterImageBuffer(session.letter));
+    await sendWithImage(sock, chatId, message, linkCard, getLetterImageBuffer(session.letter));
     return true;
 }
 
