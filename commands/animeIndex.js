@@ -1,0 +1,406 @@
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * Creator     : TresforWrld (ANICADE Tech)
+ * File        : commands/animeIndex.js
+ * Description : Lists anime starting with a given letter (A-Z) or numbers (#)
+ *               using local media in assests/anicademedia (<letter>.jpg,
+ *               #.jpg, guide.jpg) and resolves follow-up replies by number
+ *               or anime title to return the Anime Anicade link card.
+ * ============================================================================ */
+
+const fs = require('fs');
+const path = require('path');
+const axios = require('axios');
+const settings = require('../settings');
+
+const ANIMEANI_HOME = 'https://animeani.web.app';
+const ANIMEANI_BASE = 'https://animeani.web.app/anime';
+const JIKAN_BASE = 'https://api.jikan.moe/v4';
+const ANILIST_BASE = 'https://graphql.anilist.co';
+const MEDIA_DIR = path.join(process.cwd(), 'assests', 'anicademedia');
+
+const HTTP_TIMEOUT_MS = 9000;
+const INDEX_TTL_MS = 10 * 60 * 1000;
+const SESSION_TTL_MS = 15 * 60 * 1000;
+
+const indexCache = new Map();
+const indexSessions = new Map();
+
+function getBrandTitle() {
+    const raw = String(settings?.botName || 'TRESFOR-XD').trim();
+    return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
+}
+
+function slugify(text) {
+    return String(text || '')
+        .toLowerCase()
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/['’]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+}
+
+function buildAnimeaniUrl(titleEnglish, malId) {
+    const safeTitle = titleEnglish || 'anime';
+    return `${ANIMEANI_BASE}/${slugify(safeTitle)}-${malId}`;
+}
+
+function getLocalMediaBuffer(filename) {
+    const candidateNames = [filename, filename.toLowerCase(), filename.toUpperCase()];
+    for (const name of candidateNames) {
+        const fullPath = path.join(MEDIA_DIR, name);
+        try {
+            if (fs.existsSync(fullPath)) {
+                const buf = fs.readFileSync(fullPath);
+                if (buf && buf.length > 0) return buf;
+            }
+        } catch (_) {}
+    }
+    return null;
+}
+
+function getGuideImageBuffer() {
+    return getLocalMediaBuffer('guide.jpg');
+}
+
+function getLetterImageBuffer(letter) {
+    const clean = String(letter || '').trim().toLowerCase();
+    if (!clean) return getGuideImageBuffer();
+    if (clean === '#') {
+        return getLocalMediaBuffer('#.jpg') || getGuideImageBuffer();
+    }
+    return getLocalMediaBuffer(`${clean}.jpg`) || getGuideImageBuffer();
+}
+
+function parseLetterInput(rawInput) {
+    const clean = String(rawInput || '').trim();
+    if (!clean) return null;
+    if (/^[a-zA-Z]$/.test(clean)) return clean.toUpperCase();
+    if (clean === '#') return '#';
+    return null;
+}
+
+function startsWithIndexKey(title, key) {
+    const normalized = String(title || '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/^[^A-Za-z0-9]+/, '')
+        .trim();
+    if (!normalized) return false;
+    if (key === '#') {
+        return /^[0-9]/.test(normalized);
+    }
+    return normalized[0].toUpperCase() === key;
+}
+
+function formatIndexCard(letter, entries, prefix = '.') {
+    const nameLines = entries.map((entry, idx) => `⊙ ${idx + 1}. ${entry.title}`);
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ 🌸㊂ ANIME INDEX [ ${letter} ]㊂🌸`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        ...nameLines,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '⌬ Reply with number or anime name for link',
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        `#animeindex #letter${letter === '#' ? 'num' : letter.toLowerCase()} #anime #animeani`,
+        `✩ Powered by ${getBrandTitle()}`
+    ].join('\n');
+}
+
+function formatGuideCard(titleTag, rows) {
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ 🌸㊂ ${titleTag}㊂🌸`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        ...rows.map((r) => `⊙ ${r}`),
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '#animeindex #guide #anime #animeani',
+        `✩ Powered by ${getBrandTitle()}`
+    ].join('\n');
+}
+
+function formatAnimeLinkCard(item) {
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ 🌸㊂ ${item.title}㊂🌸`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '⊙ Source     : ANIME ANICADE',
+        `⊙ Status     : ${item.status || 'N/A'}`,
+        `⊙ Episode    : ${item.episodes ?? 'N/A'}`,
+        '⊙ Audio      : Japanese',
+        '⊙ Subtitle   : English',
+        '⊙ Codec      : HEVC | AAC',
+        '⊙ Resolution : 1080p',
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Link       : ${item.url}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '#anime #subbed #animeani',
+        '✩ Powered by ANIME ANICADE'
+    ].join('\n');
+}
+
+async function fetchIndexEntries(letter) {
+    const cached = indexCache.get(letter);
+    if (cached && Date.now() - cached.savedAt < INDEX_TTL_MS) {
+        return cached.items;
+    }
+
+    const mapped = [];
+    const seenTitles = new Set();
+
+    try {
+        const params = letter === '#'
+            ? { limit: 25, sfw: true, order_by: 'popularity', sort: 'asc' }
+            : { letter: letter.toLowerCase(), limit: 25, sfw: true, order_by: 'popularity', sort: 'asc' };
+
+        const res = await axios.get(`${JIKAN_BASE}/anime`, {
+            params,
+            timeout: HTTP_TIMEOUT_MS,
+            headers: { 'User-Agent': 'TRESFOR-XD/1.0' }
+        });
+
+        const list = Array.isArray(res?.data?.data) ? res.data.data : [];
+        for (const item of list) {
+            const title = item.title_english || item.title || '';
+            if (!title || !item.mal_id) continue;
+            if (!startsWithIndexKey(title, letter)) continue;
+
+            const key = title.toLowerCase();
+            if (seenTitles.has(key)) continue;
+            seenTitles.add(key);
+
+            mapped.push({
+                malId: item.mal_id,
+                title,
+                status: item.airing ? 'AIRING' : (item.status ? String(item.status).toUpperCase() : 'FINISHED'),
+                episodes: item.episodes ?? 'N/A',
+                url: buildAnimeaniUrl(title, item.mal_id)
+            });
+
+            if (mapped.length >= 10) break;
+        }
+    } catch (_) {}
+
+    if (mapped.length === 0) {
+        try {
+            const gql = `
+                query ($perPage: Int) {
+                    Page(page: 1, perPage: $perPage) {
+                        media(type: ANIME, isAdult: false, sort: POPULARITY_DESC) {
+                            idMal
+                            status
+                            episodes
+                            title { english romaji }
+                        }
+                    }
+                }
+            `;
+            const res = await axios.post(
+                ANILIST_BASE,
+                { query: gql, variables: { perPage: 50 } },
+                { timeout: HTTP_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' } }
+            );
+            const list = res?.data?.data?.Page?.media || [];
+            for (const m of list) {
+                const title = m.title?.english || m.title?.romaji || '';
+                if (!title || !m.idMal) continue;
+                if (!startsWithIndexKey(title, letter)) continue;
+
+                const key = title.toLowerCase();
+                if (seenTitles.has(key)) continue;
+                seenTitles.add(key);
+
+                mapped.push({
+                    malId: m.idMal,
+                    title,
+                    status: m.status ? String(m.status).toUpperCase() : 'N/A',
+                    episodes: m.episodes ?? 'N/A',
+                    url: buildAnimeaniUrl(title, m.idMal)
+                });
+
+                if (mapped.length >= 10) break;
+            }
+        } catch (_) {}
+    }
+
+    if (mapped.length > 0) {
+        indexCache.set(letter, { items: mapped, savedAt: Date.now() });
+    }
+    return mapped;
+}
+
+function getSessionKey(chatId, senderId) {
+    const cleanChat = String(chatId || '').trim();
+    const cleanSender = String(senderId || '').split('@')[0].split(':')[0];
+    return `${cleanChat}::${cleanSender}`;
+}
+
+function saveIndexSession(chatId, senderId, letter, entries) {
+    const key = getSessionKey(chatId, senderId);
+    indexSessions.set(key, {
+        letter,
+        entries,
+        updatedAt: Date.now()
+    });
+}
+
+function getActiveIndexSession(chatId) {
+    const cleanChat = String(chatId || '').trim();
+    const now = Date.now();
+    let latest = null;
+
+    for (const [key, session] of indexSessions.entries()) {
+        if (now - session.updatedAt > SESSION_TTL_MS) {
+            indexSessions.delete(key);
+            continue;
+        }
+        if (key.startsWith(`${cleanChat}::`)) {
+            if (!latest || session.updatedAt > latest.updatedAt) {
+                latest = session;
+            }
+        }
+    }
+    return latest;
+}
+
+async function sendWithOptionalImage(sock, chatId, message, text, imageBuffer) {
+    if (imageBuffer) {
+        await sock.sendMessage(
+            chatId,
+            { image: imageBuffer, caption: text },
+            { quoted: message }
+        );
+        return;
+    }
+    await sock.sendMessage(chatId, { text }, { quoted: message });
+}
+
+async function animeIndexCommand(sock, chatId, message, rawArg = '') {
+    if (!sock || !chatId || !message?.key) return;
+
+    const prefix = settings?.prefix || '.';
+    const senderId = message.key.participant || message.key.remoteJid;
+    const letter = parseLetterInput(rawArg);
+
+    if (!letter) {
+        const guideCard = formatGuideCard('INDEX GUIDE', [
+            `Usage   : ${prefix}index <A-Z or #>`,
+            `Example : ${prefix}index A`,
+            `Numbers : ${prefix}index #`,
+            'Reply   : Send number or anime name for link'
+        ]);
+        await sendWithOptionalImage(sock, chatId, message, guideCard, getGuideImageBuffer());
+        return;
+    }
+
+    const entries = await fetchIndexEntries(letter);
+    if (!entries.length) {
+        const errCard = formatGuideCard('INDEX EMPTY', [
+            `Letter  : ${letter}`,
+            'Status  : No anime titles found right now',
+            `Try     : ${prefix}index A or ${prefix}index #`
+        ]);
+        await sendWithOptionalImage(sock, chatId, message, errCard, getGuideImageBuffer());
+        return;
+    }
+
+    saveIndexSession(chatId, senderId, letter, entries);
+    const indexCard = formatIndexCard(letter, entries, prefix);
+    await sendWithOptionalImage(sock, chatId, message, indexCard, getLetterImageBuffer(letter));
+}
+
+function extractReplyText(message) {
+    const m = message?.message || {};
+    return (
+        m.conversation ||
+        m.extendedTextMessage?.text ||
+        m.imageMessage?.caption ||
+        m.videoMessage?.caption ||
+        ''
+    ).trim();
+}
+
+async function handleAnimeIndexReply(sock, chatId, message) {
+    if (!sock || !chatId || !message?.key) return false;
+
+    const replyText = extractReplyText(message);
+    if (!replyText || replyText.startsWith('.')) return false;
+
+    const session = getActiveIndexSession(chatId);
+    if (!session || !Array.isArray(session.entries) || session.entries.length === 0) {
+        return false;
+    }
+
+    const ctxInfo = message.message?.extendedTextMessage?.contextInfo;
+    const quotedText = String(
+        ctxInfo?.quotedMessage?.conversation ||
+        ctxInfo?.quotedMessage?.extendedTextMessage?.text ||
+        ctxInfo?.quotedMessage?.imageMessage?.caption ||
+        ''
+    );
+    const isReplyingToIndexCard = quotedText.includes('ANIME INDEX [');
+
+    let matched = null;
+
+    if (/^\d{1,2}$/.test(replyText)) {
+        const idx = parseInt(replyText, 10) - 1;
+        if (idx >= 0 && idx < session.entries.length) {
+            matched = session.entries[idx];
+        } else if (isReplyingToIndexCard) {
+            const errCard = formatGuideCard('INVALID NUMBER', [
+                `Picked  : ${replyText}`,
+                `Range   : 1 to ${session.entries.length}`,
+                'Tip     : Reply with a valid number or anime name'
+            ]);
+            await sendWithOptionalImage(sock, chatId, message, errCard, getGuideImageBuffer());
+            return true;
+        }
+    }
+
+    if (!matched) {
+        const needle = replyText.toLowerCase().trim();
+        matched = session.entries.find((item) => item.title.toLowerCase() === needle) ||
+            session.entries.find((item) => item.title.toLowerCase().includes(needle));
+    }
+
+    if (!matched) {
+        if (isReplyingToIndexCard) {
+            const errCard = formatGuideCard('NOT IN INDEX', [
+                `Query   : ${replyText}`,
+                `Index   : ${session.letter}`,
+                'Tip     : Reply with the list number or exact anime name'
+            ]);
+            await sendWithOptionalImage(sock, chatId, message, errCard, getGuideImageBuffer());
+            return true;
+        }
+        return false;
+    }
+
+    const linkCard = formatAnimeLinkCard(matched);
+    await sendWithOptionalImage(sock, chatId, message, linkCard, getLetterImageBuffer(session.letter));
+    return true;
+}
+
+module.exports = {
+    animeIndexCommand,
+    handleAnimeIndexReply
+};
