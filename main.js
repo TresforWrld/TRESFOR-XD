@@ -54,7 +54,7 @@ const { autoreadCommand, isAutoreadEnabled, handleAutoread } = require('./comman
 const { sendTresforLinkedNotice, attachTresforLinking } = require('./lib/tresforLink');
 const { reactHourglass, reactCommandDone } = require('./lib/commandReact');
 const { formatCard, formatError } = require('./lib/uiFormat');
-const { attachMiniBotRouter } = require('./lib/miniBotManager');
+const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
 
 // ============================================================================
 // COMMAND & FEATURE IMPORTS
@@ -1977,6 +1977,8 @@ async function handleGroupParticipantUpdate(sock, update) {
         console.error('Error in handleGroupParticipantUpdate:', error);
     }
 }
+
+setMessageHandler(handleMessages);
 
 module.exports = {
     handleMessages,
