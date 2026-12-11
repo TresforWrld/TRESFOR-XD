@@ -2,19 +2,30 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/viewonce.js
- * Description : Unlocks and resends quoted WhatsApp view-once images, videos
- *               and voice notes.
+ * Description : Unlocks and resends quoted WhatsApp view-once images, videos,
+ *               and voice notes with disk caching (6h TTL).
  * ============================================================================ */
 
 const fs = require('fs');
 const path = require('path');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
-const { formatCard, formatError } = require('../lib/uiFormat');
 
 const CACHE_DIR = path.join(process.cwd(), 'data', 'viewonce_cache');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
-const SWEEP_EVERY_MS = 15 * 60 * 1000;
+
+function formatBanner(lines) {
+    const body = lines.map((line) => `✩ ${line}`).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+┗━━━━━━━━━━━━━❥❥❥
+
+${body}
+
+🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
+`.trim();
+}
 
 function unwrapContent(content) {
     let current = content;
@@ -39,10 +50,6 @@ function unwrapContent(content) {
             current = current.deviceSentMessage.message;
         } else if (current.documentWithCaptionMessage?.message) {
             current = current.documentWithCaptionMessage.message;
-        } else if (current.editedMessage?.message) {
-            current = current.editedMessage.message;
-        } else if (current.associatedChildMessage?.message) {
-            current = current.associatedChildMessage.message;
         } else {
             break;
         }
@@ -60,9 +67,7 @@ function normalizeMediaKey(mediaKey) {
         return buf.length ? buf : null;
     }
     if (typeof mediaKey === 'object') {
-        if (Array.isArray(mediaKey.data)) {
-            return Buffer.from(mediaKey.data);
-        }
+        if (Array.isArray(mediaKey.data)) return Buffer.from(mediaKey.data);
         const numericKeys = Object.keys(mediaKey)
             .filter((k) => /^\d+$/.test(k))
             .sort((a, b) => Number(a) - Number(b));
@@ -84,15 +89,9 @@ function sanitizeMediaMsg(rawMsg) {
 
 function getMedia(content) {
     if (!content || typeof content !== 'object') return null;
-    if (content.imageMessage) {
-        return { type: 'image', msg: sanitizeMediaMsg(content.imageMessage) };
-    }
-    if (content.videoMessage) {
-        return { type: 'video', msg: sanitizeMediaMsg(content.videoMessage) };
-    }
-    if (content.audioMessage) {
-        return { type: 'audio', msg: sanitizeMediaMsg(content.audioMessage) };
-    }
+    if (content.imageMessage) return { type: 'image', msg: sanitizeMediaMsg(content.imageMessage) };
+    if (content.videoMessage) return { type: 'video', msg: sanitizeMediaMsg(content.videoMessage) };
+    if (content.audioMessage) return { type: 'audio', msg: sanitizeMediaMsg(content.audioMessage) };
     return null;
 }
 
@@ -109,25 +108,15 @@ function isViewOnceMedia(media, wrapped) {
 function getReplyContext(message) {
     const { content } = unwrapContent(message?.message);
     if (!content) return null;
-
     if (content.extendedTextMessage?.contextInfo?.quotedMessage) {
         return content.extendedTextMessage.contextInfo;
     }
-
     for (const value of Object.values(content)) {
         if (value && typeof value === 'object' && value.contextInfo?.quotedMessage) {
             return value.contextInfo;
         }
     }
     return null;
-}
-
-function normalizeJid(jid) {
-    return String(jid || '').replace(/:\d+@/, '@').trim();
-}
-
-function ensureCacheDir() {
-    if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
 }
 
 function safeId(id) {
@@ -146,7 +135,7 @@ function cachePaths(id) {
 function saveToDiskCache(id, item) {
     const p = cachePaths(id);
     if (!p || !item?.buffer?.length) return;
-    ensureCacheDir();
+    if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
     fs.writeFileSync(p.bin, item.buffer);
     fs.writeFileSync(
         p.meta,
@@ -165,6 +154,7 @@ function loadCached(id) {
         const p = cachePaths(id);
         if (!p || !fs.existsSync(p.meta) || !fs.existsSync(p.bin)) return null;
         const meta = JSON.parse(fs.readFileSync(p.meta, 'utf8'));
+        if (!meta.savedAt || Date.now() - meta.savedAt > CACHE_TTL_MS) return null;
         const buffer = fs.readFileSync(p.bin);
         if (!buffer || !buffer.length) return null;
         return { ...meta, buffer };
@@ -172,23 +162,6 @@ function loadCached(id) {
         return null;
     }
 }
-
-function sweepCache() {
-    try {
-        if (!fs.existsSync(CACHE_DIR)) return;
-        const now = Date.now();
-        for (const file of fs.readdirSync(CACHE_DIR)) {
-            const full = path.join(CACHE_DIR, file);
-            try {
-                if (now - fs.statSync(full).mtimeMs > CACHE_TTL_MS) fs.unlinkSync(full);
-            } catch (_) {}
-        }
-    } catch (_) {}
-}
-
-const sweeper = setInterval(sweepCache, SWEEP_EVERY_MS);
-if (typeof sweeper.unref === 'function') sweeper.unref();
-sweepCache();
 
 async function streamToBuffer(stream) {
     const chunks = [];
@@ -204,47 +177,18 @@ async function streamToBuffer(stream) {
     return buffer;
 }
 
-function canDownload(msg) {
-    const key = normalizeMediaKey(msg?.mediaKey);
-    return Boolean(
-        msg &&
-        key &&
-        key.length > 0 &&
-        ((typeof msg.url === 'string' && msg.url.trim().length > 0) ||
-         (typeof msg.directPath === 'string' && msg.directPath.trim().length > 0))
-    );
-}
-
 async function downloadMedia(media) {
-    if (!canDownload(media?.msg)) {
-        throw new Error('Missing mediaKey, url, or directPath');
-    }
-    const cleanMsg = sanitizeMediaMsg(media.msg);
+    const cleanMsg = sanitizeMediaMsg(media?.msg);
+    if (!cleanMsg) throw new Error('Missing media message');
     const stream = await downloadContentFromMessage(cleanMsg, media.type);
     return streamToBuffer(stream);
-}
-
-const inFlight = new Map();
-const placeholderIds = new Set();
-
-function notePlaceholder(id) {
-    if (!id) return;
-    placeholderIds.add(id);
-    if (placeholderIds.size > 500) placeholderIds.delete(placeholderIds.values().next().value);
 }
 
 async function cacheViewOnce(message) {
     try {
         const id = message?.key?.id;
         const root = message?.message;
-        if (!id) return false;
-
-        if (!root) {
-            if (message?.messageStubType !== undefined) {
-                console.log(`[VV-STUB] id=${id} stub=${message.messageStubType} chat=${message?.key?.remoteJid}`);
-            }
-            return false;
-        }
+        if (!id || !root) return false;
 
         const { content, viewOnce } = unwrapContent(root);
         const media = getMedia(content);
@@ -254,126 +198,37 @@ async function cacheViewOnce(message) {
             media?.msg?.contextInfo?.isViewOnce ||
             media?.msg?.isViewOnce
         );
-
-        if (isVO || media) {
-            const hasKey = Boolean(normalizeMediaKey(media?.msg?.mediaKey)?.length);
-            const hasUrl = typeof media?.msg?.url === 'string' && media.msg.url.trim().length > 0;
-            const hasPath = typeof media?.msg?.directPath === 'string' && media.msg.directPath.trim().length > 0;
-            console.log(
-                `[VV-MSG] id=${id} type=${media?.type || 'none'} vo=${isVO} hasKey=${hasKey} hasUrl=${hasUrl} hasPath=${hasPath} keys=${Object.keys(content || {}).join(',')}`
-            );
-        }
-
         if (!media || !isVO) return false;
-        if (!canDownload(media.msg)) return false;
 
         const p = cachePaths(id);
         if (!p) return false;
-        if (fs.existsSync(p.meta) && fs.existsSync(p.bin)) return true;
-
-        if (inFlight.has(id)) {
-            return await inFlight.get(id);
-        }
-
-        const task = (async () => {
-            try {
-                const buffer = await downloadMedia(media);
-                const payload = {
-                    type: media.type,
-                    mimetype: media.msg.mimetype || null,
-                    caption: media.msg.caption || '',
-                    ptt: Boolean(media.msg.ptt),
-                    buffer
-                };
-                saveToDiskCache(id, payload);
-                console.log(`[VV-CACHED] id=${id} bytes=${buffer.length}`);
-                return true;
-            } catch (dlErr) {
-                console.warn(`[VV-ERR] id=${id} cache download failed:`, dlErr?.message || dlErr);
-                return false;
-            } finally {
-                inFlight.delete(id);
-            }
-        })();
-
-        inFlight.set(id, task);
-        return await task;
-    } catch (err) {
-        console.warn('[VV-ERR] cacheViewOnce:', err?.message || err);
-        return false;
-    }
-}
-
-function findStoredMessageById(store, chatId, stanzaId) {
-    if (!store || !stanzaId) return null;
-
-    const candidateJids = [chatId, normalizeJid(chatId)].filter(Boolean);
-    if (typeof store.loadMessage === 'function') {
-        for (const jid of candidateJids) {
-            try {
-                const res = store.loadMessage(jid, stanzaId);
-                if (res?.message) return res;
-            } catch (_) {}
-        }
-    }
-
-    const bucket = store.messages;
-    if (bucket && typeof bucket === 'object') {
-        const entries = bucket instanceof Map ? Array.from(bucket.entries()) : Object.entries(bucket);
-        for (const [, chatMsgs] of entries) {
-            if (!chatMsgs) continue;
-            const list = chatMsgs instanceof Map
-                ? Array.from(chatMsgs.values())
-                : (Array.isArray(chatMsgs) ? chatMsgs : Object.values(chatMsgs));
-            for (const item of list) {
-                if (item?.key?.id === stanzaId && item?.message) {
-                    return item;
-                }
-            }
-        }
-    }
-
-    return null;
-}
-
-async function loadFromStore(chatId, stanzaId) {
-    try {
-        if (!stanzaId) return null;
-        const store = require('../lib/lightweight_store');
-        const stored = await findStoredMessageById(store, chatId, stanzaId);
-        if (!stored?.message) return null;
-
-        const { content } = unwrapContent(stored.message);
-        const media = getMedia(content);
-        if (!media || !canDownload(media.msg)) return null;
+        if (loadCached(id)) return true;
 
         const buffer = await downloadMedia(media);
-        const item = {
+        saveToDiskCache(id, {
             type: media.type,
-            buffer,
-            mimetype: media.msg.mimetype,
-            caption: media.msg.caption,
-            ptt: media.msg.ptt
-        };
-        saveToDiskCache(stanzaId, item);
-        return item;
-    } catch (err) {
-        console.warn(`[VV-ERR] store lookup ${stanzaId}:`, err?.message || err);
-        return null;
+            mimetype: media.msg.mimetype || null,
+            caption: media.msg.caption || '',
+            ptt: Boolean(media.msg.ptt),
+            buffer
+        });
+        return true;
+    } catch (_) {
+        return false;
     }
 }
 
 async function sendUnlocked(sock, chatId, message, item) {
     const { type, buffer, mimetype, caption, ptt } = item;
-
     if (type === 'image') {
         await sock.sendMessage(
             chatId,
             {
                 image: buffer,
                 mimetype: mimetype || 'image/jpeg',
-                caption: formatCard('View-Once Image Unlocked', [
-                    ...(caption ? [`Caption : ${caption}`] : ['Status : Unlocked'])
+                caption: formatBanner([
+                    '𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐈𝐦𝐚𝐠𝐞 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝',
+                    ...(caption ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${caption}`] : [])
                 ])
             },
             { quoted: message }
@@ -384,8 +239,9 @@ async function sendUnlocked(sock, chatId, message, item) {
             {
                 video: buffer,
                 mimetype: mimetype || 'video/mp4',
-                caption: formatCard('View-Once Video Unlocked', [
-                    ...(caption ? [`Caption : ${caption}`] : ['Status : Unlocked'])
+                caption: formatBanner([
+                    '𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐕𝐢𝐝𝐞𝐨 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝',
+                    ...(caption ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${caption}`] : [])
                 ])
             },
             { quoted: message }
@@ -406,68 +262,56 @@ async function sendUnlocked(sock, chatId, message, item) {
 async function viewonceCommand(sock, chatId, message) {
     if (!sock || !chatId || !message?.key) return;
 
-    const sendErr = (title, msg) =>
-        sock.sendMessage(chatId, { text: formatError(title, msg) }, { quoted: message });
-
     try {
         const ctx = getReplyContext(message);
         if (!ctx?.quotedMessage) {
-            await sendErr('View-Once', 'Reply to a view-once image, video, or audio message with .vv.');
+            await sock.sendMessage(
+                chatId,
+                { text: formatBanner(['❌ 𝐏𝐥𝐞𝐚𝐬𝐞 𝐫𝐞𝐩𝐥𝐲 𝐭𝐨 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']) },
+                { quoted: message }
+            );
             return;
         }
 
         const targetId = ctx.stanzaId;
         const cached = targetId ? loadCached(targetId) : null;
-        const hasCacheFile = Boolean(cached);
-
-        console.log(`[VV-CMD] targetId=${targetId || 'none'} cached=${hasCacheFile} chatId=${chatId}`);
-
         if (cached) {
             await sendUnlocked(sock, chatId, message, cached);
             return;
         }
 
-        if (targetId) {
-            const fromStore = await loadFromStore(chatId, targetId);
-            if (fromStore) {
-                await sendUnlocked(sock, chatId, message, fromStore);
-                return;
-            }
-        }
-
         const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
         const media = getMedia(content);
-        if (media && canDownload(media.msg)) {
-            const buffer = await downloadMedia(media);
-            const item = {
-                type: media.type,
-                buffer,
-                mimetype: media.msg.mimetype,
-                caption: media.msg.caption,
-                ptt: media.msg.ptt
-            };
-            if (targetId) saveToDiskCache(targetId, item);
-            await sendUnlocked(sock, chatId, message, item);
-            return;
-        }
-
         if (!media || !isViewOnceMedia(media, viewOnce)) {
-            await sendErr('View-Once', 'That message is not a view-once image, video, or audio.');
+            await sock.sendMessage(
+                chatId,
+                { text: formatBanner(['❌ 𝐓𝐡𝐚𝐭 𝐦𝐞𝐬𝐬𝐚𝐠𝐞 𝐢𝐬 𝐧𝐨𝐭 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']) },
+                { quoted: message }
+            );
             return;
         }
 
-        await sendErr(
-            'View-Once Unavailable',
-            'Media was not cached on arrival and WhatsApp did not include download URLs/keys in the reply.'
-        );
-    } catch (err) {
-        console.error('[VV-ERR] command:', err?.stack || err?.message || err);
+        const buffer = await downloadMedia(media);
+        const item = {
+            type: media.type,
+            buffer,
+            mimetype: media.msg.mimetype || null,
+            caption: media.msg.caption || '',
+            ptt: Boolean(media.msg.ptt)
+        };
+        if (targetId) saveToDiskCache(targetId, item);
+        await sendUnlocked(sock, chatId, message, item);
+    } catch (error) {
+        console.error('[VIEWONCE] Error:', error?.message || error);
         try {
-            await sendErr('View-Once Error', err?.message || 'Failed to unlock view-once media.');
+            await sock.sendMessage(
+                chatId,
+                { text: formatBanner(['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐮𝐧𝐥𝐨𝐜𝐤 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐝𝐢𝐚.']) },
+                { quoted: message }
+            );
         } catch (_) {}
     }
 }
 
 module.exports = viewonceCommand;
 module.exports.cacheViewOnce = cacheViewOnce;
-module.exports.notePlaceholder = notePlaceholder;
