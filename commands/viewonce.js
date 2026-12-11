@@ -4,24 +4,15 @@
  * File        : commands/viewonce.js
  * Description : Unlocks and resends quoted WhatsApp view-once images, videos
  *               and voice notes.
- *
- * WHY THE OLD VERSION FAILED
- *   When someone replies to a view-once message, WhatsApp no longer copies the
- *   media key into the quoted message, so the quote can't be downloaded. The
- *   only reliable way is to grab the media the moment the view-once message
- *   ARRIVES. This file therefore exports `cacheViewOnce(message)`; call it for
- *   every incoming message (see the hook at the bottom of this file). The
- *   command then looks the media up by the quoted message id.
  * ============================================================================ */
 
 const fs = require('fs');
 const path = require('path');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 
-// Kept in data/ (not tmp/) because many bots auto-clean tmp/ and would wipe saved media
 const CACHE_DIR = path.join(process.cwd(), 'data', 'viewonce_cache');
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;      // keep unlocked media for 6 hours
-const MAX_MEDIA_BYTES = 64 * 1024 * 1024;     // skip anything bigger than 64 MB
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 const SWEEP_EVERY_MS = 15 * 60 * 1000;
 
 /* -------------------------------- Banner --------------------------------- */
@@ -41,7 +32,6 @@ ${body}
 
 /* ------------------------- Message unwrapping ---------------------------- */
 
-// Peels every wrapper WhatsApp/Baileys may put around the real content.
 function unwrapContent(content) {
     let current = content;
     let viewOnce = false;
@@ -86,7 +76,6 @@ function normalizeMediaKey(mediaKey) {
         return buf.length ? buf : null;
     }
     if (typeof mediaKey === 'object') {
-        // Handles serialized objects like { '0': 12, '1': 34, ... } or { data: [...] }
         if (Array.isArray(mediaKey.data)) {
             return Buffer.from(mediaKey.data);
         }
@@ -133,7 +122,6 @@ function isViewOnceMedia(media, wrapped) {
     );
 }
 
-// Finds the reply's contextInfo (the part that points at the quoted message).
 function getReplyContext(message) {
     const { content } = unwrapContent(message?.message);
     if (!content) return null;
@@ -232,19 +220,11 @@ async function downloadMedia(media) {
     return streamToBuffer(stream);
 }
 
-/**
- * Call this for EVERY incoming message. If it is a view-once image/video/voice
- * note, the media is downloaded right away and stored so `.viewonce` can send
- * it later. Safe to call without awaiting; it never throws.
- */
-let hookLogged = false;
-const DEBUG_LOG_ALL_MEDIA = false;
+/* ------------------------------ Caching hook ----------------------------- */
 
-// Prevents the same message being downloaded twice when two hooks see it at once
 const inFlight = new Set();
-
-// Ids of messages WhatsApp delivered to this bot as empty placeholders (no media at all)
 const placeholderIds = new Set();
+
 function notePlaceholder(id) {
     if (!id) return;
     placeholderIds.add(id);
@@ -253,44 +233,20 @@ function notePlaceholder(id) {
 
 async function cacheViewOnce(message) {
     try {
-        if (!hookLogged) {
-            hookLogged = true;
-            console.log('[VIEWONCE] Hook active: watching incoming messages for view-once media');
-        }
-
         const id = message?.key?.id;
         const root = message?.message;
         if (!id || !root) return false;
 
         const { content, viewOnce } = unwrapContent(root);
         const media = getMedia(content);
-        if (DEBUG_LOG_ALL_MEDIA && media) {
-            console.log(
-                `[VIEWONCE] Incoming ${media.type} ${id}: viewOnceFlag=${Boolean(media.msg.viewOnce)} wrapped=${viewOnce} hasKey=${Boolean(normalizeMediaKey(media.msg.mediaKey))} hasUrl=${Boolean(media.msg.url)} hasPath=${Boolean(media.msg.directPath)} top=${Object.keys(root).join(',')}`
-            );
-        }
-
-        if (!media || !isViewOnceMedia(media, viewOnce)) {
-            if (/viewonce/i.test(JSON.stringify(Object.keys(root)))) {
-                console.log(
-                    `[VIEWONCE] Unrecognised view-once layout in ${id}: top=${Object.keys(root).join(',')} inner=${Object.keys(content || {}).join(',')}`
-                );
-            }
-            return false;
-        }
-
-        if (!canDownload(media.msg)) {
-            console.log(
-                `[VIEWONCE] Saw view-once ${media.type} ${id} but it lacks valid mediaKey/url/directPath, cannot save it`
-            );
-            return false;
-        }
+        if (!media || !isViewOnceMedia(media, viewOnce)) return false;
+        if (!canDownload(media.msg)) return false;
 
         const p = cachePaths(id);
         if (!p) return false;
         ensureCacheDir();
-        if (fs.existsSync(p.meta) && fs.existsSync(p.bin)) return true; // already saved
-        if (inFlight.has(id)) return true; // another hook is already saving it
+        if (fs.existsSync(p.meta) && fs.existsSync(p.bin)) return true;
+        if (inFlight.has(id)) return true;
         inFlight.add(id);
 
         let buffer;
@@ -311,10 +267,8 @@ async function cacheViewOnce(message) {
                 savedAt: Date.now()
             })
         );
-        console.log(`[VIEWONCE] Saved view-once ${media.type} ${id} (${Math.round(buffer.length / 1024)} KB)`);
         return true;
-    } catch (err) {
-        console.error('[VIEWONCE] Cache failed:', err?.message || err);
+    } catch (_) {
         return false;
     }
 }
@@ -342,8 +296,7 @@ async function loadFromStore(chatId, stanzaId) {
             caption: media.msg.caption,
             ptt: media.msg.ptt
         };
-    } catch (err) {
-        console.log('[VIEWONCE] Store lookup failed:', err?.message || err);
+    } catch (_) {
         return null;
     }
 }
@@ -409,21 +362,35 @@ async function viewonceCommand(sock, chatId, message) {
 
         const targetId = ctx.stanzaId;
 
-        // 1. Preferred: media saved when the view-once message first arrived
+        // 1. Disk cache
         const cached = targetId ? loadCached(targetId) : null;
         if (cached) {
             await sendUnlocked(sock, chatId, message, cached);
             return;
         }
 
-        // 2. Bot message store fallback
+        // 2. Message store fallback
         if (targetId) {
             const fromStore = await loadFromStore(chatId, targetId);
             if (fromStore) {
-                console.log(`[VIEWONCE] Recovered ${targetId} from the message store`);
                 await sendUnlocked(sock, chatId, message, fromStore);
                 return;
             }
+        }
+
+        // 3. Quoted message fallback (try downloading even if not cached)
+        const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
+        const media = getMedia(content);
+        if (media && canDownload(media.msg)) {
+            const buffer = await downloadMedia(media);
+            await sendUnlocked(sock, chatId, message, {
+                type: media.type,
+                buffer,
+                mimetype: media.msg.mimetype,
+                caption: media.msg.caption,
+                ptt: media.msg.ptt
+            });
+            return;
         }
 
         if (targetId && placeholderIds.has(targetId)) {
@@ -434,55 +401,19 @@ async function viewonceCommand(sock, chatId, message) {
             return;
         }
 
-        let savedCount = 0;
-        try {
-            savedCount = fs.existsSync(CACHE_DIR)
-                ? fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith('.json')).length
-                : 0;
-        } catch (_) {}
-        console.log(`[VIEWONCE] No saved copy for ${targetId} (${savedCount} view-once item(s) saved so far)`);
-
-        // 3. Fallback: try the quoted copy (works only if WhatsApp kept the key)
-        const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
-        const media = getMedia(content);
-        console.log(
-            `[VIEWONCE] Quoted layout: top=${Object.keys(ctx.quotedMessage).join(',')} wrapped=${viewOnce} media=${media ? media.type : 'none'} hasKey=${Boolean(normalizeMediaKey(media?.msg?.mediaKey))} hasUrl=${Boolean(media?.msg?.url)} hasPath=${Boolean(media?.msg?.directPath)}`
-        );
-
         if (!media || !isViewOnceMedia(media, viewOnce)) {
             await reply(['❌ 𝐓𝐡𝐚𝐭 𝐢𝐬𝐧’𝐭 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']);
             return;
         }
 
-        if (canDownload(media.msg)) {
-            try {
-                const buffer = await downloadMedia(media);
-                await sendUnlocked(sock, chatId, message, {
-                    type: media.type,
-                    buffer,
-                    mimetype: media.msg.mimetype,
-                    caption: media.msg.caption,
-                    ptt: media.msg.ptt
-                });
-                return;
-            } catch (err) {
-                console.error('[VIEWONCE] Quoted download failed:', err?.message || err);
-            }
-        }
-
         await reply([
             '⚠️ 𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐮𝐧𝐥𝐨𝐜𝐤 𝐭𝐡𝐢𝐬 𝐨𝐧𝐞.',
-            savedCount === 0
-                ? '𝐍𝐨𝐭𝐡𝐢𝐧𝐠 𝐢𝐬 𝐛𝐞𝐢𝐧𝐠 𝐬𝐚𝐯𝐞𝐝 𝐲𝐞𝐭: 𝐜𝐡𝐞𝐜𝐤 𝐭𝐡𝐚𝐭 𝐜𝐚𝐜𝐡𝐞𝐕𝐢𝐞𝐰𝐎𝐧𝐜𝐞 𝐢𝐬 𝐡𝐨𝐨𝐤𝐞𝐝 𝐢𝐧𝐭𝐨 𝐦𝐚𝐢𝐧.𝐣𝐬.'
-                : '𝐓𝐡𝐞 𝐛𝐨𝐭 𝐝𝐢𝐝 𝐧𝐨𝐭 𝐬𝐞𝐞 𝐭𝐡𝐢𝐬 𝐨𝐧𝐞 𝐚𝐫𝐫𝐢𝐯𝐞 (𝐨𝐟𝐟𝐥𝐢𝐧𝐞 𝐨𝐫 𝐬𝐞𝐧𝐭 𝐛𝐞𝐟𝐨𝐫𝐞 𝐭𝐡𝐞 𝐟𝐢𝐱). 𝐓𝐫𝐲 𝐚 𝐧𝐞𝐰 𝐨𝐧𝐞.'
+            '𝐓𝐡𝐞 𝐛𝐨𝐭 𝐝𝐢𝐝 𝐧𝐨𝐭 𝐫𝐞𝐜𝐞𝐢𝐯𝐞 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐚𝐛𝐥𝐞 𝐦𝐞𝐝𝐢𝐚 𝐝𝐚𝐭𝐚 𝐟𝐨𝐫 𝐭𝐡𝐢𝐬 𝐦𝐞𝐬𝐬𝐚𝐠𝐞.'
         ]);
-    } catch (error) {
-        console.error('[VIEWONCE] Error:', error?.message || error);
+    } catch (_) {
         try {
             await reply(['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐮𝐧𝐥𝐨𝐜𝐤 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐝𝐢𝐚.']);
-        } catch (sendErr) {
-            console.error('[VIEWONCE] Failed to send error banner:', sendErr?.message || sendErr);
-        }
+        } catch (_) {}
     }
 }
 
