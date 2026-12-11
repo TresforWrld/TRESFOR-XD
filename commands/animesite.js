@@ -2,14 +2,24 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/animesite.js
- * Description : Sends the Anime Anicade web app card with an anime image,
- *               stream/download details, and direct web link.
+ * Description : Sends the Anime Anicade web app card with local guide.jpg or
+ *               fallback anime image, stream/download details, and direct web link.
  * ============================================================================ */
 
+const fs = require('fs');
+const path = require('path');
 const axios = require('axios');
 const settings = require('../settings');
 
 const ANIME_SITE_URL = 'https://animeani.web.app';
+const CANDIDATE_MEDIA_DIRS = [
+    path.join(process.cwd(), 'assests', 'anicademedia'),
+    path.join(__dirname, '..', 'assests', 'anicademedia'),
+    path.join(process.cwd(), 'assets', 'anicademedia'),
+    path.join(__dirname, '..', 'assets', 'anicademedia')
+];
+const MEDIA_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'];
+
 const FALLBACK_ANIME_IMAGES = [
     'https://img.magnific.com/free-photo/anime-moon-landscape_23-2151645871.jpg?semt=ais_hybrid&w=740&q=80',
     'https://cdn.myanimelist.net/images/anime/10/47347l.jpg',
@@ -19,6 +29,31 @@ const FALLBACK_ANIME_IMAGES = [
 function getBrandTitle() {
     const raw = String(settings?.botName || 'TRESFOR-XD').trim();
     return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
+}
+
+function readFileIfValid(filePath) {
+    try {
+        if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+            const buf = fs.readFileSync(filePath);
+            if (buf && buf.length > 0) return buf;
+        }
+    } catch (_) {}
+    return null;
+}
+
+function getGuideMediaBuffer() {
+    const baseVariants = ['guide', 'GUIDE'];
+    for (const dir of CANDIDATE_MEDIA_DIRS) {
+        for (const base of baseVariants) {
+            for (const ext of MEDIA_EXTENSIONS) {
+                const buf = readFileIfValid(path.join(dir, `${base}${ext}`));
+                if (buf) return buf;
+            }
+            const exactBuf = readFileIfValid(path.join(dir, base));
+            if (exactBuf) return exactBuf;
+        }
+    }
+    return null;
 }
 
 function formatAnimeSiteCard() {
@@ -50,6 +85,9 @@ function formatAnimeSiteCard() {
 }
 
 async function fetchAnimeBannerBuffer() {
+    const localGuide = getGuideMediaBuffer();
+    if (localGuide) return localGuide;
+
     for (const url of FALLBACK_ANIME_IMAGES) {
         try {
             const res = await axios.get(url, {
