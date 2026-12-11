@@ -33,7 +33,7 @@ const { smsg } = require('./lib/myfunc');
 const store = require('./lib/lightweight_store');
 const settings = require('./settings');
 const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotManager');
-const { cacheViewOnce } = require('./commands/viewonce');
+const { cacheViewOnce, notePlaceholder } = require('./commands/viewonce');
 
 let miniSessionsRestored = false;
 let isReconnecting = false;
@@ -130,6 +130,7 @@ function logViewOnceDiagnostics(type, m) {
         if (!m.message) {
             const stub = m.messageStubType;
             if (stub === undefined || stub === 2) {
+                notePlaceholder(m.key.id);
                 console.log(
                     `[VIEWONCE][RAW] ${type} ${m.key.id} arrived WITHOUT content ` +
                     `(stub=${stub}, params=${JSON.stringify(m.messageStubParameters || [])}). ` +
