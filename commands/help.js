@@ -3,9 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/help.js
  * Description : Displays the TRESFOR-XD command menu with live active command
- *               count, ordered 2-word max category sections, 1-month New
- *               Commands window placed at the bottom (with last-added fallback),
- *               and a helper to list New Commands on demand.
+ *               count, alphabetically sorted sections and commands per section,
+ *               a section list command, and a 1-month New Commands section.
  * ============================================================================ */
 
 const settings = require('../settings');
@@ -13,9 +12,9 @@ const fs = require('fs');
 const path = require('path');
 
 const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
-const TODAY_ADDED_AT = '2026-12-10T00:00:00Z';
+const TODAY_ADDED_AT = '2026-12-11T00:00:00Z';
 
-function getMenuSections(prefix) {
+function getRawMenuSections(prefix) {
     return [
         {
             title: '🌐 CORE INFO',
@@ -23,10 +22,11 @@ function getMenuSections(prefix) {
                 { cmd: `${prefix}help` },
                 { cmd: `${prefix}menu` },
                 { cmd: `${prefix}newcmds`, addedAt: '2026-12-09T19:28:00Z' },
-                { cmd: `${prefix}progresscmds`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}pacecmds`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}reqcmd <idea>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}cmdreqs [clear]`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}progresscmds`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}pacecmds`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}reqcmd <idea>`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}cmdreqs [clear]`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}sections`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}info`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}ping` },
                 { cmd: `${prefix}alive` },
@@ -43,7 +43,7 @@ function getMenuSections(prefix) {
             title: '👮 GROUP ADMIN',
             commands: [
                 { cmd: `${prefix}add <number/@user>`, addedAt: '2026-12-09T00:00:00Z' },
-                { cmd: `${prefix}antigroupmention <on/off/kick>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}antigroupmention <on/off/kick>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}save [phone/@user/latest/list]`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}savestatus [phone/@user/latest/list]`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}history <on/off>`, addedAt: '2026-12-09T19:28:00Z' },
@@ -85,7 +85,7 @@ function getMenuSections(prefix) {
         {
             title: '🔐 OWNER CONTROLS',
             commands: [
-                { cmd: `${prefix}tostatus [text/media]`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}tostatus [text/media]`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}broadcast [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}bc [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}mode <public/private>` },
@@ -124,18 +124,19 @@ function getMenuSections(prefix) {
         {
             title: '🎓 UNIVERSITY',
             commands: [
-                { cmd: `${prefix}define <word>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}docfind <topic> [pdf|doc|md]`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}cite <auth|yr|title|src>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}outline <topic>`, addedAt: TODAY_ADDED_AT }
+                { cmd: `${prefix}define <word>`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}docfind <topic> [pdf|doc|md]`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}cite <auth|yr|title|src>`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}outline <topic>`, addedAt: '2026-12-10T00:00:00Z' }
             ]
         },
         {
             title: '🛠️ USEFUL TOOLS',
             commands: [
-                { cmd: `${prefix}anicade`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}anime <title>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}animeani <title>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}anicade`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}anime <title>`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}animeani <title>`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}animesite`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}qr <text>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}shorten <link>`, addedAt: '2026-12-09T00:00:00Z' },
@@ -162,8 +163,8 @@ function getMenuSections(prefix) {
         {
             title: '📥 MEDIA DOWNLOADS',
             commands: [
-                { cmd: `${prefix}movie <title>`, addedAt: TODAY_ADDED_AT },
-                { cmd: `${prefix}apk <app name>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}movie <title>`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}apk <app name>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}yvideo <video name>`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}toaudio (reply video)`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}play <song name>` },
@@ -339,6 +340,43 @@ function getMenuSections(prefix) {
     ];
 }
 
+function stripLeadingDecoration(text) {
+    return String(text || '')
+        .replace(/^[^\p{L}\p{N}]+/gu, '')
+        .trim();
+}
+
+function compareAlphabetical(a, b) {
+    return String(a || '').localeCompare(String(b || ''), undefined, {
+        numeric: true,
+        sensitivity: 'base'
+    });
+}
+
+function getMenuSections(prefix) {
+    const rawSections = getRawMenuSections(prefix);
+
+    return rawSections
+        .map((section) => {
+            const sortedCommands = [...(section.commands || [])].sort((a, b) =>
+                compareAlphabetical(
+                    stripLeadingDecoration(a?.cmd),
+                    stripLeadingDecoration(b?.cmd)
+                )
+            );
+            return {
+                ...section,
+                commands: sortedCommands
+            };
+        })
+        .sort((a, b) =>
+            compareAlphabetical(
+                stripLeadingDecoration(a?.title),
+                stripLeadingDecoration(b?.title)
+            )
+        );
+}
+
 function parseAddedTimestamp(addedAt) {
     if (!addedAt) return NaN;
     return typeof addedAt === 'number' ? addedAt : Date.parse(addedAt);
@@ -389,6 +427,47 @@ function renderSectionBlock(title, commandStrings) {
 ┗━━━━━━━━━━━━━❥❥❥
 ${lines}
 `.trim();
+}
+
+async function getSectionsMenuText(prefix = settings.prefix || '.') {
+    const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+    const sections = getMenuSections(prefix);
+    const totalCommands = sections.reduce((sum, sec) => sum + sec.commands.length, 0);
+    const sectionLines = sections.map(
+        (sec, idx) => `✩ ${idx + 1}. ${sec.title} (${sec.commands.length})`
+    );
+
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ ❄️🌹${botName}🌹❄️`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '',
+        `┏━━━━━━━━━━━━━❥❥❥`,
+        `┃ 📂 COMMAND SECTIONS (${sections.length})`,
+        `┗━━━━━━━━━━━━━❥❥❥`,
+        `✩ Total Commands : ${totalCommands}`,
+        ...sectionLines,
+        '',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '',
+        '✩ Brought to you by ANICADE Tech',
+        '',
+        `🚘 ❄️🌹${botName}🌹❄️`
+    ].join('\n').trim();
+}
+
+async function sectionsCommand(sock, chatId, message) {
+    try {
+        if (!sock || !chatId || !message?.key) return;
+        const prefix = settings.prefix || '.';
+        const text = await getSectionsMenuText(prefix);
+        await sock.sendMessage(chatId, { text }, { quoted: message });
+    } catch (error) {
+        console.error('[HELP] Error in sections list:', error?.message || error);
+        try {
+            await sock.sendMessage(chatId, { text: '❌ Failed to load command sections.' }, { quoted: message });
+        } catch (_) {}
+    }
 }
 
 async function getNewCommandsMenuText(prefix = settings.prefix || '.') {
@@ -512,3 +591,5 @@ async function helpCommand(sock, chatId, message) {
 module.exports = helpCommand;
 module.exports.newCommandsCommand = newCommandsCommand;
 module.exports.getNewCommandsMenuText = getNewCommandsMenuText;
+module.exports.sectionsCommand = sectionsCommand;
+module.exports.getSectionsMenuText = getSectionsMenuText;
