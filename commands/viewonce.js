@@ -190,6 +190,14 @@ const DEBUG_LOG_ALL_MEDIA = false;
 // Prevents the same message being downloaded twice when two hooks see it at once
 const inFlight = new Set();
 
+// Ids of messages WhatsApp delivered to this bot as empty placeholders (no media at all)
+const placeholderIds = new Set();
+function notePlaceholder(id) {
+    if (!id) return;
+    placeholderIds.add(id);
+    if (placeholderIds.size > 500) placeholderIds.delete(placeholderIds.values().next().value);
+}
+
 async function cacheViewOnce(message) {
     try {
         if (!hookLogged) {
@@ -354,6 +362,14 @@ async function viewonceCommand(sock, chatId, message) {
             return;
         }
 
+        if (placeholderIds.has(ctx.stanzaId)) {
+            await reply([
+                '🚫 𝐖𝐡𝐚𝐭𝐬𝐀𝐩𝐩 𝐝𝐢𝐝 𝐧𝐨𝐭 𝐬𝐞𝐧𝐝 𝐭𝐡𝐢𝐬 𝐦𝐞𝐝𝐢𝐚 𝐭𝐨 𝐭𝐡𝐞 𝐛𝐨𝐭.',
+                '𝐕𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐝𝐢𝐚 𝐢𝐬 𝐧𝐞𝐯𝐞𝐫 𝐝𝐞𝐥𝐢𝐯𝐞𝐫𝐞𝐝 𝐭𝐨 𝐥𝐢𝐧𝐤𝐞𝐝 𝐝𝐞𝐯𝐢𝐜𝐞𝐬, 𝐬𝐨 𝐭𝐡𝐢𝐬 𝐛𝐨𝐭 𝐜𝐚𝐧𝐧𝐨𝐭 𝐮𝐧𝐥𝐨𝐜𝐤 𝐢𝐭.'
+            ]);
+            return;
+        }
+
         let savedCount = 0;
         try { savedCount = fs.existsSync(CACHE_DIR) ? fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith('.json')).length : 0; } catch (_) {}
         console.log(`[VIEWONCE] No saved copy for ${ctx.stanzaId} (${savedCount} view-once item(s) saved so far)`);
@@ -402,6 +418,7 @@ async function viewonceCommand(sock, chatId, message) {
 
 module.exports = viewonceCommand;
 module.exports.cacheViewOnce = cacheViewOnce;
+module.exports.notePlaceholder = notePlaceholder;
 
 /* ----------------------------------------------------------------------------
  * HOOK (required for it to work reliably)
