@@ -138,6 +138,10 @@ function getReplyContext(message) {
     return null;
 }
 
+function normalizeJid(jid) {
+    return String(jid || '').replace(/:\d+@/, '@').trim();
+}
+
 /* ------------------------------ Disk cache ------------------------------- */
 
 function ensureCacheDir() {
@@ -222,7 +226,7 @@ async function downloadMedia(media) {
 
 /* ------------------------------ Caching hook ----------------------------- */
 
-const inFlight = new Set();
+const inFlight = new Map();
 const placeholderIds = new Set();
 
 function notePlaceholder(id) {
@@ -246,28 +250,35 @@ async function cacheViewOnce(message) {
         if (!p) return false;
         ensureCacheDir();
         if (fs.existsSync(p.meta) && fs.existsSync(p.bin)) return true;
-        if (inFlight.has(id)) return true;
-        inFlight.add(id);
 
-        let buffer;
-        try {
-            buffer = await downloadMedia(media);
-        } finally {
-            inFlight.delete(id);
+        if (inFlight.has(id)) {
+            return await inFlight.get(id);
         }
 
-        fs.writeFileSync(p.bin, buffer);
-        fs.writeFileSync(
-            p.meta,
-            JSON.stringify({
-                type: media.type,
-                mimetype: media.msg.mimetype || null,
-                caption: media.msg.caption || '',
-                ptt: Boolean(media.msg.ptt),
-                savedAt: Date.now()
-            })
-        );
-        return true;
+        const task = (async () => {
+            try {
+                const buffer = await downloadMedia(media);
+                fs.writeFileSync(p.bin, buffer);
+                fs.writeFileSync(
+                    p.meta,
+                    JSON.stringify({
+                        type: media.type,
+                        mimetype: media.msg.mimetype || null,
+                        caption: media.msg.caption || '',
+                        ptt: Boolean(media.msg.ptt),
+                        savedAt: Date.now()
+                    })
+                );
+                return true;
+            } catch (_) {
+                return false;
+            } finally {
+                inFlight.delete(id);
+            }
+        })();
+
+        inFlight.set(id, task);
+        return await task;
     } catch (_) {
         return false;
     }
@@ -278,9 +289,9 @@ async function cacheViewOnce(message) {
 async function loadFromStore(chatId, stanzaId) {
     try {
         const store = require('../lib/lightweight_store');
-        if (!store || typeof store.loadMessage !== 'function') return null;
+        if (!store || typeof store.loadMessage !== 'function' || !stanzaId) return null;
 
-        const jid = String(chatId).replace(/:\d+@/, '@');
+        const jid = normalizeJid(chatId);
         const stored = await store.loadMessage(jid, stanzaId);
         if (!stored?.message) return null;
 
