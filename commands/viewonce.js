@@ -9,26 +9,12 @@
 const fs = require('fs');
 const path = require('path');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { formatCard, formatError } = require('../lib/uiFormat');
 
 const CACHE_DIR = path.join(process.cwd(), 'data', 'viewonce_cache');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 const SWEEP_EVERY_MS = 15 * 60 * 1000;
-
-/* -------------------------------- Banner --------------------------------- */
-
-function formatBanner(lines) {
-    const body = lines.map((line) => `✩ ${line}`).join('\n');
-    return `
-┏━━━━━━━━━━━━━❥❥❥
-┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-┗━━━━━━━━━━━━━❥❥❥
-
-${body}
-
-🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-`.trim();
-}
 
 /* ------------------------- Message unwrapping ---------------------------- */
 
@@ -323,9 +309,8 @@ async function sendUnlocked(sock, chatId, message, item) {
             {
                 image: buffer,
                 mimetype: mimetype || 'image/jpeg',
-                caption: formatBanner([
-                    '𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐈𝐦𝐚𝐠𝐞 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝',
-                    ...(caption ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${caption}`] : [])
+                caption: formatCard('View-Once Image Unlocked', [
+                    ...(caption ? [`Caption : ${caption}`] : ['Status : Unlocked'])
                 ])
             },
             { quoted: message }
@@ -336,9 +321,8 @@ async function sendUnlocked(sock, chatId, message, item) {
             {
                 video: buffer,
                 mimetype: mimetype || 'video/mp4',
-                caption: formatBanner([
-                    '𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐕𝐢𝐝𝐞𝐨 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝',
-                    ...(caption ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${caption}`] : [])
+                caption: formatCard('View-Once Video Unlocked', [
+                    ...(caption ? [`Caption : ${caption}`] : ['Status : Unlocked'])
                 ])
             },
             { quoted: message }
@@ -361,13 +345,13 @@ async function sendUnlocked(sock, chatId, message, item) {
 async function viewonceCommand(sock, chatId, message) {
     if (!sock || !chatId || !message?.key) return;
 
-    const reply = (lines) =>
-        sock.sendMessage(chatId, { text: formatBanner(lines) }, { quoted: message });
+    const sendErr = (title, msg) =>
+        sock.sendMessage(chatId, { text: formatError(title, msg) }, { quoted: message });
 
     try {
         const ctx = getReplyContext(message);
         if (!ctx?.quotedMessage) {
-            await reply(['❌ 𝐑𝐞𝐩𝐥𝐲 𝐭𝐨 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']);
+            await sendErr('View-Once', 'Reply to a view-once image, video, or audio message with .vv.');
             return;
         }
 
@@ -389,7 +373,7 @@ async function viewonceCommand(sock, chatId, message) {
             }
         }
 
-        // 3. Quoted message fallback (try downloading even if not cached)
+        // 3. Quoted message fallback
         const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
         const media = getMedia(content);
         if (media && canDownload(media.msg)) {
@@ -404,26 +388,18 @@ async function viewonceCommand(sock, chatId, message) {
             return;
         }
 
-        if (targetId && placeholderIds.has(targetId)) {
-            await reply([
-                '🚫 𝐖𝐡𝐚𝐭𝐬𝐀𝐩𝐩 𝐝𝐢𝐝 𝐧𝐨𝐭 𝐬𝐞𝐧𝐝 𝐭𝐡𝐢𝐬 𝐦𝐞𝐝𝐢𝐚 𝐭𝐨 𝐭𝐡𝐞 𝐛𝐨𝐭.',
-                '𝐕𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐝𝐢𝐚 𝐢𝐬 𝐧𝐞𝐯𝐞𝐫 𝐝𝐞𝐥𝐢𝐯𝐞𝐫𝐞𝐝 𝐭𝐨 𝐥𝐢𝐧𝐤𝐞𝐝 𝐝𝐞𝐯𝐢𝐜𝐞𝐬, 𝐬𝐨 𝐭𝐡𝐢𝐬 𝐛𝐨𝐭 𝐜𝐚𝐧𝐧𝐨𝐭 𝐮𝐧𝐥𝐨𝐜𝐤 𝐢𝐭.'
-            ]);
-            return;
-        }
-
         if (!media || !isViewOnceMedia(media, viewOnce)) {
-            await reply(['❌ 𝐓𝐡𝐚𝐭 𝐢𝐬𝐧’𝐭 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']);
+            await sendErr('View-Once', 'That message is not a view-once image, video, or audio.');
             return;
         }
 
-        await reply([
-            '⚠️ 𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐮𝐧𝐥𝐨𝐜𝐤 𝐭𝐡𝐢𝐬 𝐨𝐧𝐞.',
-            '𝐓𝐡𝐞 𝐛𝐨𝐭 𝐝𝐢𝐝 𝐧𝐨𝐭 𝐫𝐞𝐜𝐞𝐢𝐯𝐞 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐚𝐛𝐥𝐞 𝐦𝐞𝐝𝐢𝐚 𝐝𝐚𝐭𝐚 𝐟𝐨𝐫 𝐭𝐡𝐢𝐬 𝐦𝐞𝐬𝐬𝐚𝐠𝐞.'
-        ]);
-    } catch (_) {
+        await sendErr(
+            'View-Once Unavailable',
+            'Could not retrieve downloadable media data for this view-once message.'
+        );
+    } catch (err) {
         try {
-            await reply(['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐮𝐧𝐥𝐨𝐜𝐤 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐝𝐢𝐚.']);
+            await sendErr('View-Once Error', err?.message || 'Failed to unlock view-once media.');
         } catch (_) {}
     }
 }
