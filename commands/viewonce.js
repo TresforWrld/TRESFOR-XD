@@ -2,11 +2,28 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/viewonce.js
- * Description : Unlocks and resends quoted WhatsApp view-once images,
- *               videos, and voice/audio messages safely across wrapper types.
+ * Description : Unlocks and resends quoted WhatsApp view-once images, videos
+ *               and voice notes.
+ *
+ * WHY THE OLD VERSION FAILED
+ *   When someone replies to a view-once message, WhatsApp no longer copies the
+ *   media key into the quoted message, so the quote can't be downloaded. The
+ *   only reliable way is to grab the media the moment the view-once message
+ *   ARRIVES. This file therefore exports `cacheViewOnce(message)`; call it for
+ *   every incoming message (see the hook at the bottom of this file). The
+ *   command then looks the media up by the quoted message id.
  * ============================================================================ */
 
+const fs = require('fs');
+const path = require('path');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+
+const CACHE_DIR = path.join(process.cwd(), 'tmp', 'viewonce_cache');
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;      // keep unlocked media for 6 hours
+const MAX_MEDIA_BYTES = 64 * 1024 * 1024;     // skip anything bigger than 64 MB
+const SWEEP_EVERY_MS = 15 * 60 * 1000;
+
+/* -------------------------------- Banner --------------------------------- */
 
 function formatBanner(lines) {
     const body = lines.map((line) => `✩ ${line}`).join('\n');
@@ -21,227 +38,284 @@ ${body}
 `.trim();
 }
 
-function findContextInfo(node) {
-    if (!node || typeof node !== 'object') return null;
+/* ------------------------- Message unwrapping ---------------------------- */
 
-    const directCandidates = [
-        node.extendedTextMessage?.contextInfo,
-        node.imageMessage?.contextInfo,
-        node.videoMessage?.contextInfo,
-        node.audioMessage?.contextInfo,
-        node.documentMessage?.contextInfo,
-        node.stickerMessage?.contextInfo,
-        node.buttonsResponseMessage?.contextInfo,
-        node.templateButtonReplyMessage?.contextInfo,
-        node.interactiveResponseMessage?.contextInfo,
-        node.editedMessage?.message?.extendedTextMessage?.contextInfo,
-        node.editedMessage?.message?.imageMessage?.contextInfo,
-        node.editedMessage?.message?.videoMessage?.contextInfo,
-        node.deviceSentMessage?.message?.extendedTextMessage?.contextInfo,
-        node.deviceSentMessage?.message?.imageMessage?.contextInfo,
-        node.deviceSentMessage?.message?.videoMessage?.contextInfo,
-        node.deviceSentMessage?.message?.audioMessage?.contextInfo
-    ];
+// Peels every wrapper WhatsApp/Baileys may put around the real content.
+function unwrapContent(content) {
+    let current = content;
+    let viewOnce = false;
 
-    for (const ctx of directCandidates) {
-        if (ctx?.quotedMessage) return ctx;
-    }
-
-    for (const val of Object.values(node)) {
-        if (val && typeof val === 'object') {
-            const found = findContextInfo(val);
-            if (found) return found;
-        }
-    }
-
-    return null;
-}
-
-function unwrapQuotedMessage(message) {
-    const rootMsg = message?.message || null;
-    if (!rootMsg) return null;
-
-    const contextInfo = findContextInfo(rootMsg);
-    let quoted = contextInfo?.quotedMessage || null;
-
-    let hadViewOnceWrapper = false;
-
-    while (quoted && typeof quoted === 'object') {
-        if (quoted.ephemeralMessage?.message) {
-            quoted = quoted.ephemeralMessage.message;
-        } else if (quoted.viewOnceMessage?.message) {
-            hadViewOnceWrapper = true;
-            quoted = quoted.viewOnceMessage.message;
-        } else if (quoted.viewOnceMessageV2?.message) {
-            hadViewOnceWrapper = true;
-            quoted = quoted.viewOnceMessageV2.message;
-        } else if (quoted.viewOnceMessageV2Extension?.message) {
-            hadViewOnceWrapper = true;
-            quoted = quoted.viewOnceMessageV2Extension.message;
-        } else if (quoted.documentWithCaptionMessage?.message) {
-            quoted = quoted.documentWithCaptionMessage.message;
+    for (let i = 0; i < 12 && current && typeof current === 'object'; i++) {
+        if (current.ephemeralMessage?.message) {
+            current = current.ephemeralMessage.message;
+        } else if (current.viewOnceMessage?.message) {
+            viewOnce = true;
+            current = current.viewOnceMessage.message;
+        } else if (current.viewOnceMessageV2?.message) {
+            viewOnce = true;
+            current = current.viewOnceMessageV2.message;
+        } else if (current.viewOnceMessageV2Extension?.message) {
+            viewOnce = true;
+            current = current.viewOnceMessageV2Extension.message;
+        } else if (current.deviceSentMessage?.message) {
+            current = current.deviceSentMessage.message;
+        } else if (current.documentWithCaptionMessage?.message) {
+            current = current.documentWithCaptionMessage.message;
+        } else if (current.editedMessage?.message) {
+            current = current.editedMessage.message;
         } else {
             break;
         }
     }
 
-    if (!quoted) return null;
+    return { content: current || null, viewOnce };
+}
 
+function getMedia(content) {
+    if (!content || typeof content !== 'object') return null;
+    if (content.imageMessage) return { type: 'image', msg: content.imageMessage };
+    if (content.videoMessage) return { type: 'video', msg: content.videoMessage };
+    if (content.audioMessage) return { type: 'audio', msg: content.audioMessage };
+    return null;
+}
+
+function isViewOnceMedia(media, wrapped) {
+    return Boolean(
+        wrapped ||
+        media?.msg?.viewOnce ||
+        media?.msg?.contextInfo?.isViewOnce
+    );
+}
+
+// Finds the reply's contextInfo (the part that points at the quoted message).
+function getReplyContext(message) {
+    const { content } = unwrapContent(message?.message);
+    if (!content) return null;
+    for (const value of Object.values(content)) {
+        if (value && typeof value === 'object' && value.contextInfo?.quotedMessage) {
+            return value.contextInfo;
+        }
+    }
+    return null;
+}
+
+/* ------------------------------ Disk cache ------------------------------- */
+
+function ensureCacheDir() {
+    if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
+}
+
+function safeId(id) {
+    return String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function cachePaths(id) {
+    const clean = safeId(id);
+    if (!clean) return null;
     return {
-        content: quoted,
-        hadViewOnceWrapper
+        bin: path.join(CACHE_DIR, `${clean}.bin`),
+        meta: path.join(CACHE_DIR, `${clean}.json`)
     };
 }
 
-function isViewOnceMedia(mediaMsg, hadViewOnceWrapper) {
-    if (!mediaMsg || typeof mediaMsg !== 'object') return false;
-    return Boolean(
-        hadViewOnceWrapper ||
-        mediaMsg.viewOnce ||
-        mediaMsg.contextInfo?.isViewOnce
-    );
+function loadCached(id) {
+    try {
+        const p = cachePaths(id);
+        if (!p || !fs.existsSync(p.meta) || !fs.existsSync(p.bin)) return null;
+        const meta = JSON.parse(fs.readFileSync(p.meta, 'utf8'));
+        return { ...meta, buffer: fs.readFileSync(p.bin) };
+    } catch (_) {
+        return null;
+    }
 }
 
-function hasDownloadableMedia(mediaMsg) {
-    if (!mediaMsg || typeof mediaMsg !== 'object') return false;
-    return Boolean(
-        (typeof mediaMsg.url === 'string' && mediaMsg.url.length > 0) ||
-        (typeof mediaMsg.directPath === 'string' && mediaMsg.directPath.length > 0)
-    );
+function sweepCache() {
+    try {
+        if (!fs.existsSync(CACHE_DIR)) return;
+        const now = Date.now();
+        for (const file of fs.readdirSync(CACHE_DIR)) {
+            const full = path.join(CACHE_DIR, file);
+            try {
+                if (now - fs.statSync(full).mtimeMs > CACHE_TTL_MS) fs.unlinkSync(full);
+            } catch (_) {}
+        }
+    } catch (_) {}
 }
+
+const sweeper = setInterval(sweepCache, SWEEP_EVERY_MS);
+if (typeof sweeper.unref === 'function') sweeper.unref();
+sweepCache();
+
+/* ------------------------------- Downloading ----------------------------- */
 
 async function streamToBuffer(stream) {
     const chunks = [];
+    let total = 0;
     for await (const chunk of stream) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.length;
+        if (total > MAX_MEDIA_BYTES) throw new Error('Media too large');
+        chunks.push(buf);
     }
     const buffer = Buffer.concat(chunks);
-    if (!buffer.length) {
-        throw new Error('Downloaded media stream was empty');
-    }
+    if (!buffer.length) throw new Error('Downloaded media stream was empty');
     return buffer;
 }
+
+function canDownload(msg) {
+    return Boolean(
+        msg &&
+        msg.mediaKey &&
+        ((typeof msg.url === 'string' && msg.url) ||
+         (typeof msg.directPath === 'string' && msg.directPath))
+    );
+}
+
+async function downloadMedia(media) {
+    const stream = await downloadContentFromMessage(media.msg, media.type);
+    return streamToBuffer(stream);
+}
+
+/**
+ * Call this for EVERY incoming message. If it is a view-once image/video/voice
+ * note, the media is downloaded right away and stored so `.viewonce` can send
+ * it later. Safe to call without awaiting; it never throws.
+ */
+async function cacheViewOnce(message) {
+    try {
+        const id = message?.key?.id;
+        const root = message?.message;
+        if (!id || !root) return false;
+
+        const { content, viewOnce } = unwrapContent(root);
+        const media = getMedia(content);
+        if (!media || !isViewOnceMedia(media, viewOnce)) return false;
+        if (!canDownload(media.msg)) return false;
+
+        const p = cachePaths(id);
+        if (!p) return false;
+        ensureCacheDir();
+        if (fs.existsSync(p.meta)) return true; // already saved
+
+        const buffer = await downloadMedia(media);
+
+        fs.writeFileSync(p.bin, buffer);
+        fs.writeFileSync(
+            p.meta,
+            JSON.stringify({
+                type: media.type,
+                mimetype: media.msg.mimetype || null,
+                caption: media.msg.caption || '',
+                ptt: Boolean(media.msg.ptt),
+                savedAt: Date.now()
+            })
+        );
+        return true;
+    } catch (err) {
+        console.error('[VIEWONCE] Cache failed:', err?.message || err);
+        return false;
+    }
+}
+
+/* -------------------------------- Sending -------------------------------- */
+
+async function sendUnlocked(sock, chatId, message, item) {
+    const { type, buffer, mimetype, caption, ptt } = item;
+
+    if (type === 'image') {
+        await sock.sendMessage(
+            chatId,
+            {
+                image: buffer,
+                mimetype: mimetype || 'image/jpeg',
+                caption: formatBanner([
+                    '𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐈𝐦𝐚𝐠𝐞 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝',
+                    ...(caption ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${caption}`] : [])
+                ])
+            },
+            { quoted: message }
+        );
+    } else if (type === 'video') {
+        await sock.sendMessage(
+            chatId,
+            {
+                video: buffer,
+                mimetype: mimetype || 'video/mp4',
+                caption: formatBanner([
+                    '𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐕𝐢𝐝𝐞𝐨 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝',
+                    ...(caption ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${caption}`] : [])
+                ])
+            },
+            { quoted: message }
+        );
+    } else if (type === 'audio') {
+        await sock.sendMessage(
+            chatId,
+            {
+                audio: buffer,
+                mimetype: mimetype || 'audio/ogg; codecs=opus',
+                ptt: Boolean(ptt)
+            },
+            { quoted: message }
+        );
+    }
+}
+
+/* -------------------------------- Command -------------------------------- */
 
 async function viewonceCommand(sock, chatId, message) {
     if (!sock || !chatId || !message?.key) return;
 
+    const reply = (lines) =>
+        sock.sendMessage(chatId, { text: formatBanner(lines) }, { quoted: message });
+
     try {
-        const unwrapped = unwrapQuotedMessage(message);
-        const quoted = unwrapped?.content;
-        const hadViewOnceWrapper = Boolean(unwrapped?.hadViewOnceWrapper);
-
-        const imageMsg = quoted?.imageMessage;
-        const videoMsg = quoted?.videoMessage;
-        const audioMsg = quoted?.audioMessage;
-
-        if (imageMsg && isViewOnceMedia(imageMsg, hadViewOnceWrapper)) {
-            if (!hasDownloadableMedia(imageMsg)) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatBanner(['⚠️ 𝐐𝐮𝐨𝐭𝐞𝐝 𝐢𝐦𝐚𝐠𝐞 𝐦𝐢𝐬𝐬𝐢𝐧𝐠 𝐦𝐞𝐝𝐢𝐚 𝐔𝐑𝐋/𝐩𝐚𝐭𝐡 (𝐦𝐚𝐲 𝐛𝐞 𝐞𝐱𝐩𝐢𝐫𝐞𝐝 𝐨𝐫 𝐮𝐧𝐜𝐚𝐜𝐡𝐞𝐝).'])
-                    },
-                    { quoted: message }
-                );
-                return;
-            }
-
-            const stream = await downloadContentFromMessage(imageMsg, 'image');
-            const buffer = await streamToBuffer(stream);
-
-            const caption = formatBanner([
-                '𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐈𝐦𝐚𝐠𝐞 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝',
-                ...(imageMsg.caption ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${imageMsg.caption}`] : [])
-            ]);
-
-            await sock.sendMessage(
-                chatId,
-                {
-                    image: buffer,
-                    mimetype: imageMsg.mimetype || 'image/jpeg',
-                    caption
-                },
-                { quoted: message }
-            );
+        const ctx = getReplyContext(message);
+        if (!ctx?.quotedMessage) {
+            await reply(['❌ 𝐑𝐞𝐩𝐥𝐲 𝐭𝐨 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']);
             return;
         }
 
-        if (videoMsg && isViewOnceMedia(videoMsg, hadViewOnceWrapper)) {
-            if (!hasDownloadableMedia(videoMsg)) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatBanner(['⚠️ 𝐐𝐮𝐨𝐭𝐞𝐝 𝐯𝐢𝐝𝐞𝐨 𝐦𝐢𝐬𝐬𝐢𝐧𝐠 𝐦𝐞𝐝𝐢𝐚 𝐔𝐑𝐋/𝐩𝐚𝐭𝐡 (𝐦𝐚𝐲 𝐛𝐞 𝐞𝐱𝐩𝐢𝐫𝐞𝐝 𝐨𝐫 𝐮𝐧𝐜𝐚𝐜𝐡𝐞𝐝).'])
-                    },
-                    { quoted: message }
-                );
-                return;
-            }
-
-            const stream = await downloadContentFromMessage(videoMsg, 'video');
-            const buffer = await streamToBuffer(stream);
-
-            const caption = formatBanner([
-                '𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐕𝐢𝐝𝐞𝐨 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝',
-                ...(videoMsg.caption ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${videoMsg.caption}`] : [])
-            ]);
-
-            await sock.sendMessage(
-                chatId,
-                {
-                    video: buffer,
-                    mimetype: videoMsg.mimetype || 'video/mp4',
-                    caption
-                },
-                { quoted: message }
-            );
+        // 1. Preferred: media saved when the view-once message first arrived
+        const cached = loadCached(ctx.stanzaId);
+        if (cached) {
+            await sendUnlocked(sock, chatId, message, cached);
             return;
         }
 
-        if (audioMsg && isViewOnceMedia(audioMsg, hadViewOnceWrapper)) {
-            if (!hasDownloadableMedia(audioMsg)) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatBanner(['⚠️ 𝐐𝐮𝐨𝐭𝐞𝐝 𝐚𝐮𝐝𝐢𝐨 𝐦𝐢𝐬𝐬𝐢𝐧𝐠 𝐦𝐞𝐝𝐢𝐚 𝐔𝐑𝐋/𝐩𝐚𝐭𝐡 (𝐦𝐚𝐲 𝐛𝐞 𝐞𝐱𝐩𝐢𝐫𝐞𝐝 𝐨𝐫 𝐮𝐧𝐜𝐚𝐜𝐡𝐞𝐝).'])
-                    },
-                    { quoted: message }
-                );
-                return;
-            }
+        // 2. Fallback: try the quoted copy (works only if WhatsApp kept the key)
+        const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
+        const media = getMedia(content);
 
-            const stream = await downloadContentFromMessage(audioMsg, 'audio');
-            const buffer = await streamToBuffer(stream);
-
-            await sock.sendMessage(
-                chatId,
-                {
-                    audio: buffer,
-                    mimetype: audioMsg.mimetype || 'audio/ogg; codecs=opus',
-                    ptt: Boolean(audioMsg.ptt)
-                },
-                { quoted: message }
-            );
+        if (!media || !isViewOnceMedia(media, viewOnce)) {
+            await reply(['❌ 𝐓𝐡𝐚𝐭 𝐢𝐬𝐧’𝐭 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']);
             return;
         }
 
-        await sock.sendMessage(
-            chatId,
-            {
-                text: formatBanner(['❌ 𝐏𝐥𝐞𝐚𝐬𝐞 𝐫𝐞𝐩𝐥𝐲 𝐭𝐨 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.'])
-            },
-            { quoted: message }
-        );
+        if (canDownload(media.msg)) {
+            try {
+                const buffer = await downloadMedia(media);
+                await sendUnlocked(sock, chatId, message, {
+                    type: media.type,
+                    buffer,
+                    mimetype: media.msg.mimetype,
+                    caption: media.msg.caption,
+                    ptt: media.msg.ptt
+                });
+                return;
+            } catch (err) {
+                console.error('[VIEWONCE] Quoted download failed:', err?.message || err);
+            }
+        }
+
+        await reply([
+            '⚠️ 𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐮𝐧𝐥𝐨𝐜𝐤 𝐭𝐡𝐢𝐬 𝐨𝐧𝐞.',
+            '𝐖𝐡𝐚𝐭𝐬𝐀𝐩𝐩 𝐝𝐨𝐞𝐬 𝐧𝐨𝐭 𝐤𝐞𝐞𝐩 𝐭𝐡𝐞 𝐦𝐞𝐝𝐢𝐚 𝐢𝐧 𝐪𝐮𝐨𝐭𝐞𝐬, 𝐬𝐨 𝐭𝐡𝐞 𝐛𝐨𝐭 𝐦𝐮𝐬𝐭 𝐛𝐞 𝐨𝐧𝐥𝐢𝐧𝐞 𝐰𝐡𝐞𝐧 𝐢𝐭 𝐢𝐬 𝐬𝐞𝐧𝐭.'
+        ]);
     } catch (error) {
         console.error('[VIEWONCE] Error:', error?.message || error);
         try {
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatBanner(['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐮𝐧𝐥𝐨𝐜𝐤 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐝𝐢𝐚.'])
-                },
-                { quoted: message }
-            );
+            await reply(['❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐮𝐧𝐥𝐨𝐜𝐤 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐝𝐢𝐚.']);
         } catch (sendErr) {
             console.error('[VIEWONCE] Failed to send error banner:', sendErr?.message || sendErr);
         }
@@ -249,3 +323,19 @@ async function viewonceCommand(sock, chatId, message) {
 }
 
 module.exports = viewonceCommand;
+module.exports.cacheViewOnce = cacheViewOnce;
+
+/* ----------------------------------------------------------------------------
+ * HOOK (required for it to work reliably)
+ * In your main message handler (where you receive `messages.upsert`), add this
+ * BEFORE any command handling, for every message from every chat:
+ *
+ *   const { cacheViewOnce } = require('./commands/viewonce');
+ *   ...
+ *   sock.ev.on('messages.upsert', async ({ messages }) => {
+ *       for (const msg of messages) {
+ *           cacheViewOnce(msg);   // no await needed, never throws
+ *           ...your existing handling...
+ *       }
+ *   });
+ * -------------------------------------------------------------------------- */
