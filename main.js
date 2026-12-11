@@ -4,8 +4,9 @@
  * File        : main.js
  * Description : Core WhatsApp message router, command dispatcher, group event
  *               handler, status updater, status saver, broadcast, silent join
- *               history, muted strike removal, anime wallpaper, command
- *               hourglass auto-react, mini-bot dispatch, and temp guard.
+ *               history, muted strike removal, anime wallpaper, anime index,
+ *               random anime rec, command hourglass auto-react, mini-bot
+ *               dispatch, and temp guard.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -236,6 +237,8 @@ const toAudioCommand = require('./commands/toaudio');
 const animeAniCommand = require('./commands/animeani');
 const animeSiteCommand = require('./commands/animesite');
 const anicadeGuideCommand = require('./commands/anicade');
+const { animeCommand, animeRecCommand } = require('./commands/anime');
+const { animeIndexCommand, handleAnimeIndexReply } = require('./commands/animeIndex');
 const antiGroupMentionCommand = require('./commands/antigroupmention');
 const { handleAntiGroupMention } = require('./commands/antigroupmention');
 const apkCommand = require('./commands/apk');
@@ -277,7 +280,6 @@ const imagineCommand = require('./commands/imagine');
 const videoCommand = require('./commands/video');
 const sudoCommand = require('./commands/sudo');
 const { miscCommand, handleHeart } = require('./commands/misc');
-const { animeCommand } = require('./commands/anime');
 const { piesCommand, piesAlias } = require('./commands/pies');
 const stickercropCommand = require('./commands/stickercrop');
 const updateCommand = require('./commands/update');
@@ -655,6 +657,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             console.warn('[BROADCAST] Reply check warning:', bcErr?.message || bcErr);
         }
 
+        // Anime Index selection replies (by number or anime name)
+        try {
+            if (!userMessage.startsWith('.')) {
+                const handledIndexReply = await handleAnimeIndexReply(sock, chatId, message);
+                if (handledIndexReply) return;
+            }
+        } catch (_) {}
+
         // ------------------------------------------------------------------
         // REPLY-DRIVEN FLOWS
         // ------------------------------------------------------------------
@@ -976,6 +986,16 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.animeani'): {
                 const animeArgs = rawText.replace(/^\.animeani\b/i, '').trim().split(/\s+/).filter(Boolean);
                 await animeAniCommand(sock, chatId, message, animeArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage === '.animerec' || userMessage === '.anirec' || userMessage === '.randanime':
+                await animeRecCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.index' || userMessage.startsWith('.index '): {
+                const idxArg = rawText.replace(/^\.index\b/i, '').trim();
+                await animeIndexCommand(sock, chatId, message, idxArg);
                 commandExecuted = true;
                 break;
             }
