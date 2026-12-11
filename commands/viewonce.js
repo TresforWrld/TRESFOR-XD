@@ -18,7 +18,8 @@ const fs = require('fs');
 const path = require('path');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 
-const CACHE_DIR = path.join(process.cwd(), 'tmp', 'viewonce_cache');
+// Kept in data/ (not tmp/) because many bots auto-clean tmp/ and would wipe saved media
+const CACHE_DIR = path.join(process.cwd(), 'data', 'viewonce_cache');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;      // keep unlocked media for 6 hours
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;     // skip anything bigger than 64 MB
 const SWEEP_EVERY_MS = 15 * 60 * 1000;
@@ -190,7 +191,10 @@ async function cacheViewOnce(message) {
         const { content, viewOnce } = unwrapContent(root);
         const media = getMedia(content);
         if (!media || !isViewOnceMedia(media, viewOnce)) return false;
-        if (!canDownload(media.msg)) return false;
+        if (!canDownload(media.msg)) {
+            console.log(`[VIEWONCE] Saw view-once ${media.type} ${id} but it has no mediaKey/url, cannot save it`);
+            return false;
+        }
 
         const p = cachePaths(id);
         if (!p) return false;
@@ -210,6 +214,7 @@ async function cacheViewOnce(message) {
                 savedAt: Date.now()
             })
         );
+        console.log(`[VIEWONCE] Saved view-once ${media.type} ${id} (${Math.round(buffer.length / 1024)} KB)`);
         return true;
     } catch (err) {
         console.error('[VIEWONCE] Cache failed:', err?.message || err);
@@ -282,6 +287,9 @@ async function viewonceCommand(sock, chatId, message) {
             await sendUnlocked(sock, chatId, message, cached);
             return;
         }
+        let savedCount = 0;
+        try { savedCount = fs.existsSync(CACHE_DIR) ? fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith('.json')).length : 0; } catch (_) {}
+        console.log(`[VIEWONCE] No saved copy for ${ctx.stanzaId} (${savedCount} view-once item(s) saved so far)`);
 
         // 2. Fallback: try the quoted copy (works only if WhatsApp kept the key)
         const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
@@ -310,7 +318,9 @@ async function viewonceCommand(sock, chatId, message) {
 
         await reply([
             '⚠️ 𝐂𝐨𝐮𝐥𝐝 𝐧𝐨𝐭 𝐮𝐧𝐥𝐨𝐜𝐤 𝐭𝐡𝐢𝐬 𝐨𝐧𝐞.',
-            '𝐖𝐡𝐚𝐭𝐬𝐀𝐩𝐩 𝐝𝐨𝐞𝐬 𝐧𝐨𝐭 𝐤𝐞𝐞𝐩 𝐭𝐡𝐞 𝐦𝐞𝐝𝐢𝐚 𝐢𝐧 𝐪𝐮𝐨𝐭𝐞𝐬, 𝐬𝐨 𝐭𝐡𝐞 𝐛𝐨𝐭 𝐦𝐮𝐬𝐭 𝐛𝐞 𝐨𝐧𝐥𝐢𝐧𝐞 𝐰𝐡𝐞𝐧 𝐢𝐭 𝐢𝐬 𝐬𝐞𝐧𝐭.'
+            savedCount === 0
+                ? '𝐍𝐨𝐭𝐡𝐢𝐧𝐠 𝐢𝐬 𝐛𝐞𝐢𝐧𝐠 𝐬𝐚𝐯𝐞𝐝 𝐲𝐞𝐭: 𝐜𝐡𝐞𝐜𝐤 𝐭𝐡𝐚𝐭 𝐜𝐚𝐜𝐡𝐞𝐕𝐢𝐞𝐰𝐎𝐧𝐜𝐞 𝐢𝐬 𝐡𝐨𝐨𝐤𝐞𝐝 𝐢𝐧𝐭𝐨 𝐦𝐚𝐢𝐧.𝐣𝐬.'
+                : '𝐓𝐡𝐞 𝐛𝐨𝐭 𝐝𝐢𝐝 𝐧𝐨𝐭 𝐬𝐞𝐞 𝐭𝐡𝐢𝐬 𝐨𝐧𝐞 𝐚𝐫𝐫𝐢𝐯𝐞 (𝐨𝐟𝐟𝐥𝐢𝐧𝐞 𝐨𝐫 𝐬𝐞𝐧𝐭 𝐛𝐞𝐟𝐨𝐫𝐞 𝐭𝐡𝐞 𝐟𝐢𝐱). 𝐓𝐫𝐲 𝐚 𝐧𝐞𝐰 𝐨𝐧𝐞.'
         ]);
     } catch (error) {
         console.error('[VIEWONCE] Error:', error?.message || error);
