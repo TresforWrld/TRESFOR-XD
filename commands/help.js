@@ -137,6 +137,8 @@ function getRawMenuSections(prefix) {
             commands: [
                 { cmd: `${prefix}anicade`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}anime <title>`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}animerec`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}index <A-Z|#>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}animeani <title>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}animesite`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-09T00:00:00Z' },
