@@ -234,6 +234,7 @@ const { cacheStatusMessage, saveStatusCommand } = require('./commands/save');
 const toStatusCommand = require('./commands/tostatus');
 const toAudioCommand = require('./commands/toaudio');
 const animeAniCommand = require('./commands/animeani');
+const animeSiteCommand = require('./commands/animesite');
 const anicadeGuideCommand = require('./commands/anicade');
 const antiGroupMentionCommand = require('./commands/antigroupmention');
 const { handleAntiGroupMention } = require('./commands/antigroupmention');
@@ -948,6 +949,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 break;
             case userMessage === '.anicade':
                 await anicadeGuideCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.animesite' || userMessage === '.anisite' || userMessage === '.watchanime':
+                await animeSiteCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.animeani'): {
