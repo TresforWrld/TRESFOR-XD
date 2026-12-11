@@ -46,7 +46,7 @@ function unwrapContent(content) {
     let current = content;
     let viewOnce = false;
 
-    for (let i = 0; i < 12 && current && typeof current === 'object'; i++) {
+    for (let i = 0; i < 15 && current && typeof current === 'object'; i++) {
         if (current.ephemeralMessage?.message) {
             current = current.ephemeralMessage.message;
         } else if (current.viewOnceMessage?.message) {
@@ -58,12 +58,17 @@ function unwrapContent(content) {
         } else if (current.viewOnceMessageV2Extension?.message) {
             viewOnce = true;
             current = current.viewOnceMessageV2Extension.message;
+        } else if (current.viewOnceMessageV3?.message) {
+            viewOnce = true;
+            current = current.viewOnceMessageV3.message;
         } else if (current.deviceSentMessage?.message) {
             current = current.deviceSentMessage.message;
         } else if (current.documentWithCaptionMessage?.message) {
             current = current.documentWithCaptionMessage.message;
         } else if (current.editedMessage?.message) {
             current = current.editedMessage.message;
+        } else if (current.associatedChildMessage?.message) {
+            current = current.associatedChildMessage.message;
         } else {
             break;
         }
@@ -72,19 +77,59 @@ function unwrapContent(content) {
     return { content: current || null, viewOnce };
 }
 
+function normalizeMediaKey(mediaKey) {
+    if (!mediaKey) return null;
+    if (Buffer.isBuffer(mediaKey)) return mediaKey;
+    if (mediaKey instanceof Uint8Array) return Buffer.from(mediaKey);
+    if (typeof mediaKey === 'string') {
+        const buf = Buffer.from(mediaKey, 'base64');
+        return buf.length ? buf : null;
+    }
+    if (typeof mediaKey === 'object') {
+        // Handles serialized objects like { '0': 12, '1': 34, ... } or { data: [...] }
+        if (Array.isArray(mediaKey.data)) {
+            return Buffer.from(mediaKey.data);
+        }
+        const numericKeys = Object.keys(mediaKey)
+            .filter((k) => /^\d+$/.test(k))
+            .sort((a, b) => Number(a) - Number(b));
+        if (numericKeys.length > 0) {
+            return Buffer.from(numericKeys.map((k) => Number(mediaKey[k])));
+        }
+    }
+    return null;
+}
+
+function sanitizeMediaMsg(rawMsg) {
+    if (!rawMsg || typeof rawMsg !== 'object') return null;
+    const normalizedKey = normalizeMediaKey(rawMsg.mediaKey);
+    return {
+        ...rawMsg,
+        ...(normalizedKey ? { mediaKey: normalizedKey } : {})
+    };
+}
+
 function getMedia(content) {
     if (!content || typeof content !== 'object') return null;
-    if (content.imageMessage) return { type: 'image', msg: content.imageMessage };
-    if (content.videoMessage) return { type: 'video', msg: content.videoMessage };
-    if (content.audioMessage) return { type: 'audio', msg: content.audioMessage };
+    if (content.imageMessage) {
+        return { type: 'image', msg: sanitizeMediaMsg(content.imageMessage) };
+    }
+    if (content.videoMessage) {
+        return { type: 'video', msg: sanitizeMediaMsg(content.videoMessage) };
+    }
+    if (content.audioMessage) {
+        return { type: 'audio', msg: sanitizeMediaMsg(content.audioMessage) };
+    }
     return null;
 }
 
 function isViewOnceMedia(media, wrapped) {
+    if (!media?.msg) return false;
     return Boolean(
         wrapped ||
-        media?.msg?.viewOnce ||
-        media?.msg?.contextInfo?.isViewOnce
+        media.msg.viewOnce ||
+        media.msg.contextInfo?.isViewOnce ||
+        media.msg.isViewOnce
     );
 }
 
@@ -92,6 +137,11 @@ function isViewOnceMedia(media, wrapped) {
 function getReplyContext(message) {
     const { content } = unwrapContent(message?.message);
     if (!content) return null;
+
+    if (content.extendedTextMessage?.contextInfo?.quotedMessage) {
+        return content.extendedTextMessage.contextInfo;
+    }
+
     for (const value of Object.values(content)) {
         if (value && typeof value === 'object' && value.contextInfo?.quotedMessage) {
             return value.contextInfo;
@@ -124,7 +174,9 @@ function loadCached(id) {
         const p = cachePaths(id);
         if (!p || !fs.existsSync(p.meta) || !fs.existsSync(p.bin)) return null;
         const meta = JSON.parse(fs.readFileSync(p.meta, 'utf8'));
-        return { ...meta, buffer: fs.readFileSync(p.bin) };
+        const buffer = fs.readFileSync(p.bin);
+        if (!buffer || !buffer.length) return null;
+        return { ...meta, buffer };
     } catch (_) {
         return null;
     }
@@ -164,16 +216,19 @@ async function streamToBuffer(stream) {
 }
 
 function canDownload(msg) {
+    const key = normalizeMediaKey(msg?.mediaKey);
     return Boolean(
         msg &&
-        msg.mediaKey &&
-        ((typeof msg.url === 'string' && msg.url) ||
-         (typeof msg.directPath === 'string' && msg.directPath))
+        key &&
+        key.length > 0 &&
+        ((typeof msg.url === 'string' && msg.url.trim().length > 0) ||
+         (typeof msg.directPath === 'string' && msg.directPath.trim().length > 0))
     );
 }
 
 async function downloadMedia(media) {
-    const stream = await downloadContentFromMessage(media.msg, media.type);
+    const cleanMsg = sanitizeMediaMsg(media.msg);
+    const stream = await downloadContentFromMessage(cleanMsg, media.type);
     return streamToBuffer(stream);
 }
 
@@ -183,8 +238,6 @@ async function downloadMedia(media) {
  * it later. Safe to call without awaiting; it never throws.
  */
 let hookLogged = false;
-// Temporary: logs every incoming image/video/voice note so we can see how view-once arrives.
-// Set to false once .vv is working.
 const DEBUG_LOG_ALL_MEDIA = false;
 
 // Prevents the same message being downloaded twice when two hooks see it at once
@@ -212,25 +265,32 @@ async function cacheViewOnce(message) {
         const { content, viewOnce } = unwrapContent(root);
         const media = getMedia(content);
         if (DEBUG_LOG_ALL_MEDIA && media) {
-            console.log(`[VIEWONCE] Incoming ${media.type} ${id}: viewOnceFlag=${Boolean(media.msg.viewOnce)} wrapped=${viewOnce} hasKey=${Boolean(media.msg.mediaKey)} hasUrl=${Boolean(media.msg.url)} hasPath=${Boolean(media.msg.directPath)} top=${Object.keys(root).join(',')}`);
+            console.log(
+                `[VIEWONCE] Incoming ${media.type} ${id}: viewOnceFlag=${Boolean(media.msg.viewOnce)} wrapped=${viewOnce} hasKey=${Boolean(normalizeMediaKey(media.msg.mediaKey))} hasUrl=${Boolean(media.msg.url)} hasPath=${Boolean(media.msg.directPath)} top=${Object.keys(root).join(',')}`
+            );
         }
+
         if (!media || !isViewOnceMedia(media, viewOnce)) {
-            // Looks like view-once but we could not read it: show its shape for debugging
             if (/viewonce/i.test(JSON.stringify(Object.keys(root)))) {
-                console.log(`[VIEWONCE] Unrecognised view-once layout in ${id}: top=${Object.keys(root).join(',')} inner=${Object.keys(content || {}).join(',')}`);
+                console.log(
+                    `[VIEWONCE] Unrecognised view-once layout in ${id}: top=${Object.keys(root).join(',')} inner=${Object.keys(content || {}).join(',')}`
+                );
             }
             return false;
         }
+
         if (!canDownload(media.msg)) {
-            console.log(`[VIEWONCE] Saw view-once ${media.type} ${id} but it has no mediaKey/url, cannot save it`);
+            console.log(
+                `[VIEWONCE] Saw view-once ${media.type} ${id} but it lacks valid mediaKey/url/directPath, cannot save it`
+            );
             return false;
         }
 
         const p = cachePaths(id);
         if (!p) return false;
         ensureCacheDir();
-        if (fs.existsSync(p.meta)) return true; // already saved
-        if (inFlight.has(id)) return true;      // another hook is already saving it
+        if (fs.existsSync(p.meta) && fs.existsSync(p.bin)) return true; // already saved
+        if (inFlight.has(id)) return true; // another hook is already saving it
         inFlight.add(id);
 
         let buffer;
@@ -261,8 +321,6 @@ async function cacheViewOnce(message) {
 
 /* ---------------------- Fallback: the bot's message store ---------------------- */
 
-// The bot's own message store keeps the original message (with its media key),
-// so it can still unlock a view-once that was not saved by the hook.
 async function loadFromStore(chatId, stanzaId) {
     try {
         const store = require('../lib/lightweight_store');
@@ -349,20 +407,26 @@ async function viewonceCommand(sock, chatId, message) {
             return;
         }
 
+        const targetId = ctx.stanzaId;
+
         // 1. Preferred: media saved when the view-once message first arrived
-        const cached = loadCached(ctx.stanzaId);
+        const cached = targetId ? loadCached(targetId) : null;
         if (cached) {
             await sendUnlocked(sock, chatId, message, cached);
             return;
         }
-        const fromStore = await loadFromStore(chatId, ctx.stanzaId);
-        if (fromStore) {
-            console.log(`[VIEWONCE] Recovered ${ctx.stanzaId} from the message store`);
-            await sendUnlocked(sock, chatId, message, fromStore);
-            return;
+
+        // 2. Bot message store fallback
+        if (targetId) {
+            const fromStore = await loadFromStore(chatId, targetId);
+            if (fromStore) {
+                console.log(`[VIEWONCE] Recovered ${targetId} from the message store`);
+                await sendUnlocked(sock, chatId, message, fromStore);
+                return;
+            }
         }
 
-        if (placeholderIds.has(ctx.stanzaId)) {
+        if (targetId && placeholderIds.has(targetId)) {
             await reply([
                 '🚫 𝐖𝐡𝐚𝐭𝐬𝐀𝐩𝐩 𝐝𝐢𝐝 𝐧𝐨𝐭 𝐬𝐞𝐧𝐝 𝐭𝐡𝐢𝐬 𝐦𝐞𝐝𝐢𝐚 𝐭𝐨 𝐭𝐡𝐞 𝐛𝐨𝐭.',
                 '𝐕𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐝𝐢𝐚 𝐢𝐬 𝐧𝐞𝐯𝐞𝐫 𝐝𝐞𝐥𝐢𝐯𝐞𝐫𝐞𝐝 𝐭𝐨 𝐥𝐢𝐧𝐤𝐞𝐝 𝐝𝐞𝐯𝐢𝐜𝐞𝐬, 𝐬𝐨 𝐭𝐡𝐢𝐬 𝐛𝐨𝐭 𝐜𝐚𝐧𝐧𝐨𝐭 𝐮𝐧𝐥𝐨𝐜𝐤 𝐢𝐭.'
@@ -371,13 +435,19 @@ async function viewonceCommand(sock, chatId, message) {
         }
 
         let savedCount = 0;
-        try { savedCount = fs.existsSync(CACHE_DIR) ? fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith('.json')).length : 0; } catch (_) {}
-        console.log(`[VIEWONCE] No saved copy for ${ctx.stanzaId} (${savedCount} view-once item(s) saved so far)`);
+        try {
+            savedCount = fs.existsSync(CACHE_DIR)
+                ? fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith('.json')).length
+                : 0;
+        } catch (_) {}
+        console.log(`[VIEWONCE] No saved copy for ${targetId} (${savedCount} view-once item(s) saved so far)`);
 
-        // 2. Fallback: try the quoted copy (works only if WhatsApp kept the key)
+        // 3. Fallback: try the quoted copy (works only if WhatsApp kept the key)
         const { content, viewOnce } = unwrapContent(ctx.quotedMessage);
         const media = getMedia(content);
-        console.log(`[VIEWONCE] Quoted layout: top=${Object.keys(ctx.quotedMessage).join(',')} wrapped=${viewOnce} media=${media ? media.type : 'none'} hasKey=${Boolean(media?.msg?.mediaKey)} hasUrl=${Boolean(media?.msg?.url)} hasPath=${Boolean(media?.msg?.directPath)}`);
+        console.log(
+            `[VIEWONCE] Quoted layout: top=${Object.keys(ctx.quotedMessage).join(',')} wrapped=${viewOnce} media=${media ? media.type : 'none'} hasKey=${Boolean(normalizeMediaKey(media?.msg?.mediaKey))} hasUrl=${Boolean(media?.msg?.url)} hasPath=${Boolean(media?.msg?.directPath)}`
+        );
 
         if (!media || !isViewOnceMedia(media, viewOnce)) {
             await reply(['❌ 𝐓𝐡𝐚𝐭 𝐢𝐬𝐧’𝐭 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐢𝐦𝐚𝐠𝐞, 𝐯𝐢𝐝𝐞𝐨, 𝐨𝐫 𝐚𝐮𝐝𝐢𝐨.']);
@@ -419,18 +489,3 @@ async function viewonceCommand(sock, chatId, message) {
 module.exports = viewonceCommand;
 module.exports.cacheViewOnce = cacheViewOnce;
 module.exports.notePlaceholder = notePlaceholder;
-
-/* ----------------------------------------------------------------------------
- * HOOK (required for it to work reliably)
- * In your main message handler (where you receive `messages.upsert`), add this
- * BEFORE any command handling, for every message from every chat:
- *
- *   const { cacheViewOnce } = require('./commands/viewonce');
- *   ...
- *   sock.ev.on('messages.upsert', async ({ messages }) => {
- *       for (const msg of messages) {
- *           cacheViewOnce(msg);   // no await needed, never throws
- *           ...your existing handling...
- *       }
- *   });
- * -------------------------------------------------------------------------- */
