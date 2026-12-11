@@ -3,7 +3,7 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/anime.js
  * Description : Finds exact anime matches via Jikan (with AniList fallback),
- *               sends the anime cover image + details + animeani.web.app link,
+ *               sends the anime cover image + formatted details + animeani link,
  *               and handles animu reaction stickers/images/quotes.
  * ============================================================================ */
 
@@ -15,6 +15,7 @@ const webp = require('node-webpmux');
 const crypto = require('crypto');
 const settings = require('../settings');
 
+const ANIMEANI_HOME = 'https://animeani.web.app';
 const ANIMEANI_BASE = 'https://animeani.web.app/anime';
 const JIKAN_BASE = 'https://api.jikan.moe/v4';
 const ANILIST_BASE = 'https://graphql.anilist.co';
@@ -53,6 +54,24 @@ const ALIASES = {
     ds: 'demon slayer'
 };
 
+const GENRE_TAGS = {
+    action: '⚔️ #Action',
+    adventure: '🧭 #Adventure',
+    comedy: '😂 #Comedy',
+    drama: '🎭 #Drama',
+    fantasy: '🪄 #Fantasy',
+    horror: '👻 #Horror',
+    mystery: '🕵️ #Mystery',
+    romance: '💖 #Romance',
+    'sci-fi': '🚀 #SciFi',
+    slice: '🌿 #SliceOfLife',
+    'slice of life': '🌿 #SliceOfLife',
+    sports: '🏅 #Sports',
+    supernatural: '✨ #Supernatural',
+    suspense: '🔥 #Suspense',
+    thriller: '⚡ #Thriller'
+};
+
 const lookupCache = new Map();
 
 function getCachedLookup(key) {
@@ -78,10 +97,10 @@ function getBrandTitle() {
     return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
 }
 
-function formatAnimeCard(lines, headerTag = 'ANIME') {
+function formatSimpleCard(lines, headerTag = 'ANIME') {
     const brand = getBrandTitle();
     const cleanHeader = String(headerTag || 'ANIME').trim().toUpperCase();
-    const formattedRows = lines
+    const body = lines
         .map((line) => {
             if (line === '') return '';
             const sepIndex = line.indexOf(' : ');
@@ -98,7 +117,7 @@ function formatAnimeCard(lines, headerTag = 'ANIME') {
         '+------------------------------------------+',
         `| ${brand.padEnd(12, ' ')} | ${cleanHeader.padEnd(23, ' ')} |`,
         '+------------------------------------------+',
-        formattedRows,
+        body,
         '+------------------------------------------+'
     ]
         .filter((part, idx, arr) => !(part === '' && arr[idx - 1] === ''))
@@ -117,8 +136,8 @@ function slugify(text) {
         .replace(/^-+|-+$/g, '');
 }
 
-function buildAnimeaniUrl(item) {
-    return `${ANIMEANI_BASE}/${slugify(item.title_english)}-${item.mal_id}`;
+function buildAnimeaniUrl(titleEnglish, malId) {
+    return `${ANIMEANI_BASE}/${slugify(titleEnglish)}-${malId}`;
 }
 
 /* ------------------------ Exact match filtering -------------------------- */
@@ -209,7 +228,33 @@ async function jikanGet(endpoint, params) {
     return null;
 }
 
+function mapGenres(rawGenres = []) {
+    const names = rawGenres
+        .map((g) => (typeof g === 'string' ? g : g?.name))
+        .filter(Boolean);
+
+    if (names.length === 0) return 'N/A';
+
+    return names.slice(0, 4).map((name) => {
+        const key = String(name).toLowerCase().trim();
+        if (GENRE_TAGS[key]) return GENRE_TAGS[key];
+        const cleanTag = String(name).replace(/[^A-Za-z0-9]/g, '');
+        return `#${cleanTag || 'Anime'}`;
+    }).join(',  ');
+}
+
+function mapStatusLabel(rawStatus = '') {
+    const upper = String(rawStatus || '').toUpperCase();
+    if (upper.includes('FINISHED') || upper.includes('COMPLETED')) return 'FINISHED';
+    if (upper.includes('AIRING') || upper.includes('RELEASING')) return 'AIRING';
+    if (upper.includes('NOT_YET')) return 'UPCOMING';
+    return upper || 'N/A';
+}
+
 function toResult(item) {
+    const englishTitle = item.title_english || '';
+    const romajiTitle = item.title || '';
+    const displayTitle = englishTitle || romajiTitle || 'Unknown';
     const year = item.year || item.aired?.prop?.from?.year || 'N/A';
     const score = typeof item.score === 'number' ? item.score.toFixed(1) : (item.score ?? 'N/A');
     const image =
@@ -217,19 +262,21 @@ function toResult(item) {
         item.images?.jpg?.image_url ||
         item.images?.webp?.large_image_url ||
         '';
+    const combinedGenres = [...(item.genres || []), ...(item.themes || [])];
 
     return {
         malId: item.mal_id,
-        title: item.title_english || item.title || 'Unknown',
-        titleEnglish: item.title_english || '',
-        titleRomaji: item.title || '',
+        title: displayTitle,
+        titleEnglish: englishTitle,
+        titleRomaji: romajiTitle,
+        genresText: mapGenres(combinedGenres),
+        status: mapStatusLabel(item.status),
         type: item.type || 'N/A',
-        status: item.status || 'N/A',
         year,
-        episodes: item.episodes ?? '?',
+        episodes: item.episodes ?? 'N/A',
         score,
         image,
-        url: buildAnimeaniUrl(item)
+        url: buildAnimeaniUrl(englishTitle, item.mal_id)
     };
 }
 
@@ -245,6 +292,7 @@ async function searchAniListFallback(query) {
                         seasonYear
                         episodes
                         averageScore
+                        genres
                         coverImage {
                             large
                             extraLarge
@@ -277,13 +325,14 @@ async function searchAniListFallback(query) {
                 title: englishTitle || romajiTitle || 'Unknown',
                 titleEnglish: englishTitle,
                 titleRomaji: romajiTitle,
+                genresText: mapGenres(m.genres || []),
+                status: mapStatusLabel(m.status),
                 type: m.format || 'N/A',
-                status: m.status || 'N/A',
                 year: m.seasonYear || 'N/A',
-                episodes: m.episodes ?? '?',
+                episodes: m.episodes ?? 'N/A',
                 score: typeof m.averageScore === 'number' ? (m.averageScore / 10).toFixed(1) : 'N/A',
                 image: m.coverImage?.extraLarge || m.coverImage?.large || '',
-                url: buildAnimeaniUrl({ title_english: englishTitle, mal_id: m.idMal })
+                url: buildAnimeaniUrl(englishTitle, m.idMal)
             });
         }
         return out;
@@ -366,23 +415,37 @@ function extractMalId(raw) {
     return null;
 }
 
-/* ------------------------------ Lookup flow ------------------------------ */
+/* --------------------------- Anime Card Format --------------------------- */
 
-function buildAnimeDetailCard(item, queryLabel = '') {
-    const rows = [
-        ...(queryLabel ? [`Query    : ${queryLabel}`] : []),
-        `Title    : ${item.title}`,
-        `MAL ID   : ${item.malId}`,
-        `Format   : ${item.type}`,
-        `Year     : ${item.year}`,
-        `Episodes : ${item.episodes}`,
-        `Score    : ${item.score}`,
-        `Status   : ${item.status}`,
-        `Link     : ${item.url}`,
-        `By       : ${getBrandTitle()}`
-    ];
-    return formatAnimeCard(rows, 'ANIME DETAILS');
+function formatAnimeCard(item) {
+    const statusTag = item.status === 'FINISHED' ? '#completed' : '#ongoing';
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ 🌸㊂ ${item.title}㊂🌸`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⊙ Genres     : ${item.genresText}`,
+        `⊙ Status     : ${item.status}`,
+        '⊙ Source     : ANIME ANICADE',
+        `⊙ Episode    : ${item.episodes}`,
+        '⊙ Audio      : Japanese',
+        '⊙ Subtitle   : English',
+        '⊙ Codec      : HEVC | AAC',
+        '⊙ Resolution : 1080p',
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Link       : ${item.url}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        `${statusTag} #anime #subbed #animeani`,
+        '✩ Powered by ANIME ANICADE'
+    ].join('\n');
 }
+
+/* ------------------------------ Lookup flow ------------------------------ */
 
 async function handleAnimeLookup(sock, chatId, message, query, prefix) {
     const cleanQuery = String(query || '').trim();
@@ -391,12 +454,11 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         await sock.sendMessage(
             chatId,
             {
-                text: formatAnimeCard([
+                text: formatSimpleCard([
                     `Usage   : *${prefix}anime <title>*`,
+                    `Example : ${prefix}anime attack on titan`,
                     `Example : ${prefix}anime solo leveling`,
-                    `Example : ${prefix}anime jujutsu kaisen season 2`,
-                    `Example : ${prefix}anime 52299`,
-                    `By      : ${getBrandTitle()}`
+                    `Example : ${prefix}anime 52299`
                 ], 'ANIME LINKS')
             },
             { quoted: message }
@@ -419,11 +481,10 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
         await sock.sendMessage(
             chatId,
             {
-                text: formatAnimeCard([
+                text: formatSimpleCard([
                     `Status  : No exact match found`,
                     `Query   : *${cleanQuery}*`,
-                    `Tip     : Check spelling or include season if needed`,
-                    `By      : ${getBrandTitle()}`
+                    `Tip     : Include season if needed (e.g. season 2)`
                 ], 'ANIME NOT FOUND')
             },
             { quoted: message }
@@ -432,7 +493,7 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
     }
 
     const primary = results[0];
-    const detailCard = buildAnimeDetailCard(primary, cleanQuery);
+    const cardText = formatAnimeCard(primary);
 
     if (primary.image) {
         try {
@@ -446,7 +507,7 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
                 chatId,
                 {
                     image: imgBuffer,
-                    caption: detailCard
+                    caption: cardText
                 },
                 { quoted: message }
             );
@@ -456,7 +517,7 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
 
     await sock.sendMessage(
         chatId,
-        { text: detailCard },
+        { text: cardText },
         { quoted: message }
     );
 }
@@ -623,7 +684,7 @@ async function sendAnimu(sock, chatId, message, type) {
             chatId,
             {
                 image: { url: link },
-                caption: formatAnimeCard([
+                caption: formatSimpleCard([
                     `Type : ${type}`,
                     `By   : ${getBrandTitle()}`
                 ], 'ANIME MEDIA')
@@ -638,7 +699,7 @@ async function sendAnimu(sock, chatId, message, type) {
         await sock.sendMessage(
             chatId,
             {
-                text: formatAnimeCard([
+                text: formatSimpleCard([
                     formattedQuote,
                     '',
                     `By   : ${getBrandTitle()}`
@@ -652,7 +713,7 @@ async function sendAnimu(sock, chatId, message, type) {
     await sock.sendMessage(
         chatId,
         {
-            text: formatAnimeCard([
+            text: formatSimpleCard([
                 'Status : Fetch failed',
                 'Reason : Empty response from anime media API'
             ], 'ANIME ERROR')
@@ -694,7 +755,7 @@ async function animeCommand(sock, chatId, message, args) {
             await sock.sendMessage(
                 chatId,
                 {
-                    text: formatAnimeCard([
+                    text: formatSimpleCard([
                         `Usage : *${prefix}animu <type>*`,
                         `Types : ${typesList}`,
                         `By    : ${getBrandTitle()}`
@@ -713,7 +774,7 @@ async function animeCommand(sock, chatId, message, args) {
             await sock.sendMessage(
                 chatId,
                 {
-                    text: formatAnimeCard([
+                    text: formatSimpleCard([
                         'Status : Error',
                         `Reason : ${reason}`,
                         `By     : ${getBrandTitle()}`
