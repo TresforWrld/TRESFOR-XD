@@ -33,6 +33,7 @@ const { smsg } = require('./lib/myfunc');
 const store = require('./lib/lightweight_store');
 const settings = require('./settings');
 const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotManager');
+const { cacheViewOnce } = require('./commands/viewonce');
 
 let miniSessionsRestored = false;
 let isReconnecting = false;
@@ -121,17 +122,42 @@ function decorateMiniSocket(miniSock, mainSock) {
     miniSock.serializeM = (m) => smsg(miniSock, m, store);
 }
 
-async function processUpsertOnSocket(targetSock, chatUpdate) {
-    const messages = Array.isArray(chatUpdate?.messages) ? chatUpdate.messages : [];
-    const mek = messages[0];
+// Logs only messages that matter for view-once debugging (empty placeholders / view-once wrappers)
+function logViewOnceDiagnostics(type, m) {
+    try {
+        if (!m?.key || m.key.fromMe || m.key.remoteJid === 'status@broadcast') return;
+
+        if (!m.message) {
+            const stub = m.messageStubType;
+            if (stub === undefined || stub === 2) {
+                console.log(
+                    `[VIEWONCE][RAW] ${type} ${m.key.id} arrived WITHOUT content ` +
+                    `(stub=${stub}, params=${JSON.stringify(m.messageStubParameters || [])}). ` +
+                    'WhatsApp sent a placeholder; this is how undeliverable view-once media shows up.'
+                );
+            }
+            return;
+        }
+
+        const keys = Object.keys(m.message);
+        if (keys.some((k) => /viewonce/i.test(k))) {
+            console.log(`[VIEWONCE][RAW] ${type} ${m.key.id} view-once wrapper: ${keys.join(',')}`);
+        }
+    } catch (_) {}
+}
+
+async function processSingleMessage(targetSock, chatUpdate, mek) {
     if (!mek?.message || !mek?.key) return;
 
     if (mek.message.ephemeralMessage?.message) {
         mek.message = mek.message.ephemeralMessage.message;
     }
 
+    // Each message is handed on as its own single-message update
+    const singleUpdate = { ...chatUpdate, messages: [mek] };
+
     if (mek.key.remoteJid === 'status@broadcast') {
-        await handleStatus(targetSock, chatUpdate);
+        await handleStatus(targetSock, singleUpdate);
         return;
     }
 
@@ -144,10 +170,30 @@ async function processUpsertOnSocket(targetSock, chatUpdate) {
     if (msgId.startsWith('BAE5') && msgId.length === 16) return;
 
     try {
-        await handleMessages(targetSock, chatUpdate, true);
+        await handleMessages(targetSock, singleUpdate, true);
     } catch (err) {
         console.error('[HANDLE_MESSAGES ERROR]:', err?.message || err);
     }
+}
+
+async function processUpsertOnSocket(targetSock, chatUpdate) {
+    const messages = Array.isArray(chatUpdate?.messages) ? chatUpdate.messages : [];
+
+    // Save view-once media FIRST, before any filtering below can drop the message.
+    // WhatsApp strips the media key from quoted copies, so this is the only reliable moment.
+    for (const m of messages) {
+        try { cacheViewOnce(m); } catch (_) {}
+        logViewOnceDiagnostics(chatUpdate?.type, m);
+    }
+
+    // Handle EVERY message in the batch (the old code only looked at messages[0])
+    await Promise.all(
+        messages.map((mek) =>
+            processSingleMessage(targetSock, chatUpdate, mek).catch((err) =>
+                console.error('[UPSERT MESSAGE ERROR]:', err?.message || err)
+            )
+        )
+    );
 }
 
 setMessageHandler(async (mSock, singleMsg, meta = {}) => {
