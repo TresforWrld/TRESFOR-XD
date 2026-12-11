@@ -150,24 +150,24 @@ function logViewOnceDiagnostics(type, m) {
 async function processSingleMessage(targetSock, chatUpdate, mek) {
     if (!mek?.message || !mek?.key) return;
 
-    if (mek.message.ephemeralMessage?.message) {
-        mek.message = mek.message.ephemeralMessage.message;
-    }
+    // Avoid mutating original message object in-place; pass a shallow unwrapped view if ephemeral
+    const normalizedMsg = mek.message.ephemeralMessage?.message
+        ? { ...mek, message: mek.message.ephemeralMessage.message }
+        : mek;
 
-    // Each message is handed on as its own single-message update
-    const singleUpdate = { ...chatUpdate, messages: [mek] };
+    const singleUpdate = { ...chatUpdate, messages: [normalizedMsg] };
 
-    if (mek.key.remoteJid === 'status@broadcast') {
+    if (normalizedMsg.key.remoteJid === 'status@broadcast') {
         await handleStatus(targetSock, singleUpdate);
         return;
     }
 
-    if (targetSock.public === false && !mek.key.fromMe && chatUpdate.type === 'notify') {
-        const isGroup = String(mek.key.remoteJid || '').endsWith('@g.us');
+    if (targetSock.public === false && !normalizedMsg.key.fromMe && chatUpdate.type === 'notify') {
+        const isGroup = String(normalizedMsg.key.remoteJid || '').endsWith('@g.us');
         if (!isGroup) return;
     }
 
-    const msgId = String(mek.key.id || '');
+    const msgId = String(normalizedMsg.key.id || '');
     if (msgId.startsWith('BAE5') && msgId.length === 16) return;
 
     try {
@@ -183,11 +183,13 @@ async function processUpsertOnSocket(targetSock, chatUpdate) {
     // Save view-once media FIRST, before any filtering below can drop the message.
     // WhatsApp strips the media key from quoted copies, so this is the only reliable moment.
     for (const m of messages) {
-        try { cacheViewOnce(m); } catch (_) {}
+        try {
+            await cacheViewOnce(m);
+        } catch (_) {}
         logViewOnceDiagnostics(chatUpdate?.type, m);
     }
 
-    // Handle EVERY message in the batch (the old code only looked at messages[0])
+    // Handle EVERY message in the batch
     await Promise.all(
         messages.map((mek) =>
             processSingleMessage(targetSock, chatUpdate, mek).catch((err) =>
