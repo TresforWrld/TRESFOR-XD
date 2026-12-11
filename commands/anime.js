@@ -5,7 +5,8 @@
  * Description : Finds exact anime matches via Jikan (with AniList fallback),
  *               lists anime by starting letter (ANIME INDEX), provides random
  *               anime recommendations (animeRecCommand), attaches cover images
- *               reliably, and handles animu reaction stickers/images/quotes.
+ *               or assests/anicademedia guide.jpg on assisting cards, and
+ *               handles animu reaction stickers/images/quotes.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -21,6 +22,14 @@ const ANIMEANI_BASE = 'https://animeani.web.app/anime';
 const JIKAN_BASE = 'https://api.jikan.moe/v4';
 const ANILIST_BASE = 'https://graphql.anilist.co';
 const ANIMU_BASE = 'https://api.some-random-api.com/animu';
+
+const CANDIDATE_MEDIA_DIRS = [
+    path.join(process.cwd(), 'assests', 'anicademedia'),
+    path.join(__dirname, '..', 'assests', 'anicademedia'),
+    path.join(process.cwd(), 'assets', 'anicademedia'),
+    path.join(__dirname, '..', 'assets', 'anicademedia')
+];
+const MEDIA_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'];
 
 const HTTP_TIMEOUT_MS = 9000;
 const MEDIA_TIMEOUT_MS = 12000;
@@ -133,6 +142,60 @@ function formatSimpleCard(lines, headerTag = 'ANIME') {
         '#anime #subbed #animeani',
         '✩ Powered by ANIME ANICADE'
     ].join('\n');
+}
+
+/* --------------------- Local Media (guide.jpg / letters) ----------------- */
+
+function readFileIfValid(filePath) {
+    try {
+        if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+            const buf = fs.readFileSync(filePath);
+            if (buf && buf.length > 0) return buf;
+        }
+    } catch (_) {}
+    return null;
+}
+
+function getLocalMediaBuffer(baseName) {
+    const cleanBase = String(baseName || '').trim();
+    if (!cleanBase) return null;
+
+    const baseVariants = [...new Set([cleanBase, cleanBase.toLowerCase(), cleanBase.toUpperCase()])];
+    for (const dir of CANDIDATE_MEDIA_DIRS) {
+        for (const base of baseVariants) {
+            for (const ext of MEDIA_EXTENSIONS) {
+                const buf = readFileIfValid(path.join(dir, `${base}${ext}`));
+                if (buf) return buf;
+            }
+            const exactBuf = readFileIfValid(path.join(dir, base));
+            if (exactBuf) return exactBuf;
+        }
+    }
+    return null;
+}
+
+function getGuideMediaBuffer() {
+    return getLocalMediaBuffer('guide');
+}
+
+function getLetterMediaBuffer(letter) {
+    const clean = String(letter || '').trim();
+    if (!clean) return getGuideMediaBuffer();
+    const targetBase = clean === '#' ? '#' : clean.toLowerCase();
+    return getLocalMediaBuffer(targetBase) || getGuideMediaBuffer();
+}
+
+async function sendGuideCard(sock, chatId, message, cardText, preferredBuffer = null) {
+    const imgBuf = preferredBuffer || getGuideMediaBuffer() || await fetchCoverImageBuffer([]);
+    if (imgBuf) {
+        await sock.sendMessage(
+            chatId,
+            { image: imgBuf, caption: cardText },
+            { quoted: message }
+        );
+        return;
+    }
+    await sock.sendMessage(chatId, { text: cardText }, { quoted: message });
 }
 
 /* ----------------------------- URL building ------------------------------ */
@@ -421,7 +484,6 @@ function runFfmpeg(args) {
 async function ensureJpegBuffer(rawBuffer) {
     if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length < 32) return null;
 
-    // Quick magic-byte check: JPEG (FF D8) or PNG (89 50 4E 47)
     const isJpeg = rawBuffer[0] === 0xff && rawBuffer[1] === 0xd8;
     const isPng =
         rawBuffer[0] === 0x89 &&
@@ -433,7 +495,6 @@ async function ensureJpegBuffer(rawBuffer) {
         return rawBuffer;
     }
 
-    // Convert WebP/AVIF/other raster formats to JPEG so WhatsApp never rejects the image
     const tmpDir = path.join(process.cwd(), 'temp');
     if (!fs.existsSync(tmpDir)) {
         fs.mkdirSync(tmpDir, { recursive: true });
@@ -545,7 +606,7 @@ function startsWithLetter(title, letter) {
         .trim();
     if (!clean) return false;
     if (letter === '#') {
-        return !/^[A-Za-z]/.test(clean);
+        return /^[0-9]/.test(clean);
     }
     return clean[0].toUpperCase() === letter;
 }
@@ -557,31 +618,16 @@ async function getAnimeByLetter(letter) {
     const cached = getCachedLookup(cacheKey);
     if (cached) return cached;
 
-    let titles = [];
-    if (letter === '#') {
-        const data = await jikanGet('/anime', {
-            limit: 15,
-            sfw: true,
-            order_by: 'popularity',
-            sort: 'asc'
-        });
-        const list = Array.isArray(data?.data) ? data.data : [];
-        titles = list
-            .map((item) => toResult(item))
-            .filter((item) => startsWithLetter(item.title, '#'));
-    } else {
-        const data = await jikanGet('/anime', {
-            letter: letter.toLowerCase(),
-            limit: 15,
-            sfw: true,
-            order_by: 'popularity',
-            sort: 'asc'
-        });
-        const list = Array.isArray(data?.data) ? data.data : [];
-        titles = list
-            .map((item) => toResult(item))
-            .filter((item) => startsWithLetter(item.title, letter));
-    }
+    const params = letter === '#'
+        ? { limit: 20, sfw: true, order_by: 'popularity', sort: 'asc' }
+        : { letter: letter.toLowerCase(), limit: 20, sfw: true, order_by: 'popularity', sort: 'asc' };
+
+    const data = await jikanGet('/anime', params);
+    const list = Array.isArray(data?.data) ? data.data : [];
+
+    const titles = list
+        .map((item) => toResult(item))
+        .filter((item) => startsWithLetter(item.title, letter));
 
     const seen = new Set();
     const unique = [];
@@ -600,10 +646,7 @@ async function getAnimeByLetter(letter) {
 }
 
 function formatAnimeIndexCard(letter, entries, prefix) {
-    const listLines = entries.map((item, idx) => {
-        const epLabel = item.episodes && item.episodes !== 'N/A' ? ` (${item.episodes} eps)` : '';
-        return `${idx + 1}. ${item.title}${epLabel}`;
-    });
+    const listLines = entries.map((item, idx) => `${idx + 1}. ${item.title}`);
 
     return [
         '┏━━━━━━━━━━━━━❥❥❥',
@@ -619,7 +662,7 @@ function formatAnimeIndexCard(letter, entries, prefix) {
         `⌬ Watch More ~ ${ANIMEANI_HOME}`,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '━━━━━━━━━━━━━━━━━━━━',
-        `#animeindex #letter${letter.toLowerCase()} #anime #animeani`,
+        `#animeindex #letter${letter === '#' ? 'num' : letter.toLowerCase()} #anime #animeani`,
         '✩ Powered by ANIME ANICADE'
     ].join('\n');
 }
@@ -627,28 +670,28 @@ function formatAnimeIndexCard(letter, entries, prefix) {
 async function handleAnimeIndex(sock, chatId, message, letter, prefix) {
     const entries = await getAnimeByLetter(letter);
     if (!entries || entries.length === 0) {
-        await sock.sendMessage(
+        await sendGuideCard(
+            sock,
             chatId,
-            {
-                text: formatSimpleCard([
-                    `Letter  : ${letter}`,
-                    `Status  : No entries found`,
-                    `Tip     : Try another letter (e.g. ${prefix}anime A)`
-                ], `ANIME INDEX [ ${letter} ]`)
-            },
-            { quoted: message }
+            message,
+            formatSimpleCard([
+                `Letter  : ${letter}`,
+                `Status  : No entries found`,
+                `Tip     : Try another letter (e.g. ${prefix}anime A)`
+            ], `ANIME INDEX [ ${letter} ]`),
+            getGuideMediaBuffer()
         );
         return;
     }
 
     const cardText = formatAnimeIndexCard(letter, entries, prefix);
-    const coverBuffer = await fetchCoverImageBuffer(entries[0]?.images || []);
+    const letterBuffer = getLetterMediaBuffer(letter) || await fetchCoverImageBuffer(entries[0]?.images || []);
 
-    if (coverBuffer) {
+    if (letterBuffer) {
         await sock.sendMessage(
             chatId,
             {
-                image: coverBuffer,
+                image: letterBuffer,
                 caption: cardText
             },
             { quoted: message }
@@ -700,18 +743,18 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
     const cleanQuery = String(query || '').trim();
 
     if (!cleanQuery) {
-        await sock.sendMessage(
+        await sendGuideCard(
+            sock,
             chatId,
-            {
-                text: formatSimpleCard([
-                    `Usage   : *${prefix}anime <title>*`,
-                    `Index   : *${prefix}anime <A-Z>*`,
-                    `Random  : *${prefix}animerec*`,
-                    `Example : ${prefix}anime solo leveling`,
-                    `Example : ${prefix}anime A`
-                ], 'ANIME LINKS')
-            },
-            { quoted: message }
+            message,
+            formatSimpleCard([
+                `Usage   : *${prefix}anime <title>*`,
+                `Index   : *${prefix}anime <A-Z>*`,
+                `Random  : *${prefix}animerec*`,
+                `Example : ${prefix}anime solo leveling`,
+                `Example : ${prefix}anime A`
+            ], 'ANIME LINKS'),
+            getGuideMediaBuffer()
         );
         return;
     }
@@ -734,16 +777,16 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
     }
 
     if (results.length === 0) {
-        await sock.sendMessage(
+        await sendGuideCard(
+            sock,
             chatId,
-            {
-                text: formatSimpleCard([
-                    `Status  : No exact match found`,
-                    `Query   : *${cleanQuery}*`,
-                    `Tip     : Include season if needed (e.g. season 2)`
-                ], 'ANIME NOT FOUND')
-            },
-            { quoted: message }
+            message,
+            formatSimpleCard([
+                `Status  : No exact match found`,
+                `Query   : *${cleanQuery}*`,
+                `Tip     : Include season if needed (e.g. season 2)`
+            ], 'ANIME NOT FOUND'),
+            getGuideMediaBuffer()
         );
         return;
     }
@@ -779,28 +822,28 @@ async function animeRecCommand(sock, chatId, message) {
             return;
         }
 
-        await sock.sendMessage(
+        await sendGuideCard(
+            sock,
             chatId,
-            {
-                text: formatSimpleCard([
-                    'Status : Recommendation unavailable',
-                    'Reason : Could not fetch random anime right now'
-                ], 'ANIME REC')
-            },
-            { quoted: message }
+            message,
+            formatSimpleCard([
+                'Status : Recommendation unavailable',
+                'Reason : Could not fetch random anime right now'
+            ], 'ANIME REC'),
+            getGuideMediaBuffer()
         );
     } catch (err) {
         console.error('[ANIME] Error in animeRecCommand:', err?.message || err);
         try {
-            await sock.sendMessage(
+            await sendGuideCard(
+                sock,
                 chatId,
-                {
-                    text: formatSimpleCard([
-                        'Status : Error',
-                        `Reason : ${String(err?.message || 'Failed to pick anime').slice(0, 100)}`
-                    ], 'ANIME REC')
-                },
-                { quoted: message }
+                message,
+                formatSimpleCard([
+                    'Status : Error',
+                    `Reason : ${String(err?.message || 'Failed to pick anime').slice(0, 100)}`
+                ], 'ANIME REC'),
+                getGuideMediaBuffer()
             );
         } catch (_) {}
     }
@@ -969,29 +1012,29 @@ async function sendAnimu(sock, chatId, message, type) {
 
     const formattedQuote = formatQuoteText(data.quote);
     if (formattedQuote) {
-        await sock.sendMessage(
+        await sendGuideCard(
+            sock,
             chatId,
-            {
-                text: formatSimpleCard([
-                    formattedQuote,
-                    '',
-                    `By   : ${getBrandTitle()}`
-                ], 'ANIME QUOTE')
-            },
-            { quoted: message }
+            message,
+            formatSimpleCard([
+                formattedQuote,
+                '',
+                `By   : ${getBrandTitle()}`
+            ], 'ANIME QUOTE'),
+            getGuideMediaBuffer()
         );
         return;
     }
 
-    await sock.sendMessage(
+    await sendGuideCard(
+        sock,
         chatId,
-        {
-            text: formatSimpleCard([
-                'Status : Fetch failed',
-                'Reason : Empty response from anime media API'
-            ], 'ANIME ERROR')
-        },
-        { quoted: message }
+        message,
+        formatSimpleCard([
+            'Status : Fetch failed',
+            'Reason : Empty response from anime media API'
+        ], 'ANIME ERROR'),
+        getGuideMediaBuffer()
     );
 }
 
@@ -1032,16 +1075,16 @@ async function animeCommand(sock, chatId, message, args) {
                 }
             } catch (_) {}
 
-            await sock.sendMessage(
+            await sendGuideCard(
+                sock,
                 chatId,
-                {
-                    text: formatSimpleCard([
-                        `Usage : *${prefix}animu <type>*`,
-                        `Types : ${typesList}`,
-                        `By    : ${getBrandTitle()}`
-                    ], 'ANIME MENU')
-                },
-                { quoted: message }
+                message,
+                formatSimpleCard([
+                    `Usage : *${prefix}animu <type>*`,
+                    `Types : ${typesList}`,
+                    `By    : ${getBrandTitle()}`
+                ], 'ANIME MENU'),
+                getGuideMediaBuffer()
             );
             return;
         }
@@ -1051,16 +1094,16 @@ async function animeCommand(sock, chatId, message, args) {
         console.error('[ANIME] Error in anime command:', err?.message || err);
         try {
             const reason = String(err?.message || 'Request failed').slice(0, 100);
-            await sock.sendMessage(
+            await sendGuideCard(
+                sock,
                 chatId,
-                {
-                    text: formatSimpleCard([
-                        'Status : Error',
-                        `Reason : ${reason}`,
-                        `By     : ${getBrandTitle()}`
-                    ], 'ANIME ERROR')
-                },
-                { quoted: message }
+                message,
+                formatSimpleCard([
+                    'Status : Error',
+                    `Reason : ${reason}`,
+                    `By     : ${getBrandTitle()}`
+                ], 'ANIME ERROR'),
+                getGuideMediaBuffer()
             );
         } catch (_) {}
     }
