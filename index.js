@@ -406,7 +406,7 @@ async function startXeonBotInc() {
 
                 await delay(1500);
                 console.log(chalk.yellow(`\n\n                  ${chalk.bold.blue(`[ ${getBrandTitle()} ]`)}\n\n`));
-                console.log(chalk.cyan('< ================================================== >'));
+                console.log(chalk.cyan('< ======================== >'));
                 console.log(chalk.magenta(`\n${global.themeemoji || '•'} CREATOR : Tresfor Wrld (ANICADE Tech)`));
                 console.log(chalk.magenta(`${global.themeemoji || '•'} GITHUB  : tresforwrld`));
                 console.log(chalk.magenta(`${global.themeemoji || '•'} OWNER   : ${JSON.stringify(owner)}`));
