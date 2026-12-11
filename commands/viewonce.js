@@ -237,23 +237,35 @@ async function cacheViewOnce(message) {
     try {
         const id = message?.key?.id;
         const root = message?.message;
-        if (!id || !root) return false;
+        if (!id) return false;
+
+        if (!root) {
+            if (message?.messageStubType !== undefined) {
+                console.log(`[VV-STUB] id=${id} stub=${message.messageStubType} chat=${message?.key?.remoteJid}`);
+            }
+            return false;
+        }
 
         const { content, viewOnce } = unwrapContent(root);
         const media = getMedia(content);
-        if (!media || !isViewOnceMedia(media, viewOnce)) return false;
-
-        const hasKey = Boolean(normalizeMediaKey(media.msg?.mediaKey)?.length);
-        const hasUrl = typeof media.msg?.url === 'string' && media.msg.url.trim().length > 0;
-        const hasPath = typeof media.msg?.directPath === 'string' && media.msg.directPath.trim().length > 0;
-
-        console.log(
-            `[VV-ARRIVE] id=${id} type=${media.type} vo=${viewOnce || Boolean(media.msg?.viewOnce)} hasKey=${hasKey} hasUrl=${hasUrl} hasPath=${hasPath}`
+        const isVO = Boolean(
+            viewOnce ||
+            media?.msg?.viewOnce ||
+            media?.msg?.contextInfo?.isViewOnce ||
+            media?.msg?.isViewOnce
         );
 
-        if (!hasKey || (!hasUrl && !hasPath)) {
-            return false;
+        if (isVO || media) {
+            const hasKey = Boolean(normalizeMediaKey(media?.msg?.mediaKey)?.length);
+            const hasUrl = typeof media?.msg?.url === 'string' && media.msg.url.trim().length > 0;
+            const hasPath = typeof media?.msg?.directPath === 'string' && media.msg.directPath.trim().length > 0;
+            console.log(
+                `[VV-MSG] id=${id} type=${media?.type || 'none'} vo=${isVO} hasKey=${hasKey} hasUrl=${hasUrl} hasPath=${hasPath} keys=${Object.keys(content || {}).join(',')}`
+            );
         }
+
+        if (!media || !isVO) return false;
+        if (!canDownload(media.msg)) return false;
 
         const p = cachePaths(id);
         if (!p) return false;
