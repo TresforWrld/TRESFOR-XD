@@ -5,7 +5,8 @@
  * Description : Displays the TRESFOR-XD command menu with live active command
  *               count, alphabetically sorted sections and commands per section,
  *               a section list command, a single-section filter command, and a
- *               1-month New Commands section.
+ *               1-month New Commands section. Section names use the same plain
+ *               font as the commands, in ALL CAPS.
  * ============================================================================ */
 
 const settings = require('../settings');
@@ -15,6 +16,7 @@ const path = require('path');
 const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 const TODAY_ADDED_AT = '2026-12-11T00:00:00Z';
 const UPDATE_ADDED_AT = '2026-12-12T00:00:00Z';
+const UNI_ADDED_AT = '2026-12-12T00:00:00Z';
 
 function getRawMenuSections(prefix) {
     return [
@@ -131,18 +133,31 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}define <word>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}docfind <topic> [pdf|doc|md]`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}cite <auth|yr|title|src>`, addedAt: '2026-12-10T00:00:00Z' },
-                { cmd: `${prefix}outline <topic>`, addedAt: '2026-12-10T00:00:00Z' }
+                { cmd: `${prefix}outline <topic>`, addedAt: '2026-12-10T00:00:00Z' },
+                { cmd: `${prefix}arxiv <topic>`, addedAt: UNI_ADDED_AT },
+                { cmd: `${prefix}gdrive <link> [pdf]`, addedAt: UNI_ADDED_AT },
+                { cmd: `${prefix}wiki <topic>`, addedAt: UNI_ADDED_AT },
+                { cmd: `${prefix}synonym <word>`, addedAt: UNI_ADDED_AT },
+                { cmd: `${prefix}gpa <grade:credits ...>`, addedAt: UNI_ADDED_AT },
+                { cmd: `${prefix}remind <when> <message>`, addedAt: UNI_ADDED_AT },
+                { cmd: `${prefix}reminders`, addedAt: UNI_ADDED_AT },
+                { cmd: `${prefix}unremind <id|all>`, addedAt: UNI_ADDED_AT }
             ]
         },
         {
-            title: '🛠️ USEFUL TOOLS',
+            title: '🎌 ANIME ANICADE',
             commands: [
                 { cmd: `${prefix}anicade`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}anime <title>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}animerec`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}index <A-Z|#>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}animeani <title>`, addedAt: '2026-12-10T00:00:00Z' },
-                { cmd: `${prefix}animesite`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}animesite`, addedAt: TODAY_ADDED_AT }
+            ]
+        },
+        {
+            title: '🛠️ USEFUL TOOLS',
+            commands: [
                 { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}qr <text>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}shorten <link>`, addedAt: '2026-12-09T00:00:00Z' },
@@ -352,6 +367,12 @@ function stripLeadingDecoration(text) {
         .trim();
 }
 
+// Section names: same plain font as the commands (fancy/bold unicode letters are
+// folded to plain ASCII) and ALL CAPS. Emoji are untouched.
+function formatSectionTitle(title) {
+    return String(title || '').normalize('NFKC').toUpperCase();
+}
+
 function compareAlphabetical(a, b) {
     return String(a || '').localeCompare(String(b || ''), undefined, {
         numeric: true,
@@ -372,6 +393,7 @@ function getMenuSections(prefix) {
             );
             return {
                 ...section,
+                title: formatSectionTitle(section.title),
                 commands: sortedCommands
             };
         })
@@ -429,7 +451,7 @@ function renderSectionBlock(title, commandStrings) {
     const lines = commandStrings.map((c) => `✩ ${c}`).join('\n');
     return `
 ┏━━━━━━━━━━━━━❥❥❥
-┃ ${title}
+┃ ${formatSectionTitle(title)}
 ┗━━━━━━━━━━━━━❥❥❥
 ${lines}
 `.trim();
