@@ -80,22 +80,16 @@ function runFfmpegBlur(args, timeoutMs = 15000) {
 }
 
 /**
- * Adds a subtle blurred background of the same image at the top and bottom
- * so WhatsApp's preview container doesn't crop top/bottom edges.
+ * Fits the whole image inside a square canvas, filling the empty space with a
+ * blurred copy of it, so WhatsApp's preview never crops it.
  *
  * @param {Buffer} imageBuffer
- * @param {object} [options]
- * @param {number} [options.padRatio=0.11] - Subtle top & bottom margin ratio (~11% each)
- * @param {number} [options.blurSigma=16] - Blur radius on top/bottom extension
  * @returns {Promise<Buffer>}
  */
-async function addTopBottomBlurPadding(imageBuffer, options = {}) {
+async function addTopBottomBlurPadding(imageBuffer) {
     if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length < 64) {
         return imageBuffer;
     }
-
-    const padRatio = Math.min(Math.max(Number(options.padRatio) || 0.11, 0.04), 0.30);
-    const blurSigma = Math.min(Math.max(Number(options.blurSigma) || 16, 4), 36);
 
     const tmpDir = path.join(process.cwd(), 'temp');
     if (!fs.existsSync(tmpDir)) {
@@ -110,10 +104,10 @@ async function addTopBottomBlurPadding(imageBuffer, options = {}) {
         fs.writeFileSync(inputPath, imageBuffer);
 
         const filterGraph = [
-            `[0:v]scale=800:-2,setsar=1[fg]`,
-            `[fg]split[bgSrc][fgClean]`,
-            `[bgSrc]scale=800:ih*(1+2*${padRatio}):eval=frame,gblur=sigma=${blurSigma}:steps=2,setsar=1[bg]`,
-            `[bg][fgClean]overlay=(W-w)/2:(H-h)/2:shortest=1,format=yuvj420p[out]`
+            `[0:v]split[bgSrc][fgSrc]`,
+            `[bgSrc]scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080,gblur=sigma=24:steps=2[bg]`,
+            `[fgSrc]scale=1080:1080:force_original_aspect_ratio=decrease[fg]`,
+            `[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuvj420p[out]`
         ].join(';');
 
         await runFfmpegBlur([
@@ -126,19 +120,28 @@ async function addTopBottomBlurPadding(imageBuffer, options = {}) {
             outputPath
         ]);
 
-        if (fs.existsSync(outputPath)) {
-            const outBuf = fs.readFileSync(outputPath);
-            if (outBuf && outBuf.length > 64) {
-                return outBuf;
-            }
-        }
-
-        return imageBuffer;
-    } catch (_) {
+        const outBuf = fs.readFileSync(outputPath);
+        return outBuf.length > 64 ? outBuf : imageBuffer;
+    } catch (err) {
+        console.warn('[IMAGE] blur padding failed:', String(err?.message || err).slice(-200));
         return imageBuffer;
     } finally {
         try { fs.unlinkSync(inputPath); } catch (_) {}
         try { fs.unlinkSync(outputPath); } catch (_) {}
+    }
+}
+
+// Images may arrive as a Buffer, or as { url } holding a web link or file path.
+async function loadImageBuffer(image) {
+    if (Buffer.isBuffer(image)) return image;
+    const url = String(image?.url || '');
+    if (!url) return null;
+    try {
+        if (!/^https?:/i.test(url)) return fs.readFileSync(url);
+        const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        return res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+    } catch (_) {
+        return null;
     }
 }
 
@@ -150,12 +153,9 @@ function attachTopBottomBlurToSendMessage(sock) {
     const origSendMessage = sock.sendMessage.bind(sock);
     sock.sendMessage = async (jid, content, options = {}) => {
         let nextContent = content;
-        if (content && typeof content === 'object' && Buffer.isBuffer(content.image)) {
-            const paddedImage = await addTopBottomBlurPadding(content.image, {
-                padRatio: 0.11,
-                blurSigma: 16
-            });
-            nextContent = { ...content, image: paddedImage };
+        const imageBuffer = content?.image ? await loadImageBuffer(content.image) : null;
+        if (imageBuffer) {
+            nextContent = { ...content, image: await addTopBottomBlurPadding(imageBuffer) };
         }
         return await origSendMessage(jid, nextContent, options);
     };
