@@ -14,7 +14,6 @@
  *   UPDATE_BRANCH  branch to follow     (default: repo's default branch)
  *   GITHUB_TOKEN   only if the repo is private
  *   UPDATE_KEEP    extra comma-separated files/folders to never overwrite
- *   OWNER_NUMBER   comma-separated owner numbers (digits only)
  *   AUTO_UPDATE    "true" = install automatically when a new version appears
  * ============================================================================ */
 
@@ -24,6 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { formatCard, formatError } = require('../lib/uiFormat');
+const isOwnerOrSudo = require('../lib/isOwner');
 
 const REPO = process.env.UPDATE_REPO || 'TresforWrld/TRESFOR-XD';
 const BRANCH = process.env.UPDATE_BRANCH || '';
@@ -75,12 +75,14 @@ function fmtSize(bytes) {
     return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function isOwner(message) {
+async function isOwner(sock, chatId, message) {
     if (message?.key?.fromMe) return true;
-    const jid = message?.key?.participant || message?.key?.remoteJid || '';
-    const num = jid.split('@')[0].split(':')[0];
-    const owners = String(process.env.OWNER_NUMBER || '').split(',').map((s) => s.replace(/\D/g, '')).filter(Boolean);
-    return owners.includes(num);
+    try {
+        const senderId = message?.key?.participant || message?.key?.remoteJid;
+        return Boolean(await isOwnerOrSudo(senderId, sock, chatId));
+    } catch (_) {
+        return false;
+    }
 }
 
 async function getLatest() {
@@ -163,7 +165,7 @@ function restartSoon() {
 // ---------------------------------------------------------------------------
 async function checkUpdateCommand(sock, chatId, message) {
     try {
-        if (!isOwner(message)) {
+        if (!(await isOwner(sock, chatId, message))) {
             await sock.sendMessage(chatId, { text: formatError('🚫 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'Only the bot owner can check for updates.') }, { quoted: message });
             return;
         }
@@ -202,7 +204,7 @@ async function checkUpdateCommand(sock, chatId, message) {
 }
 
 async function updateCommand(sock, chatId, message) {
-    if (!isOwner(message)) {
+    if (!(await isOwner(sock, chatId, message))) {
         await sock.sendMessage(chatId, { text: formatError('🚫 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'Only the bot owner can update the bot.') }, { quoted: message });
         return;
     }
@@ -253,7 +255,13 @@ async function updateCommand(sock, chatId, message) {
 //   startAutoUpdate(sock, ownerJid)
 // Notifies the owner of new versions, or installs them if AUTO_UPDATE=true.
 // ---------------------------------------------------------------------------
+let autoStarted = false;
+let currentSock = null;
+
 function startAutoUpdate(sock, ownerJid, everyHours = 6) {
+    currentSock = sock; // keep the newest socket after reconnects
+    if (autoStarted) return;
+    autoStarted = true;
     let lastNotified = '';
 
     const tick = async () => {
@@ -266,13 +274,13 @@ function startAutoUpdate(sock, ownerJid, everyHours = 6) {
                 busy = true;
                 try {
                     await performUpdate(latest);
-                    await sock.sendMessage(ownerJid, { text: formatCard('✅ 𝐀𝐔𝐓𝐎 𝐔𝐏𝐃𝐀𝐓𝐄𝐃', [`Version : ${latest.short}`, 'Restarting bot...'], { includeFooterEmoji: false }) });
+                    await currentSock.sendMessage(ownerJid, { text: formatCard('✅ 𝐀𝐔𝐓𝐎 𝐔𝐏𝐃𝐀𝐓𝐄𝐃', [`Version : ${latest.short}`, 'Restarting bot...'], { includeFooterEmoji: false }) });
                     restartSoon();
                 } finally { busy = false; }
             } else if (lastNotified !== latest.sha) {
                 lastNotified = latest.sha;
                 const { date, time } = fmtDateTime(latest.iso);
-                await sock.sendMessage(ownerJid, {
+                await currentSock.sendMessage(ownerJid, {
                     text: formatCard('🆕 𝐔𝐏𝐃𝐀𝐓𝐄 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄', [`Latest : ${latest.short}`, `Date   : ${date}`, `Time   : ${time}`, `Size   : ~${fmtSize(latest.repoBytes)}`, '', 'Send *.update* to install.'], { includeFooterEmoji: false })
                 });
             }
