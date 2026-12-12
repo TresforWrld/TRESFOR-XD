@@ -29,7 +29,7 @@ async function anicadeGuideCommand(sock, chatId, message) {
 
         const text = [
             '┏━━━━━━━━━━━━━❥❥❥',
-            '┃ 🌸 𝐀𝐍𝐈𝐌𝐄 𝐀𝐍𝐈𝐂𝐀𝐃𝐄 𝐆𝐔𝐈𝐃𝐄',
+            '┃ ⛩️ 𝐀𝐍𝐈𝐌𝐄 𝐀𝐍𝐈𝐂𝐀𝐃𝐄 𝐆𝐔𝐈𝐃𝐄',
             '┗━━━━━━━━━━━━━❥❥❥',
             '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
             '⊙ Source    : ANIME ANICADE',
@@ -67,7 +67,7 @@ async function anicadeGuideCommand(sock, chatId, message) {
         await sock.sendMessage(
             chatId,
             {
-                text: formatCard('🌸 𝐀𝐍𝐈𝐌𝐄 𝐀𝐍𝐈𝐂𝐀𝐃𝐄', [
+                text: formatCard('⛩️ 𝐀𝐍𝐈𝐌𝐄 𝐀𝐍𝐈𝐂𝐀𝐃𝐄', [
                     'Portal : https://animeani.web.app',
                     'Use *.anime <title>* or *.animeani <title>*.'
                 ], { includeFooterEmoji: false })
