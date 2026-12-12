@@ -1,31 +1,50 @@
 /* ============================================================================
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
- * File        : commands/viewonce.js
+ * File        : commands/viewonce.js  (patched)
  * Description : Recovers WhatsApp view-once media from live messages,
- *               persisted message metadata, memory cache, and disk cache,
- *               and outputs it as an image.
+ *               persisted descriptors, memory cache and disk cache, and
+ *               resends it in its native type (image / video / audio).
  * ============================================================================ */
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
-const { execFile } = require('child_process');
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+
+// ---- Baileys loader (works for both CommonJS and ESM-only builds) ----------
+let _baileys = null;
+async function getBaileys() {
+    if (_baileys) return _baileys;
+    try {
+        _baileys = require('@whiskeysockets/baileys');
+    } catch (_) {
+        _baileys = await import('@whiskeysockets/baileys');
+    }
+    return _baileys;
+}
 
 const CACHE_DIR = path.join(process.cwd(), 'data', 'viewonce_cache');
 const META_INDEX_FILE = path.join(CACHE_DIR, 'message_index.json');
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
-const memoryCache = new Map(); // msgId -> { buffer, mime, caption, savedAt }
+const memoryCache = new Map();          // msgId -> { buffer, mime, caption, mediaType, chatId, savedAt }
 const messageDescriptorMap = new Map(); // msgId -> { descriptor, chatId, savedAt }
+
+const noopLogger = {
+    level: 'silent',
+    trace() {}, debug() {}, info() {}, warn() {}, error() {},
+    child() { return noopLogger; }
+};
+
+function log(...args) {
+    console.error('[VIEWONCE]', ...args);
+}
 
 function ensureCacheDir() {
     try {
-        if (!fs.existsSync(CACHE_DIR)) {
-            fs.mkdirSync(CACHE_DIR, { recursive: true });
-        }
-    } catch (_) {}
+        if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
+    } catch (err) {
+        log('cache dir error:', err?.message || err);
+    }
 }
 
 function formatBanner(lines) {
@@ -41,38 +60,57 @@ ${body}
 `.trim();
 }
 
+// ---- Buffer-safe JSON (FIX: mediaKey etc. were corrupted on disk) ----------
+// JSON.stringify turns Buffers into {type:'Buffer',data:[...]} and Uint8Arrays
+// into {"0":..,"1":..}. After a restart the mediaKey was no longer a Buffer,
+// so decryption failed. We store them as base64 and restore them on load.
+function jsonReplacer(_k, v) {
+    if (v && v.type === 'Buffer' && Array.isArray(v.data)) {
+        return { __b64: Buffer.from(v.data).toString('base64') };
+    }
+    if (v instanceof Uint8Array) {
+        return { __b64: Buffer.from(v).toString('base64') };
+    }
+    return v;
+}
+
+function jsonReviver(_k, v) {
+    if (v && typeof v === 'object' && typeof v.__b64 === 'string') {
+        return Buffer.from(v.__b64, 'base64');
+    }
+    return v;
+}
+
+function toBuf(v) {
+    if (!v) return v;
+    if (Buffer.isBuffer(v)) return v;
+    if (v instanceof Uint8Array) return Buffer.from(v);
+    if (typeof v === 'object' && v.type === 'Buffer' && Array.isArray(v.data)) return Buffer.from(v.data);
+    if (typeof v === 'object') return Buffer.from(Object.values(v));
+    if (typeof v === 'string') return Buffer.from(v, 'base64');
+    return v;
+}
+
+function normalizeMediaObj(mediaObj) {
+    const copy = { ...mediaObj };
+    for (const k of ['mediaKey', 'fileSha256', 'fileEncSha256']) {
+        if (copy[k]) copy[k] = toBuf(copy[k]);
+    }
+    return copy;
+}
+
+// ---- Message parsing -------------------------------------------------------
 function unwrapContent(content) {
     let current = content;
     let viewOnce = false;
 
     for (let i = 0; i < 20 && current && typeof current === 'object'; i++) {
-        if (current.ephemeralMessage?.message) {
-            current = current.ephemeralMessage.message;
-            continue;
-        }
-        if (current.viewOnceMessage?.message) {
-            current = current.viewOnceMessage.message;
-            viewOnce = true;
-            continue;
-        }
-        if (current.viewOnceMessageV2?.message) {
-            current = current.viewOnceMessageV2.message;
-            viewOnce = true;
-            continue;
-        }
-        if (current.viewOnceMessageV2Extension?.message) {
-            current = current.viewOnceMessageV2Extension.message;
-            viewOnce = true;
-            continue;
-        }
-        if (current.editedMessage?.message) {
-            current = current.editedMessage.message;
-            continue;
-        }
-        if (current.documentWithCaptionMessage?.message) {
-            current = current.documentWithCaptionMessage.message;
-            continue;
-        }
+        if (current.ephemeralMessage?.message) { current = current.ephemeralMessage.message; continue; }
+        if (current.viewOnceMessage?.message) { current = current.viewOnceMessage.message; viewOnce = true; continue; }
+        if (current.viewOnceMessageV2?.message) { current = current.viewOnceMessageV2.message; viewOnce = true; continue; }
+        if (current.viewOnceMessageV2Extension?.message) { current = current.viewOnceMessageV2Extension.message; viewOnce = true; continue; }
+        if (current.editedMessage?.message) { current = current.editedMessage.message; continue; }
+        if (current.documentWithCaptionMessage?.message) { current = current.documentWithCaptionMessage.message; continue; }
         break;
     }
 
@@ -88,7 +126,7 @@ function extractMediaDescriptor(rawContent) {
         { key: 'videoMessage', type: 'video', fallbackMime: 'video/mp4' },
         { key: 'stickerMessage', type: 'sticker', fallbackMime: 'image/webp' },
         { key: 'documentMessage', type: 'document', fallbackMime: 'application/octet-stream' },
-        { key: 'audioMessage', type: 'audio', fallbackMime: 'audio/ogg' }
+        { key: 'audioMessage', type: 'audio', fallbackMime: 'audio/ogg; codecs=opus' }
     ];
 
     for (const c of candidates) {
@@ -104,7 +142,6 @@ function extractMediaDescriptor(rawContent) {
             };
         }
     }
-
     return null;
 }
 
@@ -125,28 +162,26 @@ function extractContextInfo(message) {
     );
 }
 
+// ---- Descriptor persistence ------------------------------------------------
 function persistDescriptor(msgId, chatId, descriptor) {
     if (!msgId || !descriptor?.mediaObj) return;
 
-    messageDescriptorMap.set(msgId, {
-        descriptor,
-        chatId: chatId || '',
-        savedAt: Date.now()
-    });
+    messageDescriptorMap.set(msgId, { descriptor, chatId: chatId || '', savedAt: Date.now() });
 
     ensureCacheDir();
     try {
         let indexData = {};
         if (fs.existsSync(META_INDEX_FILE)) {
-            indexData = JSON.parse(fs.readFileSync(META_INDEX_FILE, 'utf8')) || {};
+            try {
+                indexData = JSON.parse(fs.readFileSync(META_INDEX_FILE, 'utf8'), jsonReviver) || {};
+            } catch (_) {
+                indexData = {}; // corrupted index, start fresh
+            }
         }
 
         const now = Date.now();
-        // Prune expired entries
         for (const [k, v] of Object.entries(indexData)) {
-            if (!v || now - (v.savedAt || 0) > CACHE_TTL_MS) {
-                delete indexData[k];
-            }
+            if (!v || now - (v.savedAt || 0) > CACHE_TTL_MS) delete indexData[k];
         }
 
         indexData[msgId] = {
@@ -159,8 +194,10 @@ function persistDescriptor(msgId, chatId, descriptor) {
             savedAt: now
         };
 
-        fs.writeFileSync(META_INDEX_FILE, JSON.stringify(indexData), 'utf8');
-    } catch (_) {}
+        fs.writeFileSync(META_INDEX_FILE, JSON.stringify(indexData, jsonReplacer), 'utf8');
+    } catch (err) {
+        log('persistDescriptor failed:', err?.message || err);
+    }
 }
 
 function lookupPersistedDescriptor(msgId) {
@@ -173,7 +210,7 @@ function lookupPersistedDescriptor(msgId) {
 
     try {
         if (!fs.existsSync(META_INDEX_FILE)) return null;
-        const indexData = JSON.parse(fs.readFileSync(META_INDEX_FILE, 'utf8')) || {};
+        const indexData = JSON.parse(fs.readFileSync(META_INDEX_FILE, 'utf8'), jsonReviver) || {};
         const entry = indexData[msgId];
         if (!entry || !entry.mediaObj) return null;
         if (Date.now() - (entry.savedAt || 0) > CACHE_TTL_MS) return null;
@@ -186,36 +223,35 @@ function lookupPersistedDescriptor(msgId) {
             caption: entry.caption || '',
             mimetype: entry.mimetype || 'image/jpeg'
         };
-        messageDescriptorMap.set(msgId, {
-            descriptor: desc,
-            chatId: entry.chatId || '',
-            savedAt: entry.savedAt
-        });
+        messageDescriptorMap.set(msgId, { descriptor: desc, chatId: entry.chatId || '', savedAt: entry.savedAt });
         return desc;
-    } catch (_) {
+    } catch (err) {
+        log('lookupPersistedDescriptor failed:', err?.message || err);
         return null;
     }
 }
 
-function writeCacheEntry(msgId, buffer, mime = 'image/jpeg', caption = '') {
+// ---- Binary cache ----------------------------------------------------------
+function safeName(msgId) {
+    return String(msgId).replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function writeCacheEntry(msgId, buffer, mime = 'image/jpeg', caption = '', mediaType = 'image') {
     if (!msgId || !Buffer.isBuffer(buffer) || buffer.length === 0) return;
 
-    memoryCache.set(msgId, {
-        buffer,
-        mime,
-        caption,
-        savedAt: Date.now()
-    });
+    memoryCache.set(msgId, { buffer, mime, caption, mediaType, savedAt: Date.now() });
 
     ensureCacheDir();
-    const safeName = String(msgId).replace(/[^a-zA-Z0-9_-]/g, '_');
-    const filePath = path.join(CACHE_DIR, `${safeName}.bin`);
-    const metaPath = path.join(CACHE_DIR, `${safeName}.json`);
-
+    const base = safeName(msgId);
     try {
-        fs.writeFileSync(filePath, buffer);
-        fs.writeFileSync(metaPath, JSON.stringify({ mime, caption, savedAt: Date.now() }));
-    } catch (_) {}
+        fs.writeFileSync(path.join(CACHE_DIR, `${base}.bin`), buffer);
+        fs.writeFileSync(
+            path.join(CACHE_DIR, `${base}.json`),
+            JSON.stringify({ mime, caption, mediaType, savedAt: Date.now() })
+        );
+    } catch (err) {
+        log('writeCacheEntry failed:', err?.message || err);
+    }
 }
 
 function readCacheEntry(msgId) {
@@ -224,14 +260,14 @@ function readCacheEntry(msgId) {
     const mem = memoryCache.get(msgId);
     if (mem && Buffer.isBuffer(mem.buffer) && mem.buffer.length > 0) {
         if (Date.now() - mem.savedAt <= CACHE_TTL_MS) {
-            return { buffer: mem.buffer, mime: mem.mime, caption: mem.caption || '' };
+            return { buffer: mem.buffer, mime: mem.mime, caption: mem.caption || '', mediaType: mem.mediaType || 'image' };
         }
         memoryCache.delete(msgId);
     }
 
-    const safeName = String(msgId).replace(/[^a-zA-Z0-9_-]/g, '_');
-    const filePath = path.join(CACHE_DIR, `${safeName}.bin`);
-    const metaPath = path.join(CACHE_DIR, `${safeName}.json`);
+    const base = safeName(msgId);
+    const filePath = path.join(CACHE_DIR, `${base}.bin`);
+    const metaPath = path.join(CACHE_DIR, `${base}.json`);
 
     try {
         if (!fs.existsSync(filePath)) return null;
@@ -246,17 +282,20 @@ function readCacheEntry(msgId) {
 
         let mime = 'image/jpeg';
         let caption = '';
+        let mediaType = 'image';
         if (fs.existsSync(metaPath)) {
             try {
                 const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
                 if (parsed?.mime) mime = parsed.mime;
                 if (parsed?.caption) caption = parsed.caption;
+                if (parsed?.mediaType) mediaType = parsed.mediaType;
             } catch (_) {}
         }
 
-        memoryCache.set(msgId, { buffer, mime, caption, savedAt: Date.now() });
-        return { buffer, mime, caption };
-    } catch (_) {
+        memoryCache.set(msgId, { buffer, mime, caption, mediaType, savedAt: Date.now() });
+        return { buffer, mime, caption, mediaType };
+    } catch (err) {
+        log('readCacheEntry failed:', err?.message || err);
         return null;
     }
 }
@@ -268,45 +307,52 @@ function notePlaceholder(msgId) {
     }
 }
 
+// ---- Download --------------------------------------------------------------
 async function downloadMediaBuffer(descriptor, sock = null, fullMsg = null) {
     if (!descriptor?.mediaObj) return null;
 
-    const streamTypes = [
-        descriptor.mediaType,
-        'image',
-        'video',
-        'sticker',
-        'document',
-        'audio'
-    ];
-    const uniqueTypes = [...new Set(streamTypes)];
+    const { downloadContentFromMessage, downloadMediaMessage } = await getBaileys();
 
-    for (const streamType of uniqueTypes) {
-        try {
-            const stream = await downloadContentFromMessage(descriptor.mediaObj, streamType);
-            const chunks = [];
-            for await (const chunk of stream) {
-                if (chunk) chunks.push(Buffer.from(chunk));
-            }
-            const full = Buffer.concat(chunks);
-            if (full.length > 0) {
-                return full;
-            }
-        } catch (_) {}
+    // Attempt 1: direct decrypt/download using the CORRECT media type only.
+    try {
+        const stream = await downloadContentFromMessage(
+            normalizeMediaObj(descriptor.mediaObj),
+            descriptor.mediaType
+        );
+        const chunks = [];
+        for await (const chunk of stream) {
+            if (chunk) chunks.push(Buffer.from(chunk));
+        }
+        const full = Buffer.concat(chunks);
+        if (full.length > 0) return full;
+    } catch (err) {
+        log(`downloadContentFromMessage(${descriptor.mediaType}) failed:`, err?.message || err);
     }
 
-    if (sock && typeof sock.downloadMediaMessage === 'function' && fullMsg?.message) {
+    // Attempt 2: full-message download, with re-upload request for expired media.
+    if (fullMsg?.message && typeof downloadMediaMessage === 'function') {
         try {
-            const downloaded = await sock.downloadMediaMessage(fullMsg, 'buffer', {});
-            if (Buffer.isBuffer(downloaded) && downloaded.length > 0) {
-                return downloaded;
-            }
-        } catch (_) {}
+            const downloaded = await downloadMediaMessage(
+                fullMsg,
+                'buffer',
+                {},
+                {
+                    logger: noopLogger,
+                    reuploadRequest: sock && typeof sock.updateMediaMessage === 'function'
+                        ? sock.updateMediaMessage
+                        : undefined
+                }
+            );
+            if (Buffer.isBuffer(downloaded) && downloaded.length > 0) return downloaded;
+        } catch (err) {
+            log('downloadMediaMessage failed:', err?.message || err);
+        }
     }
 
     return null;
 }
 
+// Call this from your main message handler for EVERY incoming message.
 async function cacheViewOnce(rawMessage, sock = null) {
     try {
         const msgId = rawMessage?.key?.id;
@@ -314,88 +360,54 @@ async function cacheViewOnce(rawMessage, sock = null) {
 
         const chatId = rawMessage?.key?.remoteJid || '';
         const descriptor = extractMediaDescriptor(rawMessage.message);
-        if (!descriptor) return null;
+        if (!descriptor || !descriptor.isViewOnce) return null;
 
         persistDescriptor(msgId, chatId, descriptor);
 
         const buf = await downloadMediaBuffer(descriptor, sock, rawMessage);
         if (buf && buf.length > 0) {
-            writeCacheEntry(msgId, buf, descriptor.mimetype, descriptor.caption);
+            writeCacheEntry(msgId, buf, descriptor.mimetype, descriptor.caption, descriptor.mediaType);
             return { buffer: buf, descriptor };
         }
-    } catch (_) {}
+    } catch (err) {
+        log('cacheViewOnce failed:', err?.message || err);
+    }
     return null;
 }
 
-function runFfmpeg(args, timeoutMs = 15000) {
-    return new Promise((resolve, reject) => {
-        execFile('ffmpeg', args, { timeout: timeoutMs }, (err, _stdout, stderr) => {
-            if (err) {
-                reject(new Error(stderr || err.message || 'FFmpeg failed'));
-                return;
-            }
-            resolve();
-        });
-    });
-}
-
-function isJpegOrPng(buf) {
-    if (!Buffer.isBuffer(buf) || buf.length < 8) return false;
-    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8;
-    const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
-    return isJpeg || isPng;
-}
-
-async function coerceToImageBuffer(rawBuffer, mime = 'image/jpeg') {
-    if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) return null;
-    if (isJpegOrPng(rawBuffer)) return rawBuffer;
-
-    ensureCacheDir();
-    const tmpDir = path.join(process.cwd(), 'temp');
-    try {
-        if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
-    } catch (_) {}
-
-    const stamp = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const ext = String(mime || '').includes('video')
-        ? 'mp4'
-        : String(mime || '').includes('webp')
-            ? 'webp'
-            : 'bin';
-    const inPath = path.join(tmpDir, `vo_in_${stamp}.${ext}`);
-    const outPath = path.join(tmpDir, `vo_out_${stamp}.jpg`);
-
-    try {
-        fs.writeFileSync(inPath, rawBuffer);
-        await runFfmpeg([
-            '-y',
-            '-i', inPath,
-            '-frames:v', '1',
-            '-q:v', '2',
-            outPath
-        ]);
-
-        if (fs.existsSync(outPath)) {
-            const outBuf = fs.readFileSync(outPath);
-            if (outBuf && outBuf.length > 0) {
-                return outBuf;
-            }
-        }
-    } catch (_) {}
-    finally {
-        try { fs.unlinkSync(inPath); } catch (_) {}
-        try { fs.unlinkSync(outPath); } catch (_) {}
-    }
-
-    return rawBuffer;
-}
-
+// ---- Resolve the media the user replied to ---------------------------------
 async function resolveQuotedOrCachedMedia(sock, chatId, message) {
     const ctxInfo = extractContextInfo(message);
     const stanzaId = ctxInfo?.stanzaId || '';
     const quotedMsgObj = ctxInfo?.quotedMessage || null;
 
-    // 1. Direct quotedMessage descriptor
+    if (!stanzaId && !quotedMsgObj) return null; // nothing was replied to
+
+    // 1. Cached binary (best path: downloaded when the message arrived)
+    if (stanzaId) {
+        const cached = readCacheEntry(stanzaId);
+        if (cached?.buffer?.length > 0) return cached;
+    }
+
+    // 2. Re-download from a persisted descriptor
+    if (stanzaId) {
+        const persistedDesc = lookupPersistedDescriptor(stanzaId);
+        if (persistedDesc) {
+            const buf = await downloadMediaBuffer(persistedDesc, sock);
+            if (buf && buf.length > 0) {
+                writeCacheEntry(stanzaId, buf, persistedDesc.mimetype, persistedDesc.caption, persistedDesc.mediaType);
+                return {
+                    buffer: buf,
+                    mime: persistedDesc.mimetype,
+                    caption: persistedDesc.caption || '',
+                    mediaType: persistedDesc.mediaType
+                };
+            }
+        }
+    }
+
+    // 3. Whatever the quoted message itself still carries
+    //    (WhatsApp often strips the media key from quoted view-once messages)
     if (quotedMsgObj) {
         const desc = extractMediaDescriptor(quotedMsgObj);
         if (desc) {
@@ -405,51 +417,18 @@ async function resolveQuotedOrCachedMedia(sock, chatId, message) {
                 message: quotedMsgObj
             });
             if (buf && buf.length > 0) {
-                if (stanzaId) writeCacheEntry(stanzaId, buf, desc.mimetype, desc.caption);
-                return { buffer: buf, mime: desc.mimetype, caption: desc.caption };
+                if (stanzaId) writeCacheEntry(stanzaId, buf, desc.mimetype, desc.caption, desc.mediaType);
+                return { buffer: buf, mime: desc.mimetype, caption: desc.caption, mediaType: desc.mediaType };
             }
         }
     }
 
-    // 2. Cached binary buffer by stanzaId
-    if (stanzaId) {
-        const cached = readCacheEntry(stanzaId);
-        if (cached?.buffer?.length > 0) {
-            return { buffer: cached.buffer, mime: cached.mime, caption: cached.caption || '' };
-        }
-
-        // 3. Re-download using persisted descriptor if binary wasn't cached yet
-        const persistedDesc = lookupPersistedDescriptor(stanzaId);
-        if (persistedDesc) {
-            const buf = await downloadMediaBuffer(persistedDesc, sock);
-            if (buf && buf.length > 0) {
-                writeCacheEntry(stanzaId, buf, persistedDesc.mimetype, persistedDesc.caption);
-                return { buffer: buf, mime: persistedDesc.mimetype, caption: persistedDesc.caption || '' };
-            }
-        }
-    }
-
-    // 4. Fallback: scan most recent cached media entries
-    for (const [, entry] of [...memoryCache.entries()].reverse()) {
-        if (entry?.buffer && Buffer.isBuffer(entry.buffer) && entry.buffer.length > 0) {
-            if (Date.now() - entry.savedAt <= CACHE_TTL_MS) {
-                return { buffer: entry.buffer, mime: entry.mime || 'image/jpeg', caption: entry.caption || '' };
-            }
-        }
-    }
-
-    // 5. Fallback: check current message itself
-    const selfDesc = extractMediaDescriptor(message?.message);
-    if (selfDesc) {
-        const buf = await downloadMediaBuffer(selfDesc, sock, message);
-        if (buf && buf.length > 0) {
-            return { buffer: buf, mime: selfDesc.mimetype, caption: selfDesc.caption };
-        }
-    }
-
+    // NOTE: the old "grab the most recent cached media" fallback was removed.
+    // It could return media from a different chat/person.
     return null;
 }
 
+// ---- Command ---------------------------------------------------------------
 async function viewOnceCommand(sock, chatId, message) {
     if (!sock || !chatId || !message?.key) return;
 
@@ -461,24 +440,26 @@ async function viewOnceCommand(sock, chatId, message) {
                     '⚠️ 𝐍𝐨 𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐌𝐞𝐝𝐢𝐚 𝐅𝐨𝐮𝐧𝐝',
                     '𝐑𝐞𝐩𝐥𝐲 𝐭𝐨 𝐚 𝐯𝐢𝐞𝐰-𝐨𝐧𝐜𝐞 𝐦𝐞𝐬𝐬𝐚𝐠𝐞 𝐚𝐧𝐝 𝐭𝐫𝐲 𝐚𝐠𝐚𝐢𝐧.'
                 ])
-            });
+            }, { quoted: message });
             return;
         }
 
-        const imageBuffer = await coerceToImageBuffer(resolved.buffer, resolved.mime);
-        const captionLines = [
-            '🔓 𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝 (𝐈𝐦𝐚𝐠𝐞)'
-        ];
-        if (resolved.caption) {
-            captionLines.push(`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${resolved.caption}`);
-        }
+        const mediaType = resolved.mediaType || (String(resolved.mime).startsWith('video') ? 'video' : 'image');
+        const label = mediaType === 'video' ? 'Video' : mediaType === 'audio' ? 'Audio' : 'Image';
+        const captionLines = [`🔓 𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐔𝐧𝐥𝐨𝐜𝐤𝐞𝐝 (${label})`];
+        if (resolved.caption) captionLines.push(`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${resolved.caption}`);
+        const caption = formatBanner(captionLines);
 
-        await sock.sendMessage(chatId, {
-            image: imageBuffer || resolved.buffer,
-            caption: formatBanner(captionLines)
-        });
+        if (mediaType === 'video') {
+            await sock.sendMessage(chatId, { video: resolved.buffer, caption, mimetype: resolved.mime || 'video/mp4' }, { quoted: message });
+        } else if (mediaType === 'audio') {
+            await sock.sendMessage(chatId, { audio: resolved.buffer, mimetype: resolved.mime || 'audio/ogg; codecs=opus', ptt: true }, { quoted: message });
+            await sock.sendMessage(chatId, { text: caption });
+        } else {
+            await sock.sendMessage(chatId, { image: resolved.buffer, caption }, { quoted: message });
+        }
     } catch (err) {
-        console.error('[VIEWONCE] Error:', err?.message || err);
+        log('Error:', err?.stack || err?.message || err);
         try {
             await sock.sendMessage(chatId, {
                 text: formatBanner([
