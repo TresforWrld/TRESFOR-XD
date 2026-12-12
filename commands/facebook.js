@@ -3,7 +3,7 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/facebook.js
  * Description : Downloads Facebook videos and reels using primary and
- *               fallback endpoints, validates real video data, streams to
+ *               fallback endpoints, validates real video data, sends to
  *               WhatsApp cleanly, and formats output in TRESFOR-XD banner style.
  * ============================================================================ */
 
@@ -39,14 +39,16 @@ ${body}
 }
 
 function cleanupTempFile(filePath) {
-    if (!filePath) return;
+    if (!filePath || typeof filePath !== "string") return;
     try {
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        if (fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+        }
     } catch (_) {}
 }
 
-function scheduleTempCleanup(filePath, delayMs = 15000) {
-    if (!filePath) return;
+function scheduleTempCleanup(filePath, delayMs = 20000) {
+    if (!filePath || typeof filePath !== "string") return;
     const timer = setTimeout(() => cleanupTempFile(filePath), delayMs);
     if (typeof timer.unref === "function") timer.unref();
 }
@@ -65,14 +67,20 @@ function sleep(ms) {
 }
 
 function isLikelyFacebookPageUrl(url) {
-    return /^https?:\/\/(?:www\.|m\.|web\.|mbasic\.)?(?:facebook\.com|fb\.watch)\b/i.test(url);
+    return /^https?:\/\/(?:www\.|m\.|web\.|mbasic\.)?(?:facebook\.com|fb\.watch)\b/i.test(String(url || ""));
 }
 
 // --- Verify Buffer Is Actual Video / Binary Media (Not HTML, JSON, or Text) ---
 function isValidVideoBuffer(buf) {
-    if (!Buffer.isBuffer(buf) || buf.length < 4096) return false;
+    if (!buf || !Buffer.isBuffer(buf) || buf.length < 4096) return false;
 
-    const headText = buf.slice(0, 128).toString("utf8").trim().toLowerCase();
+    let headText = "";
+    try {
+        headText = buf.subarray(0, Math.min(128, buf.length)).toString("utf8").trim().toLowerCase();
+    } catch (_) {
+        return false;
+    }
+
     if (
         headText.startsWith("<!doctype") ||
         headText.startsWith("<html") ||
@@ -86,10 +94,9 @@ function isValidVideoBuffer(buf) {
         return false;
     }
 
-    // Check MP4/MOV 'ftyp' box signature near bytes 4..12 or Matroska/WebM EBML header
-    const hasFtyp = buf.slice(4, 12).toString("ascii").includes("ftyp");
-    const isWebm = buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3;
-    const isFlv = buf[0] === 0x46 && buf[1] === 0x4C && buf[2] === 0x56;
+    const hasFtyp = buf.length >= 12 && buf.subarray(4, 12).toString("ascii").includes("ftyp");
+    const isWebm = buf.length >= 4 && buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3;
+    const isFlv = buf.length >= 3 && buf[0] === 0x46 && buf[1] === 0x4C && buf[2] === 0x56;
 
     return hasFtyp || isWebm || isFlv || buf.length > 65536;
 }
@@ -117,6 +124,7 @@ function extractDownloadUrl(data, depth = 0) {
         const preferredKeys = [
             "hd",
             "video_hd",
+            "downloadUrl",
             "sd",
             "video_sd",
             "download",
@@ -155,9 +163,9 @@ function buildRequestEndpoints(facebookUrl) {
     const keyParam = apiKey ? `apikey=${encodeURIComponent(apiKey)}&` : "";
 
     return [
+        `https://apis.emmyhenztech.name.ng/api/fbdown?url=${encUrl}`,
         `${SERVICE_BASE_URL}/api/download/facebook?${keyParam}url=${encUrl}`,
         `${SERVICE_BASE_URL}/api/download?${keyParam}type=mp4&url=${encUrl}`,
-        `https://apis.emmyhenztech.name.ng/api/fbdown?url=${encUrl}`,
         `https://api.siputzx.my.id/api/d/fbdl?url=${encUrl}`,
         `https://api.ryzendesu.vip/api/downloader/fbdl?url=${encUrl}`,
         `https://api.giftedtech.my.id/api/download/fbdl?apikey=gifted&url=${encUrl}`
@@ -184,7 +192,11 @@ async function requestFacebookMedia(facebookUrl) {
                     }
                 });
 
-                const rawBuffer = Buffer.from(response.data);
+                if (!response || response.data == null) {
+                    throw new Error("Empty response payload.");
+                }
+
+                const rawBuffer = Buffer.isBuffer(response.data) ? response.data : Buffer.from(response.data);
                 if (!rawBuffer.length) {
                     throw new Error("Empty response received.");
                 }
@@ -238,6 +250,10 @@ async function requestFacebookMedia(facebookUrl) {
 
 // --- Download Video Buffer With Fallback Headers ---
 async function downloadVideoToBuffer(videoUrl) {
+    if (!videoUrl || typeof videoUrl !== "string") {
+        throw new Error("Missing video download URL.");
+    }
+
     const headerSets = [
         {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -261,12 +277,16 @@ async function downloadVideoToBuffer(videoUrl) {
                 headers
             });
 
+            if (!videoResponse || videoResponse.data == null) {
+                throw new Error("Empty video response.");
+            }
+
             const contentType = String(videoResponse.headers?.["content-type"] || "").toLowerCase();
             if (contentType.includes("text/html") || contentType.includes("application/json")) {
                 throw new Error(`Download target returned ${contentType} instead of video.`);
             }
 
-            const buf = Buffer.from(videoResponse.data);
+            const buf = Buffer.isBuffer(videoResponse.data) ? videoResponse.data : Buffer.from(videoResponse.data);
             if (!isValidVideoBuffer(buf)) {
                 throw new Error("Downloaded payload is empty or not a valid video.");
             }
@@ -324,7 +344,7 @@ async function facebookCommand(sock, chatId, message) {
                     text: formatFacebookBanner([
                         "⚠️ 𝐋𝐢𝐧𝐤 𝐑𝐞𝐪𝐮𝐢𝐫𝐞𝐝",
                         "𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐯𝐢𝐝𝐞𝐨 𝐥𝐢𝐧𝐤.",
-                        "𝐄𝐱𝐚𝐦𝐩𝐥𝐞 : *.𝐟𝐚𝐜𝐞𝐛𝐨𝐨𝐤 <𝐮𝐫𝐥>*"
+                        "𝐄𝐱𝐚𝐦𝐩𝐥𝐞 : *.𝐟𝐛 <𝐮𝐫𝐥>*"
                     ], "⚠️ 𝐅𝐁 𝐔𝐒𝐀𝐆𝐄")
                 },
                 { quoted: message }
@@ -370,8 +390,10 @@ async function facebookCommand(sock, chatId, message) {
             throw new Error("Received invalid or corrupted video buffer.");
         }
 
+        const tempDir = os.tmpdir() || "/tmp";
+        fs.mkdirSync(tempDir, { recursive: true });
         tempFile = path.join(
-            os.tmpdir(),
+            tempDir,
             `tresfor_fb_${Date.now()}_${Math.random().toString(36).slice(2)}.mp4`
         );
         fs.writeFileSync(tempFile, videoBuffer);
@@ -379,7 +401,7 @@ async function facebookCommand(sock, chatId, message) {
         await sock.sendMessage(
             chatId,
             {
-                video: fs.createReadStream(tempFile),
+                video: videoBuffer,
                 mimetype: "video/mp4",
                 fileName: "TRESFOR-XD_Facebook_Video.mp4",
                 caption: formatFacebookBanner([
