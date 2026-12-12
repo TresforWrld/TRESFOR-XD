@@ -160,6 +160,36 @@ const { formatCard, formatError } = require('./lib/uiFormat');
 const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
 
 // ============================================================================
+// CHANNEL / NEWSLETTER AUTO-FOLLOW HELPER
+// ============================================================================
+const followedSockets = new WeakSet();
+
+async function followChannelSafely(sock, newsletterJid) {
+    if (!sock || !newsletterJid || typeof sock.newsletterFollow !== 'function') {
+        return false;
+    }
+    try {
+        await sock.newsletterFollow(newsletterJid);
+        return true;
+    } catch (err) {
+        console.warn('[NEWSLETTER] Auto-follow skipped:', err?.message || err);
+        return false;
+    }
+}
+
+function triggerAutoFollowForSocket(sock) {
+    if (!sock || followedSockets.has(sock)) return;
+    followedSockets.add(sock);
+    const newsletterJid = String(
+        settings.newsletterJid ||
+        process.env.NEWSLETTER_JID ||
+        ''
+    ).trim();
+    if (!newsletterJid) return;
+    followChannelSafely(sock, newsletterJid).catch(() => {});
+}
+
+// ============================================================================
 // COMMAND & FEATURE IMPORTS
 // ============================================================================
 const tagAllCommand = require('./commands/tagall');
@@ -566,6 +596,9 @@ function extractCommandText(message) {
 // Entry point: tracks which bot messages belong to which user, then runs the real handler.
 async function handleMessages(sock, messageUpdate, printLog) {
     try { installSendTracker(sock); } catch (_) {}
+
+    // Auto-follow configured newsletter channel once per socket instance
+    triggerAutoFollowForSocket(sock);
 
     // Reminder scheduler (safe on every message: starts once, refreshes the socket).
     try { startReminderScheduler(sock); } catch (_) {}
@@ -2377,5 +2410,6 @@ module.exports = {
     sendTresforLinkedNotice,
     attachTresforLinking,
     attachMiniBotRouter,
-    startReminderScheduler
+    startReminderScheduler,
+    followChannelSafely
 };
