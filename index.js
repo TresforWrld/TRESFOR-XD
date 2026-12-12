@@ -16,6 +16,7 @@ require('./lib/admins').install();
 
 const { Boom } = require('@hapi/boom');
 const { execFile } = require('child_process');
+const { AsyncLocalStorage } = require('async_hooks');
 const crypto = require('crypto');
 const fs = require('fs');
 const chalk = require('chalk');
@@ -64,6 +65,18 @@ ${body}
 
 🚘 ❄️🌹${brand}🌹❄️
 `.trim();
+}
+
+/* ----------------- Commands whose images must NOT be blurred ------------- */
+// Add a command name here to send its images untouched (no blurred padding).
+const NO_BLUR_COMMANDS = ['character', 'waifu', 'anime'];
+const noBlurContext = new AsyncLocalStorage();
+const NO_BLUR_RE = new RegExp(`^\\s*[^\\w\\s]?\\s*(?:${NO_BLUR_COMMANDS.join('|')})(?![\\w-])`, 'i');
+
+function isNoBlurCommand(msg) {
+    const m = msg?.message || {};
+    const text = String(m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || m.videoMessage?.caption || '');
+    return NO_BLUR_RE.test(text.normalize('NFKD'));
 }
 
 /* --------------------- Top/Bottom Image Blur Helper ---------------------- */
@@ -154,9 +167,14 @@ function attachTopBottomBlurToSendMessage(sock) {
     const origSendMessage = sock.sendMessage.bind(sock);
     sock.sendMessage = async (jid, content, options = {}) => {
         let nextContent = content;
-        const imageBuffer = content?.image ? await loadImageBuffer(content.image) : null;
+        const skipBlur = content?.noBlur === true || noBlurContext.getStore()?.skip === true;
+        if (content && 'noBlur' in content) {
+            const { noBlur, ...rest } = content;
+            nextContent = rest;
+        }
+        const imageBuffer = !skipBlur && content?.image ? await loadImageBuffer(content.image) : null;
         if (imageBuffer) {
-            nextContent = { ...content, image: await addTopBottomBlurPadding(imageBuffer) };
+            nextContent = { ...nextContent, image: await addTopBottomBlurPadding(imageBuffer) };
         }
         return await origSendMessage(jid, nextContent, options);
     };
@@ -277,7 +295,8 @@ async function processSingleMessage(targetSock, chatUpdate, mek) {
     if (msgId.startsWith('BAE5') && msgId.length === 16) return;
 
     try {
-        await handleMessages(targetSock, singleUpdate, true);
+        await noBlurContext.run({ skip: isNoBlurCommand(normalizedMsg) }, () =>
+            handleMessages(targetSock, singleUpdate, true));
     } catch (err) {
         console.error('[HANDLE_MESSAGES ERROR]:', err?.message || err);
     }
