@@ -196,7 +196,7 @@ const kickCommand = require('./commands/kick');
 const simageCommand = require('./commands/simage');
 const attpCommand = require('./commands/attp');
 const { startHangman, guessLetter } = require('./commands/hangman');
-const { startTrivia, answerTrivia } = require('./commands/trivia');
+const { startTrivia, answerTrivia, hasActiveTrivia } = require('./commands/trivia');
 const { complimentCommand } = require('./commands/compliment');
 const { insultCommand } = require('./commands/insult');
 const { eightBallCommand } = require('./commands/eightball');
@@ -792,6 +792,15 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 return;
             }
         } catch (_) {}
+
+        try {
+            if (!userMessage.startsWith('.') && rawText && hasActiveTrivia(chatId)) {
+                await answerTrivia(sock, chatId, rawText);
+                return;
+            }
+        } catch (triviaErr) {
+            console.warn('[TRIVIA] Reply check warning:', triviaErr?.message || triviaErr);
+        }
 
         if (!message.key.fromMe) {
             try { incrementMessageCount(chatId, senderId); } catch (_) {}
