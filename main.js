@@ -312,18 +312,6 @@ const minibotCommand = require('./commands/minibot');
 // ============================================================================
 // ACCESS MODE CACHE (AVOIDS REPEATED SYNC DISK READS PER MESSAGE)
 // ============================================================================
-// DEBUG: prints a message's structure without leaking any content or keys
-function shape(o, d = 0) {
-    if (o === null || o === undefined) return String(o);
-    if (Buffer.isBuffer(o) || o instanceof Uint8Array) return `<bytes ${o.length}>`;
-    if (typeof o === 'string') return '<str>';
-    if (typeof o !== 'object') return o; // booleans / numbers shown as-is
-    if (d > 7) return '<deep>';
-    const out = {};
-    for (const [k, v] of Object.entries(o)) out[k] = shape(v, d + 1);
-    return out;
-}
-
 const ACCESS_MODE_PATH = path.join(process.cwd(), 'data', 'messageCount.json');
 let cachedModeState = { isPublic: true, readAt: 0 };
 const MODE_CACHE_TTL_MS = 2000;
@@ -515,9 +503,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
     // FIX: pass `sock` (enables re-upload fallback) and run in the background so a slow
     // media download never delays message/command handling.
     for (const m of batch) {
-        try { console.log('[VO-DEBUG] raw', m?.key?.id, 'stub=' + m?.messageStubType, 'hasMessage=' + Boolean(m?.message)); } catch (_) {}
         if (!m?.message) continue;
-        try { console.log('[VO-DEBUG] incoming', m.key?.id, JSON.stringify(shape(m.message))); } catch (_) {}
         cacheViewOnce(m, sock).catch((err) => {
             console.error('[VIEWONCE] cache error:', err?.message || err);
         });
@@ -1629,7 +1615,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 break;
             }
             case userMessage === '.vv':
-                try { console.log('[VO-DEBUG] vv ctx', JSON.stringify(shape(message.message))); } catch (_) {}
                 await viewOnceCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
