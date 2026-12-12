@@ -4,12 +4,15 @@
  * File        : index.js
  * Description : Initializes the WhatsApp Baileys socket, pairing/auth state,
  *               event listeners, memory guards, mini-bot session restoration,
- *               and TRESFOR-XD banners.
+ *               top/bottom blurred edge padding for uncropped images, and
+ *               TRESFOR-XD banners.
  * ============================================================================ */
 
 require('./settings');
 
 const { Boom } = require('@hapi/boom');
+const { execFile } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const chalk = require('chalk');
 const path = require('path');
@@ -55,6 +58,105 @@ ${body}
 
 🚘 ❄️🌹${brand}🌹❄️
 `.trim();
+}
+
+/* --------------------- Top/Bottom Image Blur Helper ---------------------- */
+
+function runFfmpegBlur(args, timeoutMs = 15000) {
+    return new Promise((resolve, reject) => {
+        execFile('ffmpeg', args, { timeout: timeoutMs }, (err, _stdout, stderr) => {
+            if (err) {
+                reject(new Error(stderr || err.message || 'FFmpeg blur failed'));
+                return;
+            }
+            resolve();
+        });
+    });
+}
+
+/**
+ * Adds a subtle blurred background of the same image at the top and bottom
+ * so WhatsApp's preview container doesn't crop top/bottom edges.
+ *
+ * @param {Buffer} imageBuffer
+ * @param {object} [options]
+ * @param {number} [options.padRatio=0.11] - Subtle top & bottom margin ratio (~11% each)
+ * @param {number} [options.blurSigma=16] - Blur radius on top/bottom extension
+ * @returns {Promise<Buffer>}
+ */
+async function addTopBottomBlurPadding(imageBuffer, options = {}) {
+    if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length < 64) {
+        return imageBuffer;
+    }
+
+    const padRatio = Math.min(Math.max(Number(options.padRatio) || 0.11, 0.04), 0.30);
+    const blurSigma = Math.min(Math.max(Number(options.blurSigma) || 16, 4), 36);
+
+    const tmpDir = path.join(process.cwd(), 'temp');
+    if (!fs.existsSync(tmpDir)) {
+        fs.mkdirSync(tmpDir, { recursive: true });
+    }
+
+    const stamp = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const inputPath = path.join(tmpDir, `blur_in_${stamp}`);
+    const outputPath = path.join(tmpDir, `blur_out_${stamp}.jpg`);
+
+    try {
+        fs.writeFileSync(inputPath, imageBuffer);
+
+        const filterGraph = [
+            `[0:v]scale=800:-2,setsar=1[fg]`,
+            `[fg]split[bgSrc][fgClean]`,
+            `[bgSrc]scale=800:ih*(1+2*${padRatio}):eval=frame,gblur=sigma=${blurSigma}:steps=2,setsar=1[bg]`,
+            `[bg][fgClean]overlay=(W-w)/2:(H-h)/2:shortest=1,format=yuvj420p[out]`
+        ].join(';');
+
+        await runFfmpegBlur([
+            '-y',
+            '-i', inputPath,
+            '-filter_complex', filterGraph,
+            '-map', '[out]',
+            '-frames:v', '1',
+            '-q:v', '3',
+            outputPath
+        ]);
+
+        if (fs.existsSync(outputPath)) {
+            const outBuf = fs.readFileSync(outputPath);
+            if (outBuf && outBuf.length > 64) {
+                return outBuf;
+            }
+        }
+
+        return imageBuffer;
+    } catch (_) {
+        return imageBuffer;
+    } finally {
+        try { fs.unlinkSync(inputPath); } catch (_) {}
+        try { fs.unlinkSync(outputPath); } catch (_) {}
+    }
+}
+
+function attachTopBottomBlurToSendMessage(sock) {
+    if (!sock || typeof sock.sendMessage !== 'function' || sock.__blurPadWrapped) {
+        return sock;
+    }
+
+    const origSendMessage = sock.sendMessage.bind(sock);
+    sock.sendMessage = async (jid, content, options = {}) => {
+        let nextContent = content;
+        if (content && typeof content === 'object' && Buffer.isBuffer(content.image)) {
+            const paddedImage = await addTopBottomBlurPadding(content.image, {
+                padRatio: 0.11,
+                blurSigma: 16
+            });
+            nextContent = { ...content, image: paddedImage };
+        }
+        return await origSendMessage(jid, nextContent, options);
+    };
+
+    sock.__blurPadWrapped = true;
+    return sock;
 }
 
 // --- Initialize Store & Background Maintenance ---
@@ -116,6 +218,7 @@ const question = (promptText) => {
 
 function decorateMiniSocket(miniSock, mainSock) {
     if (!miniSock) return;
+    attachTopBottomBlurToSendMessage(miniSock);
     miniSock.public = true;
     if (mainSock?.decodeJid) miniSock.decodeJid = mainSock.decodeJid;
     if (mainSock?.getName) miniSock.getName = mainSock.getName;
@@ -247,6 +350,7 @@ async function startXeonBotInc() {
             keepAliveIntervalMs: 20000
         });
 
+        attachTopBottomBlurToSendMessage(sock);
         sock.public = true;
         global.__mainWhatsAppSock = sock;
         sock.ev.on('creds.update', saveCreds);
