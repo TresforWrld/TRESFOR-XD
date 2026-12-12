@@ -246,7 +246,57 @@ const movieCommand = require('./commands/movie');
 const docFindCommand = require('./commands/docfind');
 const { handleDocFormatReply } = require('./commands/docfind');
 const { requestCommandCmd, listCommandRequestsCmd } = require('./commands/cmdreq');
-const { defineWordCommand, citeCommand, outlineCommand } = require('./commands/university');
+
+// ----------------------------------------------------------------------------
+// UNIVERSITY + REMINDERS (SAFE LOAD)
+// If a file is missing/outdated on the host (e.g. Katabump), the bot keeps
+// working and the affected commands reply with a clear message instead of the
+// whole bot crashing. Check the console for "[LOAD]" lines.
+// ----------------------------------------------------------------------------
+function safeRequire(modulePath, label) {
+    try {
+        return require(modulePath);
+    } catch (err) {
+        console.error(`[LOAD] ${label} failed to load: ${err?.message || err}`);
+        return {};
+    }
+}
+
+function unavailableCommand(name) {
+    return async (sock, chatId, message) => {
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatError(
+                    'FEATURE UNAVAILABLE',
+                    `*${name}* could not load on the server. Re-upload commands/university.js and commands/reminders.js, then restart. Check the console for [LOAD] errors.`
+                )
+            }, { quoted: message });
+        } catch (_) {}
+    };
+}
+
+const universityModule = safeRequire('./commands/university', 'university');
+const remindersModule = safeRequire('./commands/reminders', 'reminders');
+
+const {
+    defineWordCommand = unavailableCommand('.define'),
+    citeCommand = unavailableCommand('.cite'),
+    outlineCommand = unavailableCommand('.outline'),
+    docfindCommand: uniDocfindCommand = docFindCommand,
+    arxivCommand = unavailableCommand('.arxiv'),
+    gdriveCommand = unavailableCommand('.gdrive'),
+    wikiCommand = unavailableCommand('.wiki'),
+    synonymCommand = unavailableCommand('.synonym'),
+    gpaCommand = unavailableCommand('.gpa')
+} = universityModule;
+
+const {
+    remindCommand = unavailableCommand('.remind'),
+    remindersListCommand = unavailableCommand('.reminders'),
+    unremindCommand = unavailableCommand('.unremind'),
+    startReminderScheduler = () => {}
+} = remindersModule;
+
 const broadcastCommand = require('./commands/broadcast');
 const { recordIncomingDm, handleBroadcastSelectionReply } = require('./commands/broadcast');
 const { historyCommand, recordGroupMessageForHistory, sendSilentJoinHistory } = require('./commands/history');
@@ -493,6 +543,9 @@ function extractCommandText(message) {
 // Entry point: tracks which bot messages belong to which user, then runs the real handler.
 async function handleMessages(sock, messageUpdate, printLog) {
     try { installSendTracker(sock); } catch (_) {}
+
+    // Reminder scheduler (safe on every message: starts once, refreshes the socket).
+    try { startReminderScheduler(sock); } catch (_) {}
 
     // Background GitHub update check (safe to call on every message: it only
     // starts its timer once and just refreshes the socket after reconnects).
@@ -1036,7 +1089,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
             case userMessage.startsWith('.docfind') || userMessage.startsWith('.finddoc'): {
                 const docArgs = rawText.replace(/^\.(?:docfind|finddoc)\b/i, '').trim().split(/\s+/).filter(Boolean);
-                await docFindCommand(sock, chatId, message, docArgs);
+                await uniDocfindCommand(sock, chatId, message, docArgs);
                 commandExecuted = true;
                 break;
             }
@@ -1067,6 +1120,52 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.outline'): {
                 const outlineArgs = rawText.replace(/^\.outline\b/i, '').trim();
                 await outlineCommand(sock, chatId, message, outlineArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.arxiv'): {
+                const arxivArgs = rawText.replace(/^\.arxiv\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await arxivCommand(sock, chatId, message, arxivArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.gdrive') || userMessage.startsWith('.gdl'): {
+                const gdArgs = rawText.replace(/^\.(?:gdrive|gdl)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await gdriveCommand(sock, chatId, message, gdArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.wiki'): {
+                const wikiArgs = rawText.replace(/^\.wiki\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await wikiCommand(sock, chatId, message, wikiArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.synonym') || userMessage.startsWith('.thesaurus'): {
+                const synArgs = rawText.replace(/^\.(?:synonym|thesaurus)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await synonymCommand(sock, chatId, message, synArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.gpa'): {
+                const gpaArgs = rawText.replace(/^\.gpa\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await gpaCommand(sock, chatId, message, gpaArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage === '.reminders' || userMessage === '.myreminders':
+                await remindersListCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.unremind') || userMessage.startsWith('.cancelremind'): {
+                const unrArgs = rawText.replace(/^\.(?:unremind|cancelremind)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await unremindCommand(sock, chatId, message, unrArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.remind'): {
+                const remArgs = rawText.replace(/^\.remind\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await remindCommand(sock, chatId, message, remArgs);
                 commandExecuted = true;
                 break;
             }
@@ -2165,5 +2264,6 @@ module.exports = {
     },
     sendTresforLinkedNotice,
     attachTresforLinking,
-    attachMiniBotRouter
+    attachMiniBotRouter,
+    startReminderScheduler
 };
