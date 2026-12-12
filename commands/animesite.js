@@ -31,6 +31,20 @@ function getBrandTitle() {
     return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
 }
 
+function resolveSilentMentionJid(message) {
+    const raw = message?.key?.participant || message?.key?.remoteJid || '';
+    const trimmed = String(raw).trim();
+    if (!trimmed) return '';
+    return trimmed.includes('@') ? trimmed : `${trimmed}@s.whatsapp.net`;
+}
+
+function buildSilentMentionOptions(message, extraMentions = []) {
+    const mentionJid = resolveSilentMentionJid(message);
+    const merged = [...extraMentions.filter(Boolean), ...(mentionJid ? [mentionJid] : [])];
+    const uniqueMentions = Array.from(new Set(merged));
+    return uniqueMentions.length > 0 ? { mentions: uniqueMentions } : {};
+}
+
 function readFileIfValid(filePath) {
     try {
         if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
@@ -108,24 +122,21 @@ async function animeSiteCommand(sock, chatId, message) {
 
     const caption = formatAnimeSiteCard();
     const imgBuffer = await fetchAnimeBannerBuffer();
+    const mentionOpts = buildSilentMentionOptions(message);
 
     if (imgBuffer) {
-        await sock.sendMessage(
-            chatId,
-            {
-                image: imgBuffer,
-                caption
-            },
-            { quoted: message }
-        );
+        await sock.sendMessage(chatId, {
+            image: imgBuffer,
+            caption,
+            ...mentionOpts
+        });
         return;
     }
 
-    await sock.sendMessage(
-        chatId,
-        { text: caption },
-        { quoted: message }
-    );
+    await sock.sendMessage(chatId, {
+        text: caption,
+        ...mentionOpts
+    });
 }
 
 module.exports = animeSiteCommand;
