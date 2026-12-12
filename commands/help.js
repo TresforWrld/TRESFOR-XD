@@ -14,6 +14,7 @@ const path = require('path');
 
 const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 const TODAY_ADDED_AT = '2026-12-11T00:00:00Z';
+const UPDATE_ADDED_AT = '2026-12-12T00:00:00Z';
 
 function getRawMenuSections(prefix) {
     return [
@@ -92,7 +93,8 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}bc [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}mode <public/private>` },
                 { cmd: `${prefix}settings` },
-                { cmd: `${prefix}update` },
+                { cmd: `${prefix}checkupdate`, addedAt: UPDATE_ADDED_AT },
+                { cmd: `${prefix}update`, addedAt: UPDATE_ADDED_AT },
                 { cmd: `${prefix}clearsession` },
                 { cmd: `${prefix}cleartmp` },
                 { cmd: `${prefix}antidelete` },
