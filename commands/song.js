@@ -484,7 +484,8 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 		{
 			name: 'Backup-API',
 			run: () => fetchJobAudioProvider('Backup-API', BACKUP_AUDIO_API_URL, BACKUP_AUDIO_API_KEY, video.url)
-		}
+		},
+		{ name: 'yt-dlp', run: () => require('../lib/ytdlp').getAudio(video) }
 	];
 
 	let audioResult = null;
