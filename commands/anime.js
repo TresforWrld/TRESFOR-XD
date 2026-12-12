@@ -114,6 +114,20 @@ function getBrandTitle() {
     return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
 }
 
+function resolveSilentMentionJid(message) {
+    const raw = message?.key?.participant || message?.key?.remoteJid || '';
+    const trimmed = String(raw).trim();
+    if (!trimmed) return '';
+    return trimmed.includes('@') ? trimmed : `${trimmed}@s.whatsapp.net`;
+}
+
+function buildSilentMentionOptions(message, extraMentions = []) {
+    const mentionJid = resolveSilentMentionJid(message);
+    const merged = [...extraMentions.filter(Boolean), ...(mentionJid ? [mentionJid] : [])];
+    const uniqueMentions = Array.from(new Set(merged));
+    return uniqueMentions.length > 0 ? { mentions: uniqueMentions } : {};
+}
+
 function formatSimpleCard(lines, headerTag = 'ANIME') {
     const cleanHeader = String(headerTag || 'ANIME').trim().toUpperCase();
     const formattedRows = lines
@@ -180,16 +194,20 @@ function getGuideMediaBuffer() {
 }
 
 async function sendGuideCard(sock, chatId, message, cardText, preferredBuffer = null) {
+    const mentionOpts = buildSilentMentionOptions(message);
     const imgBuf = preferredBuffer || getGuideMediaBuffer() || await fetchCoverImageBuffer([]);
     if (imgBuf) {
-        await sock.sendMessage(
-            chatId,
-            { image: imgBuf, caption: cardText },
-            { quoted: message }
-        );
+        await sock.sendMessage(chatId, {
+            image: imgBuf,
+            caption: cardText,
+            ...mentionOpts
+        });
         return;
     }
-    await sock.sendMessage(chatId, { text: cardText }, { quoted: message });
+    await sock.sendMessage(chatId, {
+        text: cardText,
+        ...mentionOpts
+    });
 }
 
 /* ----------------------------- URL building ------------------------------ */
@@ -538,24 +556,21 @@ async function fetchCoverImageBuffer(candidateUrls = []) {
 async function sendAnimeCardWithCover(sock, chatId, message, item, headerOverride = '') {
     const cardText = formatAnimeCard(item, headerOverride);
     const coverBuffer = await fetchCoverImageBuffer(item.images || [item.image]);
+    const mentionOpts = buildSilentMentionOptions(message);
 
     if (coverBuffer) {
-        await sock.sendMessage(
-            chatId,
-            {
-                image: coverBuffer,
-                caption: cardText
-            },
-            { quoted: message }
-        );
+        await sock.sendMessage(chatId, {
+            image: coverBuffer,
+            caption: cardText,
+            ...mentionOpts
+        });
         return;
     }
 
-    await sock.sendMessage(
-        chatId,
-        { text: cardText },
-        { quoted: message }
-    );
+    await sock.sendMessage(chatId, {
+        text: cardText,
+        ...mentionOpts
+    });
 }
 
 /* ---------------------------- Query handling ----------------------------- */
@@ -854,6 +869,7 @@ async function sendAnimu(sock, chatId, message, type) {
     const endpoint = `${ANIMU_BASE}/${type}`;
     const res = await axios.get(endpoint, { timeout: HTTP_TIMEOUT_MS });
     const data = res.data || {};
+    const mentionOpts = buildSilentMentionOptions(message);
 
     if (data.link) {
         const link = String(data.link).trim();
@@ -870,11 +886,10 @@ async function sendAnimu(sock, chatId, message, type) {
                 });
                 const mediaBuf = Buffer.from(resp.data);
                 const stickerBuf = await convertMediaToSticker(mediaBuf, isGifLink);
-                await sock.sendMessage(
-                    chatId,
-                    { sticker: stickerBuf },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    sticker: stickerBuf,
+                    ...mentionOpts
+                });
                 return;
             } catch (error) {
                 console.error('[ANIME] Sticker conversion failed, falling back to image:', error?.message || error);
@@ -882,17 +897,14 @@ async function sendAnimu(sock, chatId, message, type) {
         }
 
         const imgBuf = await fetchCoverImageBuffer([link]);
-        await sock.sendMessage(
-            chatId,
-            {
-                image: imgBuf || { url: link },
-                caption: formatSimpleCard([
-                    `Type : ${type}`,
-                    `By   : ${getBrandTitle()}`
-                ], 'ANIME MEDIA')
-            },
-            { quoted: message }
-        );
+        await sock.sendMessage(chatId, {
+            image: imgBuf || { url: link },
+            caption: formatSimpleCard([
+                `Type : ${type}`,
+                `By   : ${getBrandTitle()}`
+            ], 'ANIME MEDIA'),
+            ...mentionOpts
+        });
         return;
     }
 
