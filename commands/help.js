@@ -236,6 +236,8 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}removebg` },
                 { cmd: `${prefix}remini` },
                 { cmd: `${prefix}tgsticker <link>` },
+                { cmd: `${prefix}stickerpack <pack>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}stickersearch <query>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}take <packname>` },
                 { cmd: `${prefix}emojimix <emj1>+<emj2>` },
                 { cmd: `${prefix}igs <insta link>` },
