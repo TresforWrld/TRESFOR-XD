@@ -26,6 +26,11 @@ const CACHE_DIR = path.join(process.cwd(), 'data', 'viewonce_cache');
 const META_INDEX_FILE = path.join(CACHE_DIR, 'message_index.json');
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
+// Feature flag: WhatsApp does not currently deliver view-once media to linked
+// devices, so the command shows a "coming soon" notice. Set to false to re-enable
+// the full recovery logic below once it becomes possible.
+const COMING_SOON = true;
+
 const memoryCache = new Map();          // msgId -> { buffer, mime, caption, mediaType, chatId, savedAt }
 const messageDescriptorMap = new Map(); // msgId -> { descriptor, chatId, savedAt }
 
@@ -354,6 +359,7 @@ async function downloadMediaBuffer(descriptor, sock = null, fullMsg = null) {
 
 // Call this from your main message handler for EVERY incoming message.
 async function cacheViewOnce(rawMessage, sock = null) {
+    if (COMING_SOON) return null;
     try {
         const msgId = rawMessage?.key?.id;
         if (!msgId) return null;
@@ -434,6 +440,21 @@ async function resolveQuotedOrCachedMedia(sock, chatId, message) {
 // ---- Command ---------------------------------------------------------------
 async function viewOnceCommand(sock, chatId, message) {
     if (!sock || !chatId || !message?.key) return;
+
+    if (COMING_SOON) {
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatBanner([
+                    '🚧 𝐕𝐢𝐞𝐰-𝐎𝐧𝐜𝐞 𝐔𝐧𝐥𝐨𝐜𝐤 — 𝐂𝐨𝐦𝐢𝐧𝐠 𝐒𝐨𝐨𝐧',
+                    '𝐓𝐡𝐢𝐬 𝐟𝐞𝐚𝐭𝐮𝐫𝐞 𝐢𝐬 𝐜𝐮𝐫𝐫𝐞𝐧𝐭𝐥𝐲 𝐛𝐞𝐢𝐧𝐠 𝐰𝐨𝐫𝐤𝐞𝐝 𝐨𝐧.',
+                    '𝐒𝐭𝐚𝐲 𝐭𝐮𝐧𝐞𝐝 𝐟𝐨𝐫 𝐮𝐩𝐝𝐚𝐭𝐞𝐬! ⏳'
+                ])
+            }, { quoted: message });
+        } catch (err) {
+            log('coming-soon notice failed:', err?.message || err);
+        }
+        return;
+    }
 
     try {
         const resolved = await resolveQuotedOrCachedMedia(sock, chatId, message);
