@@ -4,8 +4,12 @@
  * Description : Check GitHub for a newer version and install it into the
  *               host's files (Katabump) without git.
  *
- * Commands    : .checkupdate  -> shows if an update exists (date, time, size)
+ * Commands    : .checkupdate  -> shows if an update exists (date, time, size, what changed)
  *               .update       -> installs with live progress, then restarts
+ *
+ * Also        : startAutoUpdate() warns the owner when the bot is out of date.
+ *               hasPendingUpdateNotice() lets index.js skip the normal
+ *               "connected" message on a restart caused by an update.
  *
  * Needs       : nothing extra (built-in zip reader, no npm package)
  *               lib/launcher.js (restarts the bot after exit code 100)
@@ -68,6 +72,10 @@ function writeState(state) {
     fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
 }
 
+function patchState(patch) {
+    writeState({ ...readState(), ...patch });
+}
+
 function fmtDateTime(iso) {
     // "2026-12-12T09:41:07Z" -> date "2026-12-12", time "09:41 UTC"
     return { date: iso.slice(0, 10), time: `${iso.slice(11, 16)} UTC` };
@@ -113,6 +121,89 @@ async function getLatest() {
         message: String(commit.commit.message || '').split('\n')[0].slice(0, 80),
         repoBytes: sizeBytes
     };
+}
+
+// ---------------------------------------------------------------------------
+// "What changed": every commit and file since the installed version, grouped
+// into a short readable summary (instead of only the newest commit message).
+// ---------------------------------------------------------------------------
+// Commit messages like "Update play.js" say nothing the file list doesn't already say.
+const GENERIC_MSG = /^(?:(?:update|create|delete|rename|upload)\s+\S+|add files? via upload|initial commit|merge\b.*)$/i;
+
+function areaOf(file) {
+    const base = path.basename(file).replace(/\.[^.]+$/, '');
+    if (file.startsWith('commands/')) return ['Commands', base];
+    if (file.startsWith('lib/')) return ['Core libs', base];
+    if (/^(index|main)\.js$/.test(file)) return ['Core', base];
+    if (/^package(-lock)?\.json$/.test(file)) return ['Dependencies', 'packages'];
+    if (/\.md$/i.test(file) || file.startsWith('docs/')) return ['Docs', base];
+    if (/^(assets|media|public|images?)\//.test(file)) return ['Assets', base];
+    return ['Other', base];
+}
+
+function summarizeChanges({ commits = [], files = [], recent = false }) {
+    const rows = [];
+    const commitCount = commits.length;
+    const fileCount = files.length;
+
+    rows.push(recent
+        ? `Recent  : last ${commitCount} commit${commitCount === 1 ? '' : 's'}`
+        : `Updates : ${commitCount} commit${commitCount === 1 ? '' : 's'}${fileCount ? `, ${fileCount} file${fileCount === 1 ? '' : 's'}` : ''}`);
+
+    // Where the changes are
+    const areas = new Map();
+    let removed = 0;
+    for (const f of files) {
+        if (f.status === 'removed') { removed++; continue; }
+        const [area, name] = areaOf(f.filename);
+        if (!areas.has(area)) areas.set(area, new Set());
+        areas.get(area).add(name);
+    }
+    for (const [area, names] of areas) {
+        const list = [...names];
+        const shown = list.slice(0, 5).join(', ');
+        rows.push(`• ${area}: ${shown}${list.length > 5 ? `, +${list.length - 5} more` : ''}`);
+    }
+    if (removed) rows.push(`• Removed: ${removed} file${removed === 1 ? '' : 's'}`);
+
+    // What the author wrote (newest first, duplicates and filler dropped)
+    const seen = new Set();
+    const notes = [];
+    for (const c of [...commits].reverse()) {
+        if ((c.parents || []).length > 1) continue;
+        const msg = String(c.commit?.message || '').split('\n')[0].trim();
+        if (!msg || GENERIC_MSG.test(msg)) continue;
+        const key = msg.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        notes.push(msg.length > 60 ? `${msg.slice(0, 57)}...` : msg);
+    }
+    notes.slice(0, 5).forEach((n) => rows.push(`• ${n}`));
+    if (notes.length > 5) rows.push(`• +${notes.length - 5} more changes`);
+
+    return { rows, commitCount, fileCount };
+}
+
+// fromSha = the version installed now (may be unknown on a bot that never updated)
+async function getChanges(fromSha, latest) {
+    if (fromSha && fromSha !== latest.sha) {
+        try {
+            const cmp = await gh(`/repos/${REPO}/compare/${fromSha}...${latest.sha}?per_page=100`);
+            const out = summarizeChanges({ commits: cmp.commits || [], files: cmp.files || [] });
+            out.behind = cmp.total_commits || cmp.ahead_by || out.commitCount;
+            return out;
+        } catch (err) {
+            console.warn('[UPDATE] compare failed, using recent commits:', err?.response?.status || err?.message || err);
+        }
+    }
+    try {
+        const list = await gh(`/repos/${REPO}/commits?sha=${encodeURIComponent(latest.branch)}&per_page=8`);
+        const out = summarizeChanges({ commits: list, recent: true });
+        out.behind = null;
+        return out;
+    } catch (_) {
+        return null;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -200,6 +291,10 @@ function readZipEntryData(buf, entry) {
 
 async function performUpdate(latest, notifyJid, progress = () => {}) {
     await progress(5, 'Downloading update...', true);
+
+    // Work out what changed before the installed version is overwritten.
+    const changes = latest.changes || await getChanges(readState().sha, latest).catch(() => null);
+
     const res = await axios.get(`https://api.github.com/repos/${REPO}/zipball/${latest.sha}`, {
         headers: ghHeaders(),
         responseType: 'arraybuffer',
@@ -222,7 +317,8 @@ async function performUpdate(latest, notifyJid, progress = () => {}) {
     const first = entries.find((e) => e.name.includes('/'));
     if (!first) throw new Error('unexpected archive layout');
     const prefix = first.name.split('/')[0] + '/';
-    let written = 0;
+    let added = 0;     // files that did not exist before
+    let modified = 0;  // files whose content really changed
     let done = 0;
     let pkgChanged = false;
 
@@ -239,15 +335,20 @@ async function performUpdate(latest, notifyJid, progress = () => {}) {
         if (!target.startsWith(ROOT + path.sep)) continue; // block path traversal
 
         const data = readZipEntryData(zipBuffer, entry);
-        if (rel === 'package.json') {
-            try { pkgChanged = fs.readFileSync(target, 'utf8') !== data.toString('utf8'); } catch (_) { pkgChanged = true; }
-        }
+        let existing = null;
+        try { existing = fs.readFileSync(target); } catch (_) {}
+
+        // Identical file: leave it alone and do not count it as updated.
+        if (existing && existing.equals(data)) continue;
+
+        if (rel === 'package.json') pkgChanged = true;
 
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, data);
-        written++;
+        if (existing) modified++; else added++;
         await progress(60 + (done / entries.length) * 30, 'Applying files & preserving config...');
     }
+    const written = added + modified;
 
     let npmNote = 'not needed';
     if (pkgChanged) {
@@ -264,9 +365,9 @@ async function performUpdate(latest, notifyJid, progress = () => {}) {
         sha: latest.sha,
         date: latest.iso,
         updatedAt: new Date().toISOString(),
-        notify: { jid: notifyJid, message: latest.message, written, npmNote }
+        notify: { jid: notifyJid, message: latest.message, written, added, npmNote, changes: changes?.rows || [] }
     });
-    return { written, zipBytes: zipBuffer.length, npmNote };
+    return { written, added, modified, zipBytes: zipBuffer.length, npmNote };
 }
 
 function restartSoon() {
@@ -274,17 +375,32 @@ function restartSoon() {
     setTimeout(() => process.exit(100), 2500);
 }
 
+// True while a finished update is waiting to be announced. index.js uses this
+// to skip the normal "connected" message on a restart caused by an update.
+function hasPendingUpdateNotice() {
+    return Boolean(readState().notify?.jid);
+}
+
 // Call when the connection opens: announces an update that was just installed.
 async function sendUpdateNotice(sock) {
     const { notify, ...state } = readState();
     if (!notify?.jid) return;
 
+    const changeRows = Array.isArray(notify.changes) && notify.changes.length
+        ? notify.changes
+        : [`Change  : ${notify.message}`];
+    const filesRow = notify.written === 0
+        ? 'Files   : none changed (already up to date)'
+        : `Files   : ${notify.written} updated${notify.added ? ` (${notify.added} new)` : ''}`;
+
     await sock.sendMessage(notify.jid, {
-        text: formatCard('🔔 𝐁𝐎𝐓 𝐔𝐏𝐃𝐀𝐓𝐄𝐃', [
-            `Version : ${state.sha.slice(0, 7)}`,
-            `Change  : ${notify.message}`,
-            `Files   : ${notify.written} updated`,
+        text: formatCard('✅ 𝐔𝐏𝐃𝐀𝐓𝐄 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄', [
+            `Version : ${String(state.sha || '').slice(0, 7)}`,
+            filesRow,
             `npm     : ${notify.npmNote}`,
+            '',
+            ...changeRows,
+            '',
             'Status  : Restarted and online'
         ], { includeFooterEmoji: false })
     });
@@ -316,15 +432,16 @@ async function checkUpdateCommand(sock, chatId, message) {
             return;
         }
 
+        const changes = await getChanges(state.sha, latest);
         await sock.sendMessage(chatId, {
             text: formatCard('🆕 𝐔𝐏𝐃𝐀𝐓𝐄 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄', [
                 `Latest  : ${latest.short} (${latest.branch})`,
                 `Date    : ${date}`,
                 `Time    : ${time}`,
                 `Size    : ~${fmtSize(latest.repoBytes)}`,
-                `Change  : ${latest.message}`,
-                state.sha ? `Current : ${state.sha.slice(0, 7)}` : 'Current : unknown',
+                state.sha ? `Current : ${state.sha.slice(0, 7)}` : 'Current : not tracked yet',
                 '',
+                ...(changes ? ['What changed:', ...changes.rows, ''] : [`Change  : ${latest.message}`, '']),
                 'Send *.update* to install it.'
             ], { includeFooterEmoji: false })
         }, { quoted: message });
@@ -359,7 +476,7 @@ async function updateCommand(sock, chatId, message) {
 
         const result = await performUpdate(latest, chatId, progress);
 
-        await progress(100, `Done: ${result.written} files. Restarting bot...`, true);
+        await progress(100, `Done: ${result.written} file${result.written === 1 ? '' : 's'} changed. Restarting bot...`, true);
         restartSoon();
     } catch (err) {
         console.error('[UPDATE] install failed:', err?.response?.status || '', err?.stack || err?.message || err);
@@ -370,9 +487,10 @@ async function updateCommand(sock, chatId, message) {
 }
 
 // ---------------------------------------------------------------------------
-// Optional background check. Call once after the bot connects:
+// Background check. Called once from index.js after the bot connects:
 //   startAutoUpdate(sock, ownerJid)
-// Notifies the owner of new versions, or installs them if AUTO_UPDATE=true.
+// Tells the owner when the bot is out of date (once per new version, even
+// across restarts), or installs the update if AUTO_UPDATE=true.
 // ---------------------------------------------------------------------------
 let autoStarted = false;
 let currentSock = null;
@@ -381,13 +499,13 @@ function startAutoUpdate(sock, ownerJid, everyHours = 6) {
     currentSock = sock; // keep the newest socket after reconnects
     if (autoStarted) return;
     autoStarted = true;
-    let lastNotified = '';
 
     const tick = async () => {
         if (busy) return;
         try {
             const latest = await getLatest();
-            if (readState().sha === latest.sha) return;
+            const state = readState();
+            if (state.sha === latest.sha) return;
 
             if (String(process.env.AUTO_UPDATE).toLowerCase() === 'true') {
                 busy = true;
@@ -395,13 +513,28 @@ function startAutoUpdate(sock, ownerJid, everyHours = 6) {
                     await performUpdate(latest, ownerJid);
                     restartSoon();
                 } finally { busy = false; }
-            } else if (lastNotified !== latest.sha) {
-                lastNotified = latest.sha;
-                const { date, time } = fmtDateTime(latest.iso);
-                await currentSock.sendMessage(ownerJid, {
-                    text: formatCard('🆕 𝐔𝐏𝐃𝐀𝐓𝐄 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄', [`Latest : ${latest.short}`, `Date   : ${date}`, `Time   : ${time}`, `Size   : ~${fmtSize(latest.repoBytes)}`, '', 'Send *.update* to install.'], { includeFooterEmoji: false })
-                });
+                return;
             }
+
+            if (state.notifiedSha === latest.sha) return; // already warned about this version
+
+            const changes = await getChanges(state.sha, latest);
+            const { date, time } = fmtDateTime(latest.iso);
+            const behind = changes?.behind;
+            await currentSock.sendMessage(ownerJid, {
+                text: formatCard('⚠️ 𝐁𝐎𝐓 𝐎𝐔𝐓 𝐎𝐅 𝐃𝐀𝐓𝐄', [
+                    state.sha
+                        ? `Your version : ${state.sha.slice(0, 7)}`
+                        : 'Your version : not tracked yet',
+                    `Latest       : ${latest.short} (${date} ${time})`,
+                    behind ? `Behind       : ${behind} update${behind === 1 ? '' : 's'}` : 'Behind       : a newer version is out',
+                    `Size         : ~${fmtSize(latest.repoBytes)}`,
+                    '',
+                    ...(changes ? ['What changed:', ...changes.rows, ''] : [`Change : ${latest.message}`, '']),
+                    'Send *.update* to install it.'
+                ], { includeFooterEmoji: false })
+            });
+            patchState({ notifiedSha: latest.sha }); // only after it was sent
         } catch (err) {
             console.error('[UPDATE] background check failed:', err?.message || err);
         }
@@ -411,4 +544,8 @@ function startAutoUpdate(sock, ownerJid, everyHours = 6) {
     setInterval(tick, everyHours * 60 * 60 * 1000);
 }
 
-module.exports = { checkUpdateCommand, updateCommand, startAutoUpdate, sendUpdateNotice };
+module.exports = {
+    checkUpdateCommand, updateCommand, startAutoUpdate, sendUpdateNotice, hasPendingUpdateNotice,
+    // exported for testing
+    summarizeChanges
+};
