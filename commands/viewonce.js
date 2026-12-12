@@ -362,13 +362,16 @@ async function cacheViewOnce(rawMessage, sock = null) {
         const descriptor = extractMediaDescriptor(rawMessage.message);
         if (!descriptor || !descriptor.isViewOnce) return null;
 
+        log('view-once detected', msgId, descriptor.mediaType);
         persistDescriptor(msgId, chatId, descriptor);
 
         const buf = await downloadMediaBuffer(descriptor, sock, rawMessage);
         if (buf && buf.length > 0) {
             writeCacheEntry(msgId, buf, descriptor.mimetype, descriptor.caption, descriptor.mediaType);
+            log('cached OK', msgId, buf.length, 'bytes');
             return { buffer: buf, descriptor };
         }
+        log('download returned nothing for', msgId);
     } catch (err) {
         log('cacheViewOnce failed:', err?.message || err);
     }
