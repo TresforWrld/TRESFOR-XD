@@ -7,7 +7,7 @@
  * Commands    : .checkupdate  -> shows if an update exists (date, time, size)
  *               .update       -> downloads and installs the latest version
  *
- * Needs       : adm-zip in package.json (loaded only when an update runs)
+ * Needs       : nothing extra (built-in zip reader, no npm package)
  *
  * Optional env vars:
  *   UPDATE_REPO    owner/repo           (default: TresforWrld/TRESFOR-XD)
@@ -20,6 +20,7 @@
 
 const axios = require('axios');
 const fs = require('fs');
+const zlib = require('zlib');
 const path = require('path');
 const { execFile } = require('child_process');
 const { formatCard, formatError } = require('../lib/uiFormat');
@@ -90,27 +91,76 @@ async function getLatest() {
     const repo = await gh(`/repos/${REPO}`);
     const branch = BRANCH || repo.default_branch;
     const commit = await gh(`/repos/${REPO}/commits/${encodeURIComponent(branch)}`);
+
+    // Size of the files an update would write (uncompressed, protected files excluded).
+    // GitHub's repo "size" includes the whole git history, so it is not used unless this fails.
+    let sizeBytes = (repo.size || 0) * 1024;
+    try {
+        const tree = await gh(`/repos/${REPO}/git/trees/${commit.commit.tree.sha}?recursive=1`);
+        if (Array.isArray(tree.tree) && !tree.truncated) {
+            sizeBytes = tree.tree
+                .filter((n) => n.type === 'blob' && !PROTECTED.has(String(n.path).split('/')[0]))
+                .reduce((sum, n) => sum + (n.size || 0), 0);
+        }
+    } catch (_) {}
+
     return {
         sha: commit.sha,
         short: commit.sha.slice(0, 7),
         branch,
         iso: commit.commit.committer.date,
         message: String(commit.commit.message || '').split('\n')[0].slice(0, 80),
-        repoBytes: (repo.size || 0) * 1024 // GitHub reports repo size in KB (approximate, includes history)
+        repoBytes: sizeBytes
     };
 }
 
 // ---------------------------------------------------------------------------
 // Core install logic (no chat UI in here, so auto-update can reuse it)
 // ---------------------------------------------------------------------------
-async function performUpdate(latest) {
-    let AdmZip;
-    try {
-        AdmZip = require('adm-zip');
-    } catch (_) {
-        throw new Error('adm-zip is not installed. Add "adm-zip" to package.json or run: npm install adm-zip');
+// Minimal built-in ZIP reader (no npm package needed). Handles the standard
+// deflate/stored archives GitHub produces.
+function readZipEntries(buf) {
+    let eocd = -1;
+    const lowest = Math.max(0, buf.length - 22 - 65535);
+    for (let i = buf.length - 22; i >= lowest; i--) {
+        if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
     }
+    if (eocd < 0) throw new Error('downloaded file is not a valid zip');
 
+    const total = buf.readUInt16LE(eocd + 10);
+    let off = buf.readUInt32LE(eocd + 16);
+    const entries = [];
+
+    for (let n = 0; n < total; n++) {
+        if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error('corrupt zip directory');
+        const method = buf.readUInt16LE(off + 10);
+        const compSize = buf.readUInt32LE(off + 20);
+        const nameLen = buf.readUInt16LE(off + 28);
+        const extraLen = buf.readUInt16LE(off + 30);
+        const commentLen = buf.readUInt16LE(off + 32);
+        const localOff = buf.readUInt32LE(off + 42);
+        const name = buf.toString('utf8', off + 46, off + 46 + nameLen);
+        if (compSize === 0xffffffff || localOff === 0xffffffff) throw new Error('zip64 archives are not supported');
+        entries.push({ name, method, compSize, localOff });
+        off += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+}
+
+function readZipEntryData(buf, entry) {
+    const lo = entry.localOff;
+    if (buf.readUInt32LE(lo) !== 0x04034b50) throw new Error('corrupt zip entry');
+    const nameLen = buf.readUInt16LE(lo + 26);
+    const extraLen = buf.readUInt16LE(lo + 28);
+    const start = lo + 30 + nameLen + extraLen;
+    const raw = buf.subarray(start, start + entry.compSize);
+
+    if (entry.method === 0) return Buffer.from(raw);
+    if (entry.method === 8) return zlib.inflateRawSync(raw, { maxOutputLength: 50 * 1024 * 1024 });
+    throw new Error(`unsupported zip compression method ${entry.method}`);
+}
+
+async function performUpdate(latest) {
     const res = await axios.get(`https://api.github.com/repos/${REPO}/zipball/${latest.sha}`, {
         headers: ghHeaders(),
         responseType: 'arraybuffer',
@@ -120,18 +170,19 @@ async function performUpdate(latest) {
     });
 
     const zipBuffer = Buffer.from(res.data);
-    const zip = new AdmZip(zipBuffer);
-    const entries = zip.getEntries();
+    const entries = readZipEntries(zipBuffer);
     if (!entries.length) throw new Error('downloaded archive is empty');
 
     // GitHub wraps everything in one folder like "TresforWrld-TRESFOR-XD-abc1234/"
-    const prefix = entries[0].entryName.split('/')[0] + '/';
+    const first = entries.find((e) => e.name.includes('/'));
+    if (!first) throw new Error('unexpected archive layout');
+    const prefix = first.name.split('/')[0] + '/';
     let written = 0;
     let pkgChanged = false;
 
     for (const entry of entries) {
-        if (entry.isDirectory) continue;
-        const rel = entry.entryName.slice(prefix.length);
+        if (entry.name.endsWith('/') || !entry.name.startsWith(prefix)) continue;
+        const rel = entry.name.slice(prefix.length);
         if (!rel) continue;
 
         const top = rel.split('/')[0];
@@ -140,7 +191,7 @@ async function performUpdate(latest) {
         const target = path.join(ROOT, rel);
         if (!target.startsWith(ROOT + path.sep)) continue; // block path traversal
 
-        const data = entry.getData();
+        const data = readZipEntryData(zipBuffer, entry);
         if (rel === 'package.json') {
             try { pkgChanged = fs.readFileSync(target, 'utf8') !== data.toString('utf8'); } catch (_) { pkgChanged = true; }
         }
