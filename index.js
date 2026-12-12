@@ -43,7 +43,7 @@ const settings = require('./settings');
 const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotManager');
 const { cacheViewOnce, notePlaceholder } = require('./commands/viewonce');
 const { attachBoldCommands, plainIncoming } = require('./lib/boldCommands');
-const { sendUpdateNotice } = require('./commands/update');
+const { sendUpdateNotice, startAutoUpdate, hasPendingUpdateNotice } = require('./commands/update');
 
 let miniSessionsRestored = false;
 let isReconnecting = false;
@@ -513,10 +513,19 @@ async function startXeonBotInc() {
                 isReconnecting = false;
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
 
-                // Announces an update installed just before this restart
+                // A restart caused by an update shows ONLY the "update complete" message
+                const updatedRestart = hasPendingUpdateNotice();
                 sendUpdateNotice(sock).catch((err) => {
                     console.error('[UPDATE] notice failed:', err?.message || err);
                 });
+
+                // Warns the owner when this bot is out of date (or installs it if AUTO_UPDATE=true)
+                try {
+                    const ownerDigits = String(settings.ownerNumber || '').replace(/\D/g, '');
+                    if (ownerDigits) startAutoUpdate(sock, `${ownerDigits}@s.whatsapp.net`);
+                } catch (err) {
+                    console.error('[UPDATE] auto check failed to start:', err?.message || err);
+                }
 
                 if (!miniSessionsRestored) {
                     miniSessionsRestored = true;
@@ -529,7 +538,7 @@ async function startXeonBotInc() {
 
                 try {
                     const botNumber = String(sock.user?.id || '').split(':')[0] + '@s.whatsapp.net';
-                    if (botNumber && botNumber !== '@s.whatsapp.net') {
+                    if (!updatedRestart && botNumber && botNumber !== '@s.whatsapp.net') {
                         await sock.sendMessage(botNumber, {
                             text: formatIndexBanner([
                                 '🤖 𝐁𝐨𝐭 𝐂𝐨𝐧𝐧𝐞𝐜𝐭𝐞𝐝 𝐒𝐮𝐜𝐜𝐞𝐬𝐬𝐟𝐮𝐥𝐥𝐲!',
@@ -548,7 +557,9 @@ async function startXeonBotInc() {
                 console.log(chalk.magenta(`\n${global.themeemoji || '•'} CREATOR : Tresfor Wrld (ANICADE Tech)`));
                 console.log(chalk.magenta(`${global.themeemoji || '•'} GITHUB  : tresforwrld`));
                 console.log(chalk.magenta(`${global.themeemoji || '•'} OWNER   : ${JSON.stringify(owner)}`));
-                console.log(chalk.green(`${global.themeemoji || '•'} 🤖 Bot Connected Successfully! ✅`));
+                console.log(chalk.green(updatedRestart
+                    ? `${global.themeemoji || '•'} ✅ Bot Update Complete!`
+                    : `${global.themeemoji || '•'} 🤖 Bot Connected Successfully! ✅`));
                 console.log(chalk.blue(`Bot Version: ${settings.version || '1.0.0'}`));
             }
 
