@@ -5,9 +5,10 @@
  *               host's files (Katabump) without git.
  *
  * Commands    : .checkupdate  -> shows if an update exists (date, time, size)
- *               .update       -> downloads and installs the latest version
+ *               .update       -> installs with live progress, then restarts
  *
  * Needs       : nothing extra (built-in zip reader, no npm package)
+ *               lib/launcher.js (restarts the bot after exit code 100)
  *
  * Optional env vars:
  *   UPDATE_REPO    owner/repo           (default: TresforWrld/TRESFOR-XD)
@@ -115,6 +116,43 @@ async function getLatest() {
 }
 
 // ---------------------------------------------------------------------------
+// Progress bar (one message, edited in place)
+// ---------------------------------------------------------------------------
+function progressCard(percent, stage) {
+    const filled = Math.round(percent / 10);
+    const brand = '❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️';
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ ${brand}`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '',
+        '✩ 🔄 𝐔𝐩𝐝𝐚𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...',
+        `✩ 📊 [${'█'.repeat(filled)}${'░'.repeat(10 - filled)}] ${percent}%`,
+        `✩ ⚙️ ${stage}`,
+        '',
+        `🚘 ${brand}`
+    ].join('\n');
+}
+
+function createProgress(sock, chatId, key) {
+    let lastAt = Date.now();
+    let lastPercent = 0;
+    let queue = Promise.resolve();
+
+    return (percent, stage, force = false) => {
+        const value = Math.max(lastPercent, Math.min(100, Math.round(percent)));
+        // Throttled so WhatsApp is not flooded with edits.
+        if (!key || (!force && (Date.now() - lastAt < 1500 || value === lastPercent))) return queue;
+        lastAt = Date.now();
+        lastPercent = value;
+        queue = queue
+            .then(() => sock.sendMessage(chatId, { text: progressCard(value, stage), edit: key }))
+            .catch((err) => console.warn('[UPDATE] progress edit failed:', err?.message || err));
+        return queue;
+    };
+}
+
+// ---------------------------------------------------------------------------
 // Core install logic (no chat UI in here, so auto-update can reuse it)
 // ---------------------------------------------------------------------------
 // Minimal built-in ZIP reader (no npm package needed). Handles the standard
@@ -160,27 +198,36 @@ function readZipEntryData(buf, entry) {
     throw new Error(`unsupported zip compression method ${entry.method}`);
 }
 
-async function performUpdate(latest) {
+async function performUpdate(latest, notifyJid, progress = () => {}) {
+    await progress(5, 'Downloading update...', true);
     const res = await axios.get(`https://api.github.com/repos/${REPO}/zipball/${latest.sha}`, {
         headers: ghHeaders(),
         responseType: 'arraybuffer',
         timeout: 120000,
         maxContentLength: MAX_ZIP_BYTES,
-        maxBodyLength: MAX_ZIP_BYTES
+        maxBodyLength: MAX_ZIP_BYTES,
+        onDownloadProgress: (e) => {
+            // GitHub often sends no total, so fall back to an estimate.
+            const total = e.total || latest.repoBytes || 1;
+            progress(5 + Math.min(1, e.loaded / total) * 55, 'Downloading update...');
+        }
     });
 
     const zipBuffer = Buffer.from(res.data);
     const entries = readZipEntries(zipBuffer);
     if (!entries.length) throw new Error('downloaded archive is empty');
+    await progress(60, 'Applying files & preserving config...', true);
 
     // GitHub wraps everything in one folder like "TresforWrld-TRESFOR-XD-abc1234/"
     const first = entries.find((e) => e.name.includes('/'));
     if (!first) throw new Error('unexpected archive layout');
     const prefix = first.name.split('/')[0] + '/';
     let written = 0;
+    let done = 0;
     let pkgChanged = false;
 
     for (const entry of entries) {
+        done++;
         if (entry.name.endsWith('/') || !entry.name.startsWith(prefix)) continue;
         const rel = entry.name.slice(prefix.length);
         if (!rel) continue;
@@ -199,10 +246,12 @@ async function performUpdate(latest) {
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, data);
         written++;
+        await progress(60 + (done / entries.length) * 30, 'Applying files & preserving config...');
     }
 
     let npmNote = 'not needed';
     if (pkgChanged) {
+        await progress(92, 'Installing packages...', true);
         npmNote = await new Promise((resolve) => {
             execFile('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'],
                 { cwd: ROOT, timeout: 240000 },
@@ -210,13 +259,36 @@ async function performUpdate(latest) {
         });
     }
 
-    writeState({ sha: latest.sha, date: latest.iso, updatedAt: new Date().toISOString() });
+    // "notify" is read after the restart to announce the finished update.
+    writeState({
+        sha: latest.sha,
+        date: latest.iso,
+        updatedAt: new Date().toISOString(),
+        notify: { jid: notifyJid, message: latest.message, written, npmNote }
+    });
     return { written, zipBytes: zipBuffer.length, npmNote };
 }
 
 function restartSoon() {
-    // The panel should auto-restart the process after it exits.
-    setTimeout(() => process.exit(0), 2500);
+    // Exit code 100 tells lib/launcher.js to start the bot again.
+    setTimeout(() => process.exit(100), 2500);
+}
+
+// Call when the connection opens: announces an update that was just installed.
+async function sendUpdateNotice(sock) {
+    const { notify, ...state } = readState();
+    if (!notify?.jid) return;
+
+    await sock.sendMessage(notify.jid, {
+        text: formatCard('🔔 𝐁𝐎𝐓 𝐔𝐏𝐃𝐀𝐓𝐄𝐃', [
+            `Version : ${state.sha.slice(0, 7)}`,
+            `Change  : ${notify.message}`,
+            `Files   : ${notify.written} updated`,
+            `npm     : ${notify.npmNote}`,
+            'Status  : Restarted and online'
+        ], { includeFooterEmoji: false })
+    });
+    writeState(state); // cleared only after it was sent
 }
 
 // ---------------------------------------------------------------------------
@@ -282,24 +354,12 @@ async function updateCommand(sock, chatId, message) {
             return;
         }
 
-        const status = await sock.sendMessage(chatId, {
-            text: formatCard('⬇️ 𝐔𝐏𝐃𝐀𝐓𝐈𝐍𝐆', [`Target : ${latest.short}`, 'State  : Downloading and installing...'], { includeFooterEmoji: false })
-        }, { quoted: message });
+        const status = await sock.sendMessage(chatId, { text: progressCard(0, 'Starting update...') }, { quoted: message });
+        const progress = createProgress(sock, chatId, status?.key);
 
-        const result = await performUpdate(latest);
+        const result = await performUpdate(latest, chatId, progress);
 
-        const doneText = formatCard('✅ 𝐔𝐏𝐃𝐀𝐓𝐄 𝐃𝐎𝐍𝐄', [
-            `Version : ${latest.short}`,
-            `Files   : ${result.written} updated`,
-            `Size    : ${fmtSize(result.zipBytes)}`,
-            `npm     : ${result.npmNote}`,
-            '',
-            'Restarting bot...'
-        ], { includeFooterEmoji: false });
-
-        if (status?.key) await sock.sendMessage(chatId, { text: doneText, edit: status.key });
-        else await sock.sendMessage(chatId, { text: doneText }, { quoted: message });
-
+        await progress(100, `Done: ${result.written} files. Restarting bot...`, true);
         restartSoon();
     } catch (err) {
         console.error('[UPDATE] install failed:', err?.response?.status || '', err?.stack || err?.message || err);
@@ -332,8 +392,7 @@ function startAutoUpdate(sock, ownerJid, everyHours = 6) {
             if (String(process.env.AUTO_UPDATE).toLowerCase() === 'true') {
                 busy = true;
                 try {
-                    await performUpdate(latest);
-                    await currentSock.sendMessage(ownerJid, { text: formatCard('✅ 𝐀𝐔𝐓𝐎 𝐔𝐏𝐃𝐀𝐓𝐄𝐃', [`Version : ${latest.short}`, 'Restarting bot...'], { includeFooterEmoji: false }) });
+                    await performUpdate(latest, ownerJid);
                     restartSoon();
                 } finally { busy = false; }
             } else if (lastNotified !== latest.sha) {
@@ -352,4 +411,4 @@ function startAutoUpdate(sock, ownerJid, everyHours = 6) {
     setInterval(tick, everyHours * 60 * 60 * 1000);
 }
 
-module.exports = { checkUpdateCommand, updateCommand, startAutoUpdate };
+module.exports = { checkUpdateCommand, updateCommand, startAutoUpdate, sendUpdateNotice };
