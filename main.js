@@ -282,7 +282,7 @@ const sudoCommand = require('./commands/sudo');
 const { miscCommand, handleHeart } = require('./commands/misc');
 const { piesCommand, piesAlias } = require('./commands/pies');
 const stickercropCommand = require('./commands/stickercrop');
-const updateCommand = require('./commands/update');
+const { checkUpdateCommand, updateCommand, startAutoUpdate } = require('./commands/update');
 const removebgCommand = require('./commands/removebg');
 const { reminiCommand } = require('./commands/remini');
 const { igsCommand } = require('./commands/igs');
@@ -493,6 +493,12 @@ function extractCommandText(message) {
 // Entry point: tracks which bot messages belong to which user, then runs the real handler.
 async function handleMessages(sock, messageUpdate, printLog) {
     try { installSendTracker(sock); } catch (_) {}
+
+    // Background GitHub update check (safe to call on every message: it only
+    // starts its timer once and just refreshes the socket after reconnects).
+    try {
+        startAutoUpdate(sock, `${normalizeJidUser(sock?.user?.id)}@s.whatsapp.net`);
+    } catch (_) {}
 
     const isSingle = Boolean(messageUpdate && messageUpdate.key && messageUpdate.message);
     const batch = isSingle
@@ -810,7 +816,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.antigroupmention', '.setgdesc', '.setgname', '.setgpp', '.history'];
         const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
 
-        const ownerCommands = ['.mode', '.autostatus', '.tostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc'];
+        const ownerCommands = ['.mode', '.autostatus', '.tostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc', '.update', '.checkupdate'];
         const isOwnerCommand = ownerCommands.some(cmd => userMessage.startsWith(cmd));
 
         let isSenderAdmin = false;
@@ -1537,10 +1543,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await autoreadCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.update'): {
-                const parts = rawText.trim().split(/\s+/);
-                const zipArg = parts[1] && parts[1].startsWith('http') ? parts[1] : '';
-                await updateCommand(sock, chatId, message, zipArg);
+            case userMessage === '.checkupdate': {
+                await checkUpdateCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage === '.update': {
+                await updateCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
             }
