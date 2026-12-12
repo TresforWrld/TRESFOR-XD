@@ -172,6 +172,8 @@ const { demoteCommand } = require('./commands/demote');
 const muteCommand = require('./commands/mute');
 const unmuteCommand = require('./commands/unmute');
 const stickerCommand = require('./commands/sticker');
+const stickerPackCommand = require('./commands/stickerpack');
+const { stickerSearchCommand, handleStickerSearchReply } = require('./commands/stickersearch');
 const isAdmin = require('./lib/isAdmin');
 const warnCommand = require('./commands/warn');
 const warningsCommand = require('./commands/warnings');
@@ -759,6 +761,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         } catch (_) {}
 
+        // Sticker.ly search selection replies (by pack number or packId)
+        try {
+            if (!userMessage.startsWith('.')) {
+                const handledStickerSearchReply = await handleStickerSearchReply(sock, chatId, message);
+                if (handledStickerSearchReply) return;
+            }
+        } catch (_) {}
+
         // ------------------------------------------------------------------
         // REPLY-DRIVEN FLOWS
         // ------------------------------------------------------------------
@@ -1088,6 +1098,18 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await stickerTelegramCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
+            case userMessage === '.stickerpack' || userMessage.startsWith('.stickerpack ') || userMessage === '.spack' || userMessage.startsWith('.spack '): {
+                const packArgs = rawText.replace(/^\.(?:stickerpack|spack)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await stickerPackCommand(sock, chatId, message, packArgs);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage === '.stickersearch' || userMessage.startsWith('.stickersearch ') || userMessage === '.ssearch' || userMessage.startsWith('.ssearch '): {
+                const searchArgs = rawText.replace(/^\.(?:stickersearch|ssearch)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await stickerSearchCommand(sock, chatId, message, searchArgs);
+                commandExecuted = true;
+                break;
+            }
             case userMessage === '.crop':
                 await stickercropCommand(sock, chatId, message);
                 commandExecuted = true;
