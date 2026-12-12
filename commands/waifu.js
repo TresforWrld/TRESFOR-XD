@@ -2,9 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/waifu.js
- * Description : Headerless 4-column data/waifus.csv character collector,
- *               virtual wallet, and trading game supporting both male and
- *               female anime characters with .character primary command.
+ * Description : 4-column data/waifus.csv character collector, virtual wallet,
+ *               and trading game supporting both male and female anime
+ *               characters with .character primary command.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -36,6 +36,25 @@ function getBrandTitle() {
     return settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
 }
 
+function resolveSilentMentionJid(message) {
+    const raw =
+        message?.key?.participant ||
+        message?.key?.participantPn ||
+        message?.participant ||
+        message?.key?.remoteJid ||
+        '';
+    const trimmed = String(raw).trim();
+    if (!trimmed) return '';
+    return trimmed.includes('@') ? trimmed : `${trimmed}@s.whatsapp.net`;
+}
+
+function buildSilentMentionOptions(message, extraMentions = []) {
+    const mentionJid = resolveSilentMentionJid(message);
+    const merged = [...extraMentions.filter(Boolean), ...(mentionJid ? [mentionJid] : [])];
+    const uniqueMentions = Array.from(new Set(merged));
+    return uniqueMentions.length > 0 ? { mentions: uniqueMentions } : {};
+}
+
 function formatCharacterBanner(lines, headerTag = '🎭 𝐂𝐇𝐀𝐑𝐀𝐂𝐓𝐄𝐑 𝐓𝐑𝐀𝐃𝐄') {
     const brand = getBrandTitle();
     const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
@@ -47,6 +66,7 @@ function formatCharacterBanner(lines, headerTag = '🎭 𝐂𝐇𝐀𝐑𝐀𝐂
 
 ${body}
 
+✩ Powered by ANIME ANICADE
 🚘 ❄️🌹${brand}🌹❄️
 `.trim();
 }
@@ -132,15 +152,39 @@ function loadCsvCatalog(forceReload = false) {
             if (cols.length < 2) continue;
 
             const col0 = String(cols[0] || '').trim();
-            const col1 = String(cols[1] || '').trim();
-            const col2 = String(cols[2] || '').trim();
-            const col3 = String(cols[3] || '').trim();
+            const lastCol = String(cols[cols.length - 1] || '').trim();
 
-            // Skip accidental header row if present
-            if (i === 0 && /^https?:\/\//i.test(col0) === false && /^https?:\/\//i.test(col1) === false) {
+            // Skip header row if present (e.g., id,name,anime,image)
+            if (i === 0 && !/^\d+$/.test(col0) && !/^https?:\/\//i.test(col0) && !/^https?:\/\//i.test(lastCol)) {
                 continue;
             }
 
+            // Format A: id, name, anime (may contain unquoted commas), image_url
+            if (/^\d+$/.test(col0) && cols.length >= 4 && isUsableImageUrl(lastCol)) {
+                const anilistId = Number(col0);
+                const charName = String(cols[1] || '').trim() || `Character #${anilistId}`;
+                const seriesName = cols.slice(2, -1).map((s) => s.trim()).filter(Boolean).join(', ') || 'Anime Character';
+                const { rarity, value } = inferRarityAndValue(i, anilistId);
+
+                cards.push({
+                    index: cards.length + 1,
+                    anilistId,
+                    code: `CHR-${anilistId}`,
+                    name: charName,
+                    series: seriesName,
+                    source: 'AniList CDN',
+                    characterUrl: `https://anilist.co/character/${anilistId}`,
+                    imageUrl: lastCol,
+                    rarity,
+                    value
+                });
+                continue;
+            }
+
+            // Format B (legacy): characterUrl, imageUrl, source, series
+            const col1 = String(cols[1] || '').trim();
+            const col2 = String(cols[2] || '').trim();
+            const col3 = String(cols[3] || '').trim();
             const charUrl = /^https?:\/\//i.test(col0) ? col0 : '';
             const imageUrl = isUsableImageUrl(col1) ? col1 : (isUsableImageUrl(col0) ? col0 : '');
             if (!imageUrl) continue;
@@ -356,13 +400,11 @@ function pickCsvSpawnCard() {
 }
 
 async function fetchCsvCardBuffer(card, catalog) {
-    // 1. Exact CSV card imageUrl
     try {
         const buf = await downloadBuffer(card?.imageUrl);
         if (buf) return buf;
     } catch (_) {}
 
-    // 2. Fallback to another verified CSV entry in data/waifus.csv
     if (Array.isArray(catalog) && catalog.length > 0) {
         for (let attempt = 0; attempt < 5; attempt++) {
             const alt = catalog[Math.floor(Math.random() * catalog.length)];
@@ -408,28 +450,25 @@ async function handleCharacterClaim(sock, chatId, message) {
     });
     saveDb(db);
 
-    const tag = senderJid ? `@${String(senderJid).split('@')[0]}` : 'Player';
-    await sock.sendMessage(
-        chatId,
-        {
-            text: formatCharacterBanner([
-                '🎉 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 𝐂𝐥𝐚𝐢𝐦𝐞𝐝!',
-                `𝐂𝐥𝐚𝐢𝐦𝐞𝐫   : ${tag}`,
-                `𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 : ${spawn.name} (${spawn.code})`,
-                `𝐑𝐚𝐫𝐢𝐭𝐲    : ${getRarityBadge(spawn.rarity)}`,
-                `𝐒𝐞𝐫𝐢𝐞𝐬    : ${spawn.series}`,
-                `𝐂𝐚𝐫𝐝 𝐈𝐃   : #${spawn.uid} (𝐕𝐚𝐥𝐮𝐞: ¥${spawn.value})`,
-                `𝐓𝐢𝐦𝐞      : ${formatCatTime()}`
-            ], '✨ 𝐍𝐄𝐖 𝐂𝐋𝐀𝐈𝐌'),
-            ...(senderJid ? { mentions: [senderJid] } : {})
-        },
-        { quoted: message }
-    );
+    const mentionOpts = buildSilentMentionOptions(message);
+    await sock.sendMessage(chatId, {
+        text: formatCharacterBanner([
+            '🎉 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 𝐂𝐥𝐚𝐢𝐦𝐞𝐝!',
+            `𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 : ${spawn.name} (${spawn.code})`,
+            `𝐑𝐚𝐫𝐢𝐭𝐲    : ${getRarityBadge(spawn.rarity)}`,
+            `𝐒𝐞𝐫𝐢𝐞𝐬    : ${spawn.series}`,
+            `𝐂𝐚𝐫𝐝 𝐈𝐃   : #${spawn.uid} (𝐕𝐚𝐥𝐮𝐞: ¥${spawn.value})`,
+            `𝐓𝐢𝐦𝐞      : ${formatCatTime()}`
+        ], '✨ 𝐍𝐄𝐖 𝐂𝐋𝐀𝐈𝐌'),
+        ...mentionOpts
+    });
 
     return true;
 }
 
 async function characterCommand(sock, chatId, message, args = []) {
+    const mentionOpts = buildSilentMentionOptions(message);
+
     try {
         if (!sock || !chatId || !message?.key) return;
 
@@ -441,15 +480,13 @@ async function characterCommand(sock, chatId, message, args = []) {
 
         const sub = String(parts[0] || '').toLowerCase();
         const senderJid = getSenderJid(message);
-        const senderTag = senderJid ? `@${String(senderJid).split('@')[0]}` : 'Player';
         const catalog = loadCsvCatalog();
 
         if (!catalog.length) {
-            await sock.sendMessage(
-                chatId,
-                { text: formatError('📁 𝐂𝐀𝐓𝐀𝐋𝐎𝐆 𝐄𝐌𝐏𝐓𝐘', 'No valid character cards found in data/waifus.csv.') },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: `${formatError('📁 𝐂𝐀𝐓𝐀𝐋𝐎𝐆 𝐄𝐌𝐏𝐓𝐘', 'No valid character cards found in data/waifus.csv.')}\n✩ Powered by ANIME ANICADE`,
+                ...mentionOpts
+            });
             return;
         }
 
@@ -460,20 +497,15 @@ async function characterCommand(sock, chatId, message, args = []) {
             saveDb(db);
             const rank = getCollectorRank(user.harem.length, user.balance);
 
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatCharacterBanner([
-                        `𝐏𝐥𝐚𝐲𝐞𝐫     : ${senderTag}`,
-                        `𝐑𝐚𝐧𝐤       : ${rank}`,
-                        `𝐖𝐚𝐥𝐥𝐞𝐭     : ¥${user.balance}`,
-                        `𝐂𝐨𝐥𝐥𝐞𝐜𝐭𝐢𝐨𝐧 : ${user.harem.length} / ${catalog.length} 𝐜𝐚𝐫𝐝𝐬`,
-                        `𝐓𝐢𝐦𝐞       : ${formatCatTime()}`
-                    ], '👛 𝐂𝐇𝐀𝐑𝐀𝐂𝐓𝐄𝐑 𝐖𝐀𝐋𝐋𝐄𝐓'),
-                    ...(senderJid ? { mentions: [senderJid] } : {})
-                },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: formatCharacterBanner([
+                    `𝐑𝐚𝐧𝐤       : ${rank}`,
+                    `𝐖𝐚𝐥𝐥𝐞𝐭     : ¥${user.balance}`,
+                    `𝐂𝐨𝐥𝐥𝐞𝐜𝐭𝐢𝐨𝐧 : ${user.harem.length} / ${catalog.length} 𝐜𝐚𝐫𝐝𝐬`,
+                    `𝐓𝐢𝐦𝐞       : ${formatCatTime()}`
+                ], '👛 𝐂𝐇𝐀𝐑𝐀𝐂𝐓𝐄𝐑 𝐖𝐀𝐋𝐋𝐄𝐓'),
+                ...mentionOpts
+            });
             return;
         }
 
@@ -486,17 +518,14 @@ async function characterCommand(sock, chatId, message, args = []) {
 
             if (remaining > 0) {
                 const hrs = Math.ceil(remaining / (60 * 60 * 1000));
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            '⏳ 𝐃𝐚𝐢𝐥𝐲 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐂𝐥𝐚𝐢𝐦𝐞𝐝',
-                            `𝐂𝐨𝐦𝐞 𝐛𝐚𝐜𝐤 𝐢𝐧 ~${hrs} 𝐡𝐨𝐮𝐫(𝐬).`,
-                            `𝐓𝐢𝐦𝐞 : ${formatCatTime()}`
-                        ], '🎁 𝐃𝐀𝐈𝐋𝐘 𝐑𝐄𝐖𝐀𝐑𝐃')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        '⏳ 𝐃𝐚𝐢𝐥𝐲 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐂𝐥𝐚𝐢𝐦𝐞𝐝',
+                        `𝐂𝐨𝐦𝐞 𝐛𝐚𝐜𝐤 𝐢𝐧 ~${hrs} 𝐡𝐨𝐮𝐫(𝐬).`,
+                        `𝐓𝐢𝐦𝐞 : ${formatCatTime()}`
+                    ], '🎁 𝐃𝐀𝐈𝐋𝐘 𝐑𝐄𝐖𝐀𝐑𝐃'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -505,20 +534,15 @@ async function characterCommand(sock, chatId, message, args = []) {
             user.lastDaily = now;
             saveDb(db);
 
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatCharacterBanner([
-                        '🎁 𝐃𝐚𝐢𝐥𝐲 𝐁𝐨𝐧𝐮𝐬 𝐂𝐥𝐚𝐢𝐦𝐞𝐝!',
-                        `𝐏𝐥𝐚𝐲𝐞𝐫  : ${senderTag}`,
-                        `𝐑𝐞𝐰𝐚𝐫𝐝  : +¥${bonus}`,
-                        `𝐁𝐚𝐥𝐚𝐧𝐜𝐞 : ¥${user.balance}`,
-                        `𝐓𝐢𝐦𝐞    : ${formatCatTime()}`
-                    ], '🎁 𝐃𝐀𝐈𝐋𝐘 𝐑𝐄𝐖𝐀𝐑𝐃'),
-                    ...(senderJid ? { mentions: [senderJid] } : {})
-                },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: formatCharacterBanner([
+                    '🎁 𝐃𝐚𝐢𝐥𝐲 𝐁𝐨𝐧𝐮𝐬 𝐂𝐥𝐚𝐢𝐦𝐞𝐝!',
+                    `𝐑𝐞𝐰𝐚𝐫𝐝  : +¥${bonus}`,
+                    `𝐁𝐚𝐥𝐚𝐧𝐜𝐞 : ¥${user.balance}`,
+                    `𝐓𝐢𝐦𝐞    : ${formatCatTime()}`
+                ], '🎁 𝐃𝐀𝐈𝐋𝐘 𝐑𝐄𝐖𝐀𝐑𝐃'),
+                ...mentionOpts
+            });
             return;
         }
 
@@ -529,17 +553,13 @@ async function characterCommand(sock, chatId, message, args = []) {
             saveDb(db);
 
             if (!user.harem.length) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            `📭 ${senderTag} 𝐡𝐚𝐬 𝐧𝐨 𝐜𝐚𝐫𝐝𝐬 𝐲𝐞𝐭.`,
-                            `𝐒𝐩𝐚𝐰𝐧 𝐟𝐫𝐨𝐦 ${catalog.length} 𝐜𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫𝐬 𝐰𝐢𝐭𝐡 *${prefix}character*!`
-                        ], '🎭 𝐂𝐎𝐋𝐋𝐄𝐂𝐓𝐈𝐎𝐍'),
-                        ...(senderJid ? { mentions: [senderJid] } : {})
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        '📭 𝐘𝐨𝐮 𝐡𝐚𝐯𝐞 𝐧𝐨 𝐜𝐚𝐫𝐝𝐬 𝐲𝐞𝐭.',
+                        `𝐒𝐩𝐚𝐰𝐧 𝐟𝐫𝐨𝐦 ${catalog.length} 𝐜𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫𝐬 𝐰𝐢𝐭𝐡 *${prefix}character*!`
+                    ], '🎭 𝐂𝐎𝐋𝐋𝐄𝐂𝐓𝐈𝐎𝐍'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -550,14 +570,10 @@ async function characterCommand(sock, chatId, message, args = []) {
             listLines.push(`𝐕𝐢𝐞𝐰 : *${prefix}character view <id>* | 𝐒𝐞𝐥𝐥 : *${prefix}character sell <id>*`);
             listLines.push(`𝐆𝐢𝐟𝐭 : *${prefix}character gift @user <id>* | 𝐏𝐚𝐲 : *${prefix}character pay @user <amt>*`);
 
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatCharacterBanner(listLines, `🎭 𝐂𝐎𝐋𝐋𝐄𝐂𝐓𝐈𝐎𝐍 (${user.harem.length})`),
-                    ...(senderJid ? { mentions: [senderJid] } : {})
-                },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: formatCharacterBanner(listLines, `🎭 𝐂𝐎𝐋𝐋𝐄𝐂𝐓𝐈𝐎𝐍 (${user.harem.length})`),
+                ...mentionOpts
+            });
             return;
         }
 
@@ -565,15 +581,12 @@ async function characterCommand(sock, chatId, message, args = []) {
         if (sub === 'view' || sub === 'card' || sub === 'show') {
             const targetId = String(parts[1] || '').replace(/^#/, '').trim();
             if (!targetId) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            `⚠️ 𝐔𝐬𝐚𝐠𝐞 : *${prefix}character view <id>*`
-                        ], '🖼️ 𝐂𝐀𝐑𝐃 𝐕𝐈𝐄𝐖')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        `⚠️ 𝐔𝐬𝐚𝐠𝐞 : *${prefix}character view <id>*`
+                    ], '🖼️ 𝐂𝐀𝐑𝐃 𝐕𝐈𝐄𝐖'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -582,15 +595,12 @@ async function characterCommand(sock, chatId, message, args = []) {
             const card = user.harem.find((c) => String(c.uid).toLowerCase() === targetId.toLowerCase());
 
             if (!card) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            `❌ 𝐂𝐚𝐫𝐝 #${targetId} 𝐧𝐨𝐭 𝐟𝐨𝐮𝐧𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐜𝐨𝐥𝐥𝐞𝐜𝐭𝐢𝐨𝐧.`
-                        ], '🖼️ 𝐂𝐀𝐑𝐃 𝐕𝐈𝐄𝐖')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        `❌ 𝐂𝐚𝐫𝐝 #${targetId} 𝐧𝐨𝐭 𝐟𝐨𝐮𝐧𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐜𝐨𝐥𝐥𝐞𝐜𝐭𝐢𝐨𝐧.`
+                    ], '🖼️ 𝐂𝐀𝐑𝐃 𝐕𝐈𝐄𝐖'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -601,30 +611,21 @@ async function characterCommand(sock, chatId, message, args = []) {
                 `⭐ 𝐑𝐚𝐫𝐢𝐭𝐲  : ${getRarityBadge(card.rarity)}`,
                 `💰 𝐕𝐚𝐥𝐮𝐞   : ¥${card.value}`,
                 `🆔 𝐂𝐚𝐫𝐝 𝐈𝐃 : #${card.uid}`,
-                `𝐎𝐰𝐧𝐞𝐫     : ${senderTag}`,
                 `𝐂𝐥𝐚𝐢𝐦𝐞𝐝   : ${card.claimedAt || formatCatTime()}`
             ], '🖼️ 𝐂𝐇𝐀𝐑𝐀𝐂𝐓𝐄𝐑 𝐂𝐀𝐑𝐃');
 
             const imgBuf = await fetchCsvCardBuffer(card, catalog);
             if (imgBuf) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        image: imgBuf,
-                        caption,
-                        ...(senderJid ? { mentions: [senderJid] } : {})
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    image: imgBuf,
+                    caption,
+                    ...mentionOpts
+                });
             } else {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: caption,
-                        ...(senderJid ? { mentions: [senderJid] } : {})
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: caption,
+                    ...mentionOpts
+                });
             }
             return;
         }
@@ -633,16 +634,13 @@ async function characterCommand(sock, chatId, message, args = []) {
         if (sub === 'sell') {
             const targetId = String(parts[1] || '').replace(/^#/, '').trim();
             if (!targetId) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            `⚠️ 𝐔𝐬𝐚𝐠𝐞 : *${prefix}character sell <id>*`,
-                            `𝐂𝐡𝐞𝐜𝐤 𝐈𝐃𝐬 𝐰𝐢𝐭𝐡 *${prefix}character harem*`
-                        ], '💱 𝐌𝐀𝐑𝐊𝐄𝐓')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        `⚠️ 𝐔𝐬𝐚𝐠𝐞 : *${prefix}character sell <id>*`,
+                        `𝐂𝐡𝐞𝐜𝐤 𝐈𝐃𝐬 𝐰𝐢𝐭𝐡 *${prefix}character harem*`
+                    ], '💱 𝐌𝐀𝐑𝐊𝐄𝐓'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -651,15 +649,12 @@ async function characterCommand(sock, chatId, message, args = []) {
             const idx = user.harem.findIndex((c) => String(c.uid).toLowerCase() === targetId.toLowerCase());
 
             if (idx === -1) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            `❌ 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 #${targetId} 𝐧𝐨𝐭 𝐟𝐨𝐮𝐧𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐜𝐨𝐥𝐥𝐞𝐜𝐭𝐢𝐨𝐧.`
-                        ], '💱 𝐌𝐀𝐑𝐊𝐄𝐓')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        `❌ 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 #${targetId} 𝐧𝐨𝐭 𝐟𝐨𝐮𝐧𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐜𝐨𝐥𝐥𝐞𝐜𝐭𝐢𝐨𝐧.`
+                    ], '💱 𝐌𝐀𝐑𝐊𝐄𝐓'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -667,19 +662,16 @@ async function characterCommand(sock, chatId, message, args = []) {
             user.balance += sold.value;
             saveDb(db);
 
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatCharacterBanner([
-                        '💰 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 𝐒𝐨𝐥𝐝!',
-                        `𝐒𝐨𝐥𝐝    : ${sold.name} (#${sold.uid})`,
-                        `𝐄𝐚𝐫𝐧𝐞𝐝  : +¥${sold.value}`,
-                        `𝐁𝐚𝐥𝐚𝐧𝐜𝐞 : ¥${user.balance}`,
-                        `𝐓𝐢𝐦𝐞    : ${formatCatTime()}`
-                    ], '💱 𝐌𝐀𝐑𝐊𝐄𝐓')
-                },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: formatCharacterBanner([
+                    '💰 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 𝐒𝐨𝐥𝐝!',
+                    `𝐒𝐨𝐥𝐝    : ${sold.name} (#${sold.uid})`,
+                    `𝐄𝐚𝐫𝐧𝐞𝐝  : +¥${sold.value}`,
+                    `𝐁𝐚𝐥𝐚𝐧𝐜𝐞 : ¥${user.balance}`,
+                    `𝐓𝐢𝐦𝐞    : ${formatCatTime()}`
+                ], '💱 𝐌𝐀𝐑𝐊𝐄𝐓'),
+                ...mentionOpts
+            });
             return;
         }
 
@@ -690,15 +682,12 @@ async function characterCommand(sock, chatId, message, args = []) {
             const amount = Number(parts.find((p, i) => i > 0 && /^\d+$/.test(p)));
 
             if (!targetJid || !amount || amount <= 0) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            `⚠️ 𝐔𝐬𝐚𝐠𝐞 : *${prefix}character pay @user <amount>*`
-                        ], '💸 𝐓𝐑𝐀𝐍𝐒𝐅𝐄𝐑')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        `⚠️ 𝐔𝐬𝐚𝐠𝐞 : *${prefix}character pay @user <amount>*`
+                    ], '💸 𝐓𝐑𝐀𝐍𝐒𝐅𝐄𝐑'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -707,16 +696,13 @@ async function characterCommand(sock, chatId, message, args = []) {
             const receiver = ensureUser(db, targetJid);
 
             if (sender.balance < amount) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            '❌ 𝐈𝐧𝐬𝐮𝐟𝐟𝐢𝐜𝐢𝐞𝐧𝐭 𝐁𝐚𝐥𝐚𝐧𝐜𝐞',
-                            `𝐘𝐨𝐮𝐫 𝐰𝐚𝐥𝐥𝐞𝐭 : ¥${sender.balance}`
-                        ], '💸 𝐓𝐑𝐀𝐍𝐒𝐅𝐄𝐑')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        '❌ 𝐈𝐧𝐬𝐮𝐟𝐟𝐢𝐜𝐢𝐞𝐧𝐭 𝐁𝐚𝐥𝐚𝐧𝐜𝐞',
+                        `𝐘𝐨𝐮𝐫 𝐰𝐚𝐥𝐥𝐞𝐭 : ¥${sender.balance}`
+                    ], '💸 𝐓𝐑𝐀𝐍𝐒𝐅𝐄𝐑'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -725,20 +711,15 @@ async function characterCommand(sock, chatId, message, args = []) {
             saveDb(db);
 
             const recvTag = `@${String(targetJid).split('@')[0]}`;
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatCharacterBanner([
-                        '💸 𝐌𝐨𝐧𝐞𝐲 𝐒𝐞𝐧𝐭!',
-                        `𝐅𝐫𝐨𝐦   : ${senderTag}`,
-                        `𝐓𝐨     : ${recvTag}`,
-                        `𝐀𝐦𝐨𝐮𝐧𝐭 : ¥${amount}`,
-                        `𝐓𝐢𝐦𝐞   : ${formatCatTime()}`
-                    ], '💸 𝐓𝐑𝐀𝐍𝐒𝐅𝐄𝐑'),
-                    mentions: [senderJid, targetJid].filter(Boolean)
-                },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: formatCharacterBanner([
+                    '💸 𝐌𝐨𝐧𝐞𝐲 𝐒𝐞𝐧𝐭!',
+                    `𝐓𝐨     : ${recvTag}`,
+                    `𝐀𝐦𝐨𝐮𝐧𝐭 : ¥${amount}`,
+                    `𝐓𝐢𝐦𝐞   : ${formatCatTime()}`
+                ], '💸 𝐓𝐑𝐀𝐍𝐒𝐅𝐄𝐑'),
+                ...buildSilentMentionOptions(message, [targetJid])
+            });
             return;
         }
 
@@ -751,15 +732,12 @@ async function characterCommand(sock, chatId, message, args = []) {
                 .trim();
 
             if (!targetJid || !charId) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            `⚠️ 𝐔𝐬𝐚𝐠𝐞 : *${prefix}character gift @user <id>*`
-                        ], '🤝 𝐓𝐑𝐀𝐃𝐄')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        `⚠️ 𝐔𝐬𝐚𝐠𝐞 : *${prefix}character gift @user <id>*`
+                    ], '🤝 𝐓𝐑𝐀𝐃𝐄'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -769,15 +747,12 @@ async function characterCommand(sock, chatId, message, args = []) {
             const idx = sender.harem.findIndex((c) => String(c.uid).toLowerCase() === charId.toLowerCase());
 
             if (idx === -1) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatCharacterBanner([
-                            `❌ 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 #${charId} 𝐧𝐨𝐭 𝐟𝐨𝐮𝐧𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐜𝐨𝐥𝐥𝐞𝐜𝐭𝐢𝐨𝐧.`
-                        ], '🤝 𝐓𝐑𝐀𝐃𝐄')
-                    },
-                    { quoted: message }
-                );
+                await sock.sendMessage(chatId, {
+                    text: formatCharacterBanner([
+                        `❌ 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 #${charId} 𝐧𝐨𝐭 𝐟𝐨𝐮𝐧𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐜𝐨𝐥𝐥𝐞𝐜𝐭𝐢𝐨𝐧.`
+                    ], '🤝 𝐓𝐑𝐀𝐃𝐄'),
+                    ...mentionOpts
+                });
                 return;
             }
 
@@ -786,20 +761,15 @@ async function characterCommand(sock, chatId, message, args = []) {
             saveDb(db);
 
             const recvTag = `@${String(targetJid).split('@')[0]}`;
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatCharacterBanner([
-                        '🤝 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 𝐓𝐫𝐚𝐧𝐬𝐟𝐞𝐫𝐫𝐞𝐝!',
-                        `𝐅𝐫𝐨𝐦      : ${senderTag}`,
-                        `𝐓𝐨        : ${recvTag}`,
-                        `𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 : ${moved.name} (#${moved.uid})`,
-                        `𝐓𝐢𝐦𝐞      : ${formatCatTime()}`
-                    ], '🤝 𝐓𝐑𝐀𝐃𝐄'),
-                    mentions: [senderJid, targetJid].filter(Boolean)
-                },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: formatCharacterBanner([
+                    '🤝 𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 𝐓𝐫𝐚𝐧𝐬𝐟𝐞𝐫𝐫𝐞𝐝!',
+                    `𝐓𝐨        : ${recvTag}`,
+                    `𝐂𝐡𝐚𝐫𝐚𝐜𝐭𝐞𝐫 : ${moved.name} (#${moved.uid})`,
+                    `𝐓𝐢𝐦𝐞      : ${formatCatTime()}`
+                ], '🤝 𝐓𝐑𝐀𝐃𝐄'),
+                ...buildSilentMentionOptions(message, [targetJid])
+            });
             return;
         }
 
@@ -832,26 +802,24 @@ async function characterCommand(sock, chatId, message, args = []) {
         ], `🎭 𝐂𝐇𝐀𝐑𝐀𝐂𝐓𝐄𝐑 𝐒𝐏𝐀𝐖𝐍 (${catalog.length})`);
 
         if (imgBuf) {
-            await sock.sendMessage(
-                chatId,
-                { image: imgBuf, caption },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                image: imgBuf,
+                caption,
+                ...mentionOpts
+            });
         } else {
-            await sock.sendMessage(
-                chatId,
-                { text: caption },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: caption,
+                ...mentionOpts
+            });
         }
     } catch (err) {
         console.error('[CHARACTER] Command error:', err?.message || err);
         try {
-            await sock.sendMessage(
-                chatId,
-                { text: formatError('⚠️ 𝐂𝐇𝐀𝐑𝐀𝐂𝐓𝐄𝐑 𝐄𝐑𝐑𝐎𝐑', err?.message || 'Could not process character command.') },
-                { quoted: message }
-            );
+            await sock.sendMessage(chatId, {
+                text: `${formatError('⚠️ 𝐂𝐇𝐀𝐑𝐀𝐂𝐓𝐄𝐑 𝐄𝐑𝐑𝐎𝐑', err?.message || 'Could not process character command.')}\n✩ Powered by ANIME ANICADE`,
+                ...mentionOpts
+            });
         } catch (_) {}
     }
 }
