@@ -499,9 +499,14 @@ async function handleMessages(sock, messageUpdate, printLog) {
         ? [messageUpdate]
         : (Array.isArray(messageUpdate?.messages) ? messageUpdate.messages : []);
 
-    // Save view-once media the moment it arrives (WhatsApp strips it from quotes later)
+    // Save view-once media the moment it arrives (WhatsApp strips it from quotes later).
+    // FIX: pass `sock` (enables re-upload fallback) and run in the background so a slow
+    // media download never delays message/command handling.
     for (const m of batch) {
-        try { await cacheViewOnce(m); } catch (_) {}
+        if (!m?.message) continue;
+        cacheViewOnce(m, sock).catch((err) => {
+            console.error('[VIEWONCE] cache error:', err?.message || err);
+        });
     }
 
     const first = batch[0];
