@@ -17,6 +17,7 @@ const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 const TODAY_ADDED_AT = '2026-12-11T00:00:00Z';
 const UPDATE_ADDED_AT = '2026-12-12T00:00:00Z';
 const UNI_ADDED_AT = '2026-12-12T00:00:00Z';
+const EXTRA_ADDED_AT = '2026-12-12T21:00:00Z';
 
 function getRawMenuSections(prefix) {
     return [
@@ -112,7 +113,8 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}pmblocker setmsg <text>` },
                 { cmd: `${prefix}setmention` },
                 { cmd: `${prefix}mention <on/off>` },
-                { cmd: `${prefix}sudo` }
+                { cmd: `${prefix}sudo` },
+                { cmd: `${prefix}sitescan <domain> [deep]`, addedAt: EXTRA_ADDED_AT }
             ]
         },
         {
@@ -173,7 +175,17 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}trt <text> <lang>` },
                 { cmd: `${prefix}ss <link>` },
                 { cmd: `${prefix}weather <city>` },
-                { cmd: `${prefix}news` }
+                { cmd: `${prefix}news` },
+                { cmd: `${prefix}hash <text>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}base64 <text>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}binary <text>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}ascii <text>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}age <YYYY-MM-DD>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}currency <amt> <from> <to>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}crypto <coin>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}earthquake`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}npm <package>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}gitstalk <user>`, addedAt: EXTRA_ADDED_AT }
             ]
         },
         {
@@ -186,7 +198,12 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}sora <prompt>` },
                 { cmd: `${prefix}tts <text>` },
                 { cmd: `${prefix}attp <text>` },
-                { cmd: `${prefix}lyrics <song>` }
+                { cmd: `${prefix}lyrics <song>` },
+                { cmd: `${prefix}diffusion <prompt>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}bananagen <prompt>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}qwen <question>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}allam <question>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}txt2video <prompt>`, addedAt: EXTRA_ADDED_AT }
             ]
         },
         {
@@ -258,11 +275,20 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}crash <stake> <mult>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}tictactoe @user` },
                 { cmd: `${prefix}hangman` },
-                { cmd: `${prefix}guess <letter>` },
+                { cmd: `${prefix}guess <letter|answer>` },
                 { cmd: `${prefix}trivia` },
                 { cmd: `${prefix}answer <answer>` },
                 { cmd: `${prefix}truth` },
-                { cmd: `${prefix}dare` }
+                { cmd: `${prefix}dare` },
+                { cmd: `${prefix}wordle`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}scramble`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}riddle`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}guessflag`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}hint`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}rps <rock|paper|scissors>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}dice`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}slots`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}wyr`, addedAt: EXTRA_ADDED_AT }
             ]
         },
         {
@@ -354,6 +380,72 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}india` },
                 { cmd: `${prefix}malaysia` },
                 { cmd: `${prefix}thailand` }
+            ]
+        },
+        {
+            title: '🎚️ AUDIO EFFECTS',
+            commands: [
+                { cmd: `${prefix}bass`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}deep`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}blown`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}earrape`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}fast`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}slow`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}fat`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}squirrel`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}nightcore`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}robot`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}areverse`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}8d`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}echo`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}reverb`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}vibrato`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}tremolo`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}radio`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}alien`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}volume <0.1-10>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}tempo <0.25-4>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}audiofx`, addedAt: EXTRA_ADDED_AT }
+            ]
+        },
+        {
+            title: '✨ AI PHOTO STYLES',
+            commands: [
+                { cmd: `${prefix}toanime`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}ghibli`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}tochibi`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}tocartoon`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}topixar`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}todisney`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}tomanga`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}tofigure`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}toroblox`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}topolaroid`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}tobald`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}editai <change>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}imageedit <change>`, addedAt: EXTRA_ADDED_AT }
+            ]
+        },
+        {
+            title: '🛡️ GROUP PROTECTION',
+            commands: [
+                { cmd: `${prefix}antibot <on/off>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}antispam <on/off>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}slowmode <secs/off>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}antifakenumber <on/off>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}antichannelfwd <on/off>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}acceptall`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}rejectall`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}listrequest`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}lockat <HH:MM>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}unlockat <HH:MM>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}cancellock`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}cancelunlock`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}kickall`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}rules [set/clear]`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}afk [reason]`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}poll <q|a|b>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}tagadmins`, addedAt: EXTRA_ADDED_AT }
             ]
         },
         {
