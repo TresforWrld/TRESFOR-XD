@@ -1,316 +1,288 @@
-const { exec } = require('child_process');
+/* ============================================================================
+ * Bot Name    : TRESFOR-XD
+ * File        : commands/update.js
+ * Description : Check GitHub for a newer version and install it into the
+ *               host's files (Katabump) without git.
+ *
+ * Commands    : .checkupdate  -> shows if an update exists (date, time, size)
+ *               .update       -> downloads and installs the latest version
+ *
+ * Needs       : npm install adm-zip   (add "adm-zip" to package.json)
+ *
+ * Optional env vars:
+ *   UPDATE_REPO    owner/repo           (default: TresforWrld/TRESFOR-XD)
+ *   UPDATE_BRANCH  branch to follow     (default: repo's default branch)
+ *   GITHUB_TOKEN   only if the repo is private
+ *   UPDATE_KEEP    extra comma-separated files/folders to never overwrite
+ *   OWNER_NUMBER   comma-separated owner numbers (digits only)
+ *   AUTO_UPDATE    "true" = install automatically when a new version appears
+ * ============================================================================ */
+
+const axios = require('axios');
+const AdmZip = require('adm-zip');
 const fs = require('fs');
 const path = require('path');
-const settings = require('../settings');
-const isOwnerOrSudo = require('../lib/isOwner');
+const { execFile } = require('child_process');
+const { formatCard, formatError } = require('../lib/uiFormat');
 
-function formatUpdateBanner(lines) {
-    const body = lines.map((line) => `✩ ${line}`).join('\n');
-    return `
-┏━━━━━━━━━━━━━❥❥❥
-┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-┗━━━━━━━━━━━━━❥❥❥
+const REPO = process.env.UPDATE_REPO || 'TresforWrld/TRESFOR-XD';
+const BRANCH = process.env.UPDATE_BRANCH || '';
+const TOKEN = process.env.GITHUB_TOKEN || '';
+const ROOT = process.cwd();
+const STATE_FILE = path.join(ROOT, 'data', 'update.json');
+const MAX_ZIP_BYTES = 100 * 1024 * 1024;
 
-${body}
+// Top-level files/folders that an update must NEVER overwrite or delete.
+// Add your session folder name here if it is not already listed.
+const PROTECTED = new Set([
+    'node_modules', '.git', '.env', 'data', 'temp', 'tmp',
+    'session', 'sessions', 'auth_info_baileys', 'auth', 'creds.json',
+    ...String(process.env.UPDATE_KEEP || '').split(',').map((s) => s.trim()).filter(Boolean)
+]);
 
-🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-`.trim();
+let busy = false;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function ghHeaders() {
+    const h = { 'User-Agent': 'TRESFOR-XD-updater', 'Accept': 'application/vnd.github+json' };
+    if (TOKEN) h['Authorization'] = `Bearer ${TOKEN}`;
+    return h;
 }
 
-function buildAsciiProgress(percent, width = 10) {
-    const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
-    const filled = Math.round((clamped / 100) * width);
-    const empty = Math.max(0, width - filled);
-    return `[${'█'.repeat(filled)}${'░'.repeat(empty)}] ${clamped}%`;
+async function gh(apiPath) {
+    const res = await axios.get(`https://api.github.com${apiPath}`, { headers: ghHeaders(), timeout: 20000 });
+    return res.data;
 }
 
-async function sendProgressBanner(sock, chatId, message, percent, stageLabel, extraLines = []) {
-    const bar = buildAsciiProgress(percent);
-    await sock.sendMessage(chatId, {
-        text: formatUpdateBanner([
-            '🔄 𝐔𝐩𝐝𝐚𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...',
-            `📊 ${bar}`,
-            `⚙️ ${stageLabel}`,
-            ...extraLines
-        ])
-    }, { quoted: message });
+function readState() {
+    try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch (_) { return {}; }
 }
 
-function run(cmd) {
-    return new Promise((resolve, reject) => {
-        exec(cmd, { windowsHide: true }, (err, stdout, stderr) => {
-            if (err) return reject(new Error((stderr || stdout || err.message || '').toString()));
-            resolve((stdout || '').toString());
+function writeState(state) {
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
+}
+
+function fmtDateTime(iso) {
+    // "2026-12-12T09:41:07Z" -> date "2026-12-12", time "09:41 UTC"
+    return { date: iso.slice(0, 10), time: `${iso.slice(11, 16)} UTC` };
+}
+
+function fmtSize(bytes) {
+    if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function isOwner(message) {
+    if (message?.key?.fromMe) return true;
+    const jid = message?.key?.participant || message?.key?.remoteJid || '';
+    const num = jid.split('@')[0].split(':')[0];
+    const owners = String(process.env.OWNER_NUMBER || '').split(',').map((s) => s.replace(/\D/g, '')).filter(Boolean);
+    return owners.includes(num);
+}
+
+async function getLatest() {
+    const repo = await gh(`/repos/${REPO}`);
+    const branch = BRANCH || repo.default_branch;
+    const commit = await gh(`/repos/${REPO}/commits/${encodeURIComponent(branch)}`);
+    return {
+        sha: commit.sha,
+        short: commit.sha.slice(0, 7),
+        branch,
+        iso: commit.commit.committer.date,
+        message: String(commit.commit.message || '').split('\n')[0].slice(0, 80),
+        repoBytes: (repo.size || 0) * 1024 // GitHub reports repo size in KB (approximate, includes history)
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Core install logic (no chat UI in here, so auto-update can reuse it)
+// ---------------------------------------------------------------------------
+async function performUpdate(latest) {
+    const res = await axios.get(`https://api.github.com/repos/${REPO}/zipball/${latest.sha}`, {
+        headers: ghHeaders(),
+        responseType: 'arraybuffer',
+        timeout: 120000,
+        maxContentLength: MAX_ZIP_BYTES,
+        maxBodyLength: MAX_ZIP_BYTES
+    });
+
+    const zipBuffer = Buffer.from(res.data);
+    const zip = new AdmZip(zipBuffer);
+    const entries = zip.getEntries();
+    if (!entries.length) throw new Error('downloaded archive is empty');
+
+    // GitHub wraps everything in one folder like "TresforWrld-TRESFOR-XD-abc1234/"
+    const prefix = entries[0].entryName.split('/')[0] + '/';
+    let written = 0;
+    let pkgChanged = false;
+
+    for (const entry of entries) {
+        if (entry.isDirectory) continue;
+        const rel = entry.entryName.slice(prefix.length);
+        if (!rel) continue;
+
+        const top = rel.split('/')[0];
+        if (PROTECTED.has(top)) continue;
+
+        const target = path.join(ROOT, rel);
+        if (!target.startsWith(ROOT + path.sep)) continue; // block path traversal
+
+        const data = entry.getData();
+        if (rel === 'package.json') {
+            try { pkgChanged = fs.readFileSync(target, 'utf8') !== data.toString('utf8'); } catch (_) { pkgChanged = true; }
+        }
+
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, data);
+        written++;
+    }
+
+    let npmNote = 'not needed';
+    if (pkgChanged) {
+        npmNote = await new Promise((resolve) => {
+            execFile('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'],
+                { cwd: ROOT, timeout: 240000 },
+                (err) => resolve(err ? 'failed (run npm install manually)' : 'done'));
         });
-    });
-}
-
-async function hasGitRepo() {
-    const gitDir = path.join(process.cwd(), '.git');
-    if (!fs.existsSync(gitDir)) return false;
-    try {
-        await run('git --version');
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-async function updateViaGit() {
-    const oldRev = (await run('git rev-parse HEAD').catch(() => 'unknown')).trim();
-    await run('git fetch --all --prune');
-    const newRev = (await run('git rev-parse origin/main')).trim();
-    const alreadyUpToDate = oldRev === newRev;
-    const commits = alreadyUpToDate
-        ? ''
-        : await run(`git log --pretty=format:"%h %s (%an)" ${oldRev}..${newRev}`).catch(() => '');
-    const files = alreadyUpToDate
-        ? ''
-        : await run(`git diff --name-status ${oldRev} ${newRev}`).catch(() => '');
-    await run(`git reset --hard ${newRev}`);
-    await run('git clean -fd');
-    return { oldRev, newRev, alreadyUpToDate, commits, files };
-}
-
-function downloadFile(url, dest, visited = new Set()) {
-    return new Promise((resolve, reject) => {
-        try {
-            if (visited.has(url) || visited.size > 5) {
-                return reject(new Error('Too many redirects'));
-            }
-            visited.add(url);
-
-            const useHttps = url.startsWith('https://');
-            const client = useHttps ? require('https') : require('http');
-            const req = client.get(url, {
-                headers: {
-                    'User-Agent': 'TRESFOR-XD-Updater/1.0',
-                    'Accept': '*/*'
-                }
-            }, (res) => {
-                if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
-                    const location = res.headers.location;
-                    if (!location) return reject(new Error(`HTTP ${res.statusCode} without Location`));
-                    const nextUrl = new URL(location, url).toString();
-                    res.resume();
-                    return downloadFile(nextUrl, dest, visited).then(resolve).catch(reject);
-                }
-
-                if (res.statusCode !== 200) {
-                    return reject(new Error(`HTTP ${res.statusCode}`));
-                }
-
-                const file = fs.createWriteStream(dest);
-                res.pipe(file);
-                file.on('finish', () => file.close(resolve));
-                file.on('error', (err) => {
-                    try { file.close(() => {}); } catch {}
-                    fs.unlink(dest, () => reject(err));
-                });
-            });
-
-            req.on('error', (err) => {
-                fs.unlink(dest, () => reject(err));
-            });
-        } catch (e) {
-            reject(e);
-        }
-    });
-}
-
-async function extractZip(zipPath, outDir) {
-    if (process.platform === 'win32') {
-        const cmd = `powershell -NoProfile -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${outDir.replace(/\\/g, '/')}' -Force"`;
-        await run(cmd);
-        return;
     }
 
-    try {
-        await run('command -v unzip');
-        await run(`unzip -o '${zipPath}' -d '${outDir}'`);
-        return;
-    } catch {}
-
-    try {
-        await run('command -v 7z');
-        await run(`7z x -y '${zipPath}' -o'${outDir}'`);
-        return;
-    } catch {}
-
-    try {
-        await run('busybox unzip -h');
-        await run(`busybox unzip -o '${zipPath}' -d '${outDir}'`);
-        return;
-    } catch {}
-
-    throw new Error('No system unzip tool found (unzip/7z/busybox). Git mode is recommended on this panel.');
+    writeState({ sha: latest.sha, date: latest.iso, updatedAt: new Date().toISOString() });
+    return { written, zipBytes: zipBuffer.length, npmNote };
 }
 
-function copyRecursive(src, dest, ignore = [], relative = '', outList = []) {
-    if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true });
-    for (const entry of fs.readdirSync(src)) {
-        if (ignore.includes(entry)) continue;
-        const s = path.join(src, entry);
-        const d = path.join(dest, entry);
-        const stat = fs.lstatSync(s);
-        if (stat.isDirectory()) {
-            copyRecursive(s, d, ignore, path.join(relative, entry), outList);
-        } else {
-            fs.copyFileSync(s, d);
-            if (outList) outList.push(path.join(relative, entry).replace(/\\/g, '/'));
-        }
-    }
+function restartSoon() {
+    // The panel should auto-restart the process after it exits.
+    setTimeout(() => process.exit(0), 2500);
 }
 
-async function updateViaZip(zipOverride, sock, chatId, message) {
-    const zipUrl = (
-        zipOverride ||
-        settings?.updateZipUrl ||
-        process.env.UPDATE_ZIP_URL ||
-        'https://github.com/TresforWrld/TRESFOR-XD/archive/refs/heads/main.zip'
-    ).trim();
-
-    if (!zipUrl) {
-        throw new Error('No ZIP URL configured. Set settings.updateZipUrl or UPDATE_ZIP_URL env.');
-    }
-
-    const tmpDir = path.join(process.cwd(), 'tmp');
-    if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
-
-    const zipPath = path.join(tmpDir, 'update.zip');
-    const extractTo = path.join(tmpDir, 'update_extract');
-
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+async function checkUpdateCommand(sock, chatId, message) {
     try {
-        await sendProgressBanner(sock, chatId, message, 25, 'Downloading update archive...');
-        await downloadFile(zipUrl, zipPath);
-
-        await sendProgressBanner(sock, chatId, message, 55, 'Extracting archive files...');
-        if (fs.existsSync(extractTo)) fs.rmSync(extractTo, { recursive: true, force: true });
-        await extractZip(zipPath, extractTo);
-
-        await sendProgressBanner(sock, chatId, message, 80, 'Applying files & preserving config...');
-        const [root] = fs.readdirSync(extractTo).map((n) => path.join(extractTo, n));
-        const srcRoot = root && fs.existsSync(root) && fs.lstatSync(root).isDirectory() ? root : extractTo;
-
-        const ignore = ['node_modules', '.git', 'session', 'tmp', 'temp', 'data', 'baileys_store.json'];
-        const copied = [];
-
-        let preservedOwner = null;
-        let preservedBotOwner = null;
-        try {
-            const currentSettings = require('../settings');
-            preservedOwner = currentSettings && currentSettings.ownerNumber ? String(currentSettings.ownerNumber) : null;
-            preservedBotOwner = currentSettings && currentSettings.botOwner ? String(currentSettings.botOwner) : null;
-        } catch {}
-
-        copyRecursive(srcRoot, process.cwd(), ignore, '', copied);
-
-        if (preservedOwner) {
-            try {
-                const settingsPath = path.join(process.cwd(), 'settings.js');
-                if (fs.existsSync(settingsPath)) {
-                    let text = fs.readFileSync(settingsPath, 'utf8');
-                    text = text.replace(/ownerNumber:\s*'[^']*'/, `ownerNumber: '${preservedOwner}'`);
-                    if (preservedBotOwner) {
-                        text = text.replace(/botOwner:\s*'[^']*'/, `botOwner: '${preservedBotOwner}'`);
-                    }
-                    fs.writeFileSync(settingsPath, text);
-                }
-            } catch {}
+        if (!isOwner(message)) {
+            await sock.sendMessage(chatId, { text: formatError('🚫 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'Only the bot owner can check for updates.') }, { quoted: message });
+            return;
         }
 
-        return { copiedFiles: copied };
-    } finally {
-        try { fs.rmSync(extractTo, { recursive: true, force: true }); } catch {}
-        try { fs.unlinkSync(zipPath); } catch {}
-    }
-}
+        const latest = await getLatest();
+        const state = readState();
+        const { date, time } = fmtDateTime(latest.iso);
 
-async function restartProcess(sock, chatId, message) {
-    try {
-        await sock.sendMessage(chatId, {
-            text: formatUpdateBanner([
-                '✅ 𝐔𝐩𝐝𝐚𝐭𝐞 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞!',
-                `📊 ${buildAsciiProgress(100)}`,
-                '𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...'
-            ])
-        }, { quoted: message });
-    } catch {}
-
-    try {
-        await run('pm2 restart all');
-        return;
-    } catch {}
-
-    setTimeout(() => {
-        process.exit(0);
-    }, 500);
-}
-
-async function updateCommand(sock, chatId, message, zipOverride) {
-    const senderId = message?.key?.participant || message?.key?.remoteJid;
-    const isOwner = await isOwnerOrSudo(senderId, sock, chatId);
-
-    if (!message?.key?.fromMe && !isOwner) {
-        await sock.sendMessage(chatId, {
-            text: formatUpdateBanner([
-                '❌ 𝐀𝐜𝐜𝐞𝐬𝐬 𝐃𝐞𝐧𝐢𝐞𝐝',
-                '𝐎𝐧𝐥𝐲 𝐭𝐡𝐞 𝐛𝐨𝐭 𝐨𝐰𝐧𝐞𝐫 𝐨𝐫 𝐬𝐮𝐝𝐨 𝐜𝐚𝐧 𝐮𝐬𝐞 *.𝐮𝐩𝐝𝐚𝐭𝐞*.'
-            ])
-        }, { quoted: message });
-        return;
-    }
-
-    try {
-        await sendProgressBanner(sock, chatId, message, 10, 'Initializing updater...');
-
-        if (await hasGitRepo()) {
-            await sendProgressBanner(sock, chatId, message, 35, 'Fetching latest changes from Git...');
-            const { oldRev, newRev, alreadyUpToDate, commits, files } = await updateViaGit();
-            const shortOld = oldRev.slice(0, 7);
-            const shortNew = newRev.slice(0, 7);
-            const changedCount = files ? files.split(/\r?\n/).filter(Boolean).length : 0;
-
-            console.log(`[UPDATE] Git ${shortOld} -> ${shortNew} (upToDate=${alreadyUpToDate})`);
-            if (commits) console.log('[UPDATE] Commits:\n' + commits);
-
-            await sendProgressBanner(sock, chatId, message, 75, 'Installing dependencies (npm install)...');
-            await run('npm install --no-audit --no-fund');
-
+        if (state.sha === latest.sha) {
             await sock.sendMessage(chatId, {
-                text: formatUpdateBanner([
-                    alreadyUpToDate ? '✅ 𝐀𝐥𝐫𝐞𝐚𝐝𝐲 𝐔𝐩 𝐓𝐨 𝐃𝐚𝐭𝐞' : '✅ 𝐆𝐢𝐭 𝐔𝐩𝐝𝐚𝐭𝐞 𝐀𝐩𝐩𝐥𝐢𝐞𝐝',
-                    `📊 ${buildAsciiProgress(100)}`,
-                    `📌 𝐑𝐞𝐯   : ${shortNew}`,
-                    `📁 𝐅𝐢𝐥𝐞𝐬 : ${changedCount} 𝐜𝐡𝐚𝐧𝐠𝐞𝐝`,
-                    '♻️ 𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠...'
-                ])
+                text: formatCard('✅ 𝐔𝐏 𝐓𝐎 𝐃𝐀𝐓𝐄', [
+                    `Version : ${latest.short}`,
+                    `Date    : ${date}`,
+                    `Time    : ${time}`
+                ], { includeFooterEmoji: false })
             }, { quoted: message });
-        } else {
-            const { copiedFiles } = await updateViaZip(zipOverride, sock, chatId, message);
-            console.log(`[UPDATE] ZIP copied ${copiedFiles.length} files`);
-
-            await sock.sendMessage(chatId, {
-                text: formatUpdateBanner([
-                    '✅ 𝐙𝐈𝐏 𝐔𝐩𝐝𝐚𝐭𝐞 𝐀𝐩𝐩𝐥𝐢𝐞𝐝',
-                    `📊 ${buildAsciiProgress(100)}`,
-                    `📁 𝐅𝐢𝐥𝐞𝐬 : ${copiedFiles.length} 𝐮𝐩𝐝𝐚𝐭𝐞𝐝`,
-                    '♻️ 𝐑𝐞𝐬𝐭𝐚𝐫𝐭𝐢𝐧𝐠...'
-                ])
-            }, { quoted: message });
+            return;
         }
 
-        await restartProcess(sock, chatId, message);
+        await sock.sendMessage(chatId, {
+            text: formatCard('🆕 𝐔𝐏𝐃𝐀𝐓𝐄 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄', [
+                `Latest  : ${latest.short} (${latest.branch})`,
+                `Date    : ${date}`,
+                `Time    : ${time}`,
+                `Size    : ~${fmtSize(latest.repoBytes)}`,
+                `Change  : ${latest.message}`,
+                state.sha ? `Current : ${state.sha.slice(0, 7)}` : 'Current : unknown',
+                '',
+                'Send *.update* to install it.'
+            ], { includeFooterEmoji: false })
+        }, { quoted: message });
     } catch (err) {
-        console.error('[UPDATE] Update failed:', err?.message || err);
-        await sock.sendMessage(chatId, {
-            text: formatUpdateBanner([
-                '❌ 𝐔𝐩𝐝𝐚𝐭𝐞 𝐅𝐚𝐢𝐥𝐞𝐝!',
-                `📊 ${buildAsciiProgress(0)}`,
-                `𝐄𝐫𝐫𝐨𝐫 : ${String(err?.message || err).slice(0, 180)}`
-            ])
-        }, { quoted: message });
+        console.error('[UPDATE] check failed:', err?.response?.status || '', err?.message || err);
+        await sock.sendMessage(chatId, { text: formatError('❌ 𝐂𝐇𝐄𝐂𝐊 𝐅𝐀𝐈𝐋𝐄𝐃', 'Could not reach GitHub. Try again later.') }, { quoted: message });
     }
 }
 
-module.exports = updateCommand;
+async function updateCommand(sock, chatId, message) {
+    if (!isOwner(message)) {
+        await sock.sendMessage(chatId, { text: formatError('🚫 𝐎𝐖𝐍𝐄𝐑 𝐎𝐍𝐋𝐘', 'Only the bot owner can update the bot.') }, { quoted: message });
+        return;
+    }
+    if (busy) {
+        await sock.sendMessage(chatId, { text: formatError('⏳ 𝐁𝐔𝐒𝐘', 'An update is already running.') }, { quoted: message });
+        return;
+    }
+
+    busy = true;
+    try {
+        const latest = await getLatest();
+        const state = readState();
+
+        if (state.sha === latest.sha) {
+            await sock.sendMessage(chatId, { text: formatCard('✅ 𝐔𝐏 𝐓𝐎 𝐃𝐀𝐓𝐄', [`Version : ${latest.short}`], { includeFooterEmoji: false }) }, { quoted: message });
+            return;
+        }
+
+        const status = await sock.sendMessage(chatId, {
+            text: formatCard('⬇️ 𝐔𝐏𝐃𝐀𝐓𝐈𝐍𝐆', [`Target : ${latest.short}`, 'State  : Downloading and installing...'], { includeFooterEmoji: false })
+        }, { quoted: message });
+
+        const result = await performUpdate(latest);
+
+        const doneText = formatCard('✅ 𝐔𝐏𝐃𝐀𝐓𝐄 𝐃𝐎𝐍𝐄', [
+            `Version : ${latest.short}`,
+            `Files   : ${result.written} updated`,
+            `Size    : ${fmtSize(result.zipBytes)}`,
+            `npm     : ${result.npmNote}`,
+            '',
+            'Restarting bot...'
+        ], { includeFooterEmoji: false });
+
+        if (status?.key) await sock.sendMessage(chatId, { text: doneText, edit: status.key });
+        else await sock.sendMessage(chatId, { text: doneText }, { quoted: message });
+
+        restartSoon();
+    } catch (err) {
+        console.error('[UPDATE] install failed:', err?.response?.status || '', err?.stack || err?.message || err);
+        await sock.sendMessage(chatId, { text: formatError('❌ 𝐔𝐏𝐃𝐀𝐓𝐄 𝐅𝐀𝐈𝐋𝐄𝐃', 'Update failed. Nothing was restarted. Check the console log.') }, { quoted: message });
+    } finally {
+        busy = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Optional background check. Call once after the bot connects:
+//   startAutoUpdate(sock, ownerJid)
+// Notifies the owner of new versions, or installs them if AUTO_UPDATE=true.
+// ---------------------------------------------------------------------------
+function startAutoUpdate(sock, ownerJid, everyHours = 6) {
+    let lastNotified = '';
+
+    const tick = async () => {
+        if (busy) return;
+        try {
+            const latest = await getLatest();
+            if (readState().sha === latest.sha) return;
+
+            if (String(process.env.AUTO_UPDATE).toLowerCase() === 'true') {
+                busy = true;
+                try {
+                    await performUpdate(latest);
+                    await sock.sendMessage(ownerJid, { text: formatCard('✅ 𝐀𝐔𝐓𝐎 𝐔𝐏𝐃𝐀𝐓𝐄𝐃', [`Version : ${latest.short}`, 'Restarting bot...'], { includeFooterEmoji: false }) });
+                    restartSoon();
+                } finally { busy = false; }
+            } else if (lastNotified !== latest.sha) {
+                lastNotified = latest.sha;
+                const { date, time } = fmtDateTime(latest.iso);
+                await sock.sendMessage(ownerJid, {
+                    text: formatCard('🆕 𝐔𝐏𝐃𝐀𝐓𝐄 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄', [`Latest : ${latest.short}`, `Date   : ${date}`, `Time   : ${time}`, `Size   : ~${fmtSize(latest.repoBytes)}`, '', 'Send *.update* to install.'], { includeFooterEmoji: false })
+                });
+            }
+        } catch (err) {
+            console.error('[UPDATE] background check failed:', err?.message || err);
+        }
+    };
+
+    setTimeout(tick, 60 * 1000);
+    setInterval(tick, everyHours * 60 * 60 * 1000);
+}
+
+module.exports = { checkUpdateCommand, updateCommand, startAutoUpdate };
