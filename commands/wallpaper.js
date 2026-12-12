@@ -20,6 +20,20 @@ const FALLBACK_WALLPAPER_IMAGES = [
     'https://cdn.myanimelist.net/images/anime/13/33465l.jpg'
 ];
 
+function resolveSilentMentionJid(message) {
+    const raw = message?.key?.participant || message?.key?.remoteJid || '';
+    const trimmed = String(raw).trim();
+    if (!trimmed) return '';
+    return trimmed.includes('@') ? trimmed : `${trimmed}@s.whatsapp.net`;
+}
+
+function buildSilentMentionOptions(message, extraMentions = []) {
+    const mentionJid = resolveSilentMentionJid(message);
+    const merged = [...extraMentions.filter(Boolean), ...(mentionJid ? [mentionJid] : [])];
+    const uniqueMentions = Array.from(new Set(merged));
+    return uniqueMentions.length > 0 ? { mentions: uniqueMentions } : {};
+}
+
 function extractQuery(message) {
     const m = message?.message || {};
     const raw = (
@@ -182,37 +196,35 @@ async function resolveWallpaper(query = '') {
 }
 
 async function wallpaperCommand(sock, chatId, message) {
+    const mentionOpts = buildSilentMentionOptions(message);
+
     try {
         if (!sock || !chatId || !message?.key) return;
         const query = extractQuery(message);
         const wp = await resolveWallpaper(query);
 
-        const caption = formatCard('🖼️ 𝐀𝐍𝐈𝐌𝐄 𝐖𝐀𝐋𝐋𝐏𝐀𝐏𝐄𝐑', [
+        const baseCard = formatCard('🖼️ 𝐀𝐍𝐈𝐌𝐄 𝐖𝐀𝐋𝐋𝐏𝐀𝐏𝐄𝐑', [
             `Theme      : ${query || 'Random Anime'}`,
             `Resolution : ${wp.resolution}`,
             `Provider   : ${wp.source}`
         ]);
+        const caption = `${baseCard}\n✩ Powered by ANIME ANICADE`;
 
-        await sock.sendMessage(
-            chatId,
-            {
-                image: wp.buffer,
-                caption
-            },
-            { quoted: message }
-        );
+        await sock.sendMessage(chatId, {
+            image: wp.buffer,
+            caption,
+            ...mentionOpts
+        });
     } catch (err) {
         console.error('[WALLPAPER] Error:', err?.message || err);
-        await sock.sendMessage(
-            chatId,
-            {
-                text: formatError(
-                    '⚠️ 𝐖𝐀𝐋𝐋𝐏𝐀𝐏𝐄𝐑 𝐄𝐑𝐑𝐎𝐑',
-                    'Could not load an anime wallpaper right now. Try another keyword or run *.wallpaper* again.'
-                )
-            },
-            { quoted: message }
+        const errText = formatError(
+            '⚠️ 𝐖𝐀𝐋𝐋𝐏𝐀𝐏𝐄𝐑 𝐄𝐑𝐑𝐎𝐑',
+            'Could not load an anime wallpaper right now. Try another keyword or run *.wallpaper* again.'
         );
+        await sock.sendMessage(chatId, {
+            text: `${errText}\n✩ Powered by ANIME ANICADE`,
+            ...mentionOpts
+        });
     }
 }
 
