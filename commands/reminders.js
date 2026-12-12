@@ -6,7 +6,7 @@
  *               .remind <when> <message>   -> remind this chat at a set time
  *               .reminders                  -> list pending reminders
  *               .unremind <id|all>          -> cancel reminders
- *               In groups every member is mentioned (use "me" to ping only
+ *               In groups every member is silently mentioned (use "me" to ping only
  *               yourself). Reminders persist in data/reminders.json and
  *               survive restarts.
  * ============================================================================ */
@@ -209,7 +209,8 @@ function parseWhen(input, nowMs = Date.now()) {
 async function getAdminState(sock, chatId, jid) {
     try {
         const meta = await sock.groupMetadata(chatId);
-        const me = (meta.participants || []).find((p) => numberOf(p.id) === numberOf(jid));
+        const me = (meta.participants || []).find((p) =>
+            [p.id, p.lid, p.phoneNumber].some((v) => v && numberOf(v) === numberOf(jid)));
         return { meta, isAdmin: !!(me && (me.admin === 'admin' || me.admin === 'superadmin')) };
     } catch (_) {
         return { meta: null, isAdmin: false };
@@ -264,26 +265,21 @@ async function tick() {
 async function fireReminder(r, now) {
     const sock = activeSock;
     const lateMs = now - r.dueMs;
-    const lines = [r.text];
+    const lines = [String(r.text).replace(/@(all|everyone)\b|@\d{5,}/gi, '').trim()];
     if (lateMs > 2 * 60 * 1000) lines.push(`(delayed — was due ${formatLocal(r.dueMs)})`);
-    lines.push(`Set by : @${numberOf(r.creator)}`);
-
-    let mentions = [r.creator];
+    // Silent tags: people go in `mentions` only, never written in the text.
+    let mentions = [r.targetJid || r.creator];
 
     if (r.isGroup && r.mentionAll) {
         try {
             const meta = await sock.groupMetadata(r.chatId);
             const ids = (meta.participants || []).map((p) => p.id);
-            if (ids.length) {
-                mentions = Array.from(new Set([...ids, r.creator]));
-                lines.push('', 'Attention: ' + ids.map((id) => `@${numberOf(id)}`).join(' '));
-            }
+            if (ids.length) mentions = ids;
         } catch (err) {
+            // throw so the scheduler retries instead of sending without the tag
+            if ((r.attempts || 0) < 3) throw err;
             console.warn('[REMIND] Group metadata failed, sending without full tag:', err?.message || err);
         }
-    } else if (r.isGroup && r.targetJid) {
-        mentions = Array.from(new Set([r.targetJid, r.creator]));
-        lines.splice(lines.length - 1, 0, `For     : @${numberOf(r.targetJid)}`);
     }
 
     await sock.sendMessage(r.chatId, {
@@ -304,11 +300,12 @@ const USAGE = [
     'Usage: *.remind <when> <message>*',
     'Examples:',
     '• .remind 30m submit assignment',
+    '• .remind all 1h class moved to room 4',
     '• .remind 2h30m group meeting',
     '• .remind 15:30 lecture starts',
     '• .remind tomorrow 8am exam day',
     '• .remind 2026-12-20 09:00 project due',
-    'In groups everyone is tagged. Use *.remind me ...* to tag only yourself.'
+    'In groups everyone is silently tagged. Use *.remind me ...* to tag only yourself.'
 ];
 
 async function remindCommand(sock, chatId, message, args = []) {
@@ -320,6 +317,8 @@ async function remindCommand(sock, chatId, message, args = []) {
         const isGroup = String(chatId).endsWith('@g.us');
         const sender = message.key.participant || message.key.remoteJid || chatId;
         let input = (Array.isArray(args) ? args.join(' ') : String(args || '')).trim();
+
+        input = input.replace(/^@?(all|everyone)\b\s*/i, ''); // ".remind all ..." = tag everyone (the default)
 
         let onlyMe = false;
         if (/^me\b/i.test(input)) {
@@ -350,7 +349,11 @@ async function remindCommand(sock, chatId, message, args = []) {
             return;
         }
 
-        const text = parsed.rest.slice(0, MAX_TEXT_LEN).trim();
+        const text = parsed.rest
+            .replace(/@(all|everyone)\b|@\d{5,}/gi, '')
+            .replace(/[ \t]{2,}/g, ' ')
+            .slice(0, MAX_TEXT_LEN)
+            .trim();
         if (!text) {
             await sock.sendMessage(chatId, { text: box('⚠️ MESSAGE REQUIRED', ['Tell me what to remind about.', 'Example: .remind 30m submit assignment']) }, { quoted: message });
             return;
@@ -384,7 +387,7 @@ async function remindCommand(sock, chatId, message, args = []) {
         reminders.push(reminder);
         saveReminders();
 
-        const who = !isGroup ? 'You' : onlyMe ? 'You (tagged in this group)' : 'Everyone in this group';
+        const who = !isGroup ? 'You' : onlyMe ? 'You (silent tag)' : 'Everyone (silent tag)';
         await sock.sendMessage(
             chatId,
             {
