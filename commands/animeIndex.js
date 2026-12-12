@@ -3,9 +3,9 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/animeIndex.js
  * Description : Lists anime starting with a given letter (A-Z) or numbers (#)
- *               using local media in assests/anicademedia (<letter>.jpg,
- *               #.jpg, guide.jpg) and resolves follow-up replies by number
- *               or anime title to return the Anime Anicade link card.
+ *               from AnimeHeaven (with Jikan/AniList fallbacks) using local
+ *               media in assests/anicademedia (<letter>.jpg, #.jpg, guide.jpg)
+ *               and resolves follow-up replies by number or anime title.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -15,6 +15,7 @@ const settings = require('../settings');
 
 const ANIMEANI_HOME = 'https://animeani.web.app';
 const ANIMEANI_BASE = 'https://animeani.web.app/anime';
+const EMMY_ANIMEHEAVEN_BASE = 'https://apis.emmyhenztech.name.ng/api';
 const JIKAN_BASE = 'https://api.jikan.moe/v4';
 const ANILIST_BASE = 'https://graphql.anilist.co';
 
@@ -27,7 +28,7 @@ const CANDIDATE_MEDIA_DIRS = [
 
 const MEDIA_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'];
 
-const HTTP_TIMEOUT_MS = 9000;
+const HTTP_TIMEOUT_MS = 10000;
 const INDEX_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_INDEX_ITEMS = 12;
@@ -59,9 +60,10 @@ function slugify(text) {
         .replace(/^-+|-+$/g, '');
 }
 
-function buildAnimeaniUrl(titleEnglish, malId) {
+function buildAnimeaniUrl(titleEnglish, idOrMalId) {
     const safeTitle = titleEnglish || 'anime';
-    return `${ANIMEANI_BASE}/${slugify(safeTitle)}-${malId}`;
+    const cleanId = encodeURIComponent(String(idOrMalId || slugify(safeTitle) || 'anime'));
+    return `${ANIMEANI_BASE}/${slugify(safeTitle)}-${cleanId}`;
 }
 
 function resolveMediaDirectory() {
@@ -192,18 +194,25 @@ function formatGuideCard(titleTag, rows) {
 }
 
 function formatAnimeLinkCard(item) {
-    return [
+    const lines = [
         '┏━━━━━━━━━━━━━❥❥❥',
         `┃ 🌸㊂ ${item.title}㊂🌸`,
         '┗━━━━━━━━━━━━━❥❥❥',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        '⊙ Source     : ANIME ANICADE',
+        `⊙ Source     : ${item.sourceLabel || 'ANIME ANICADE'}`,
         `⊙ Status     : ${item.status || 'N/A'}`,
         `⊙ Episode    : ${item.episodes ?? 'N/A'}`,
         '⊙ Audio      : Japanese',
         '⊙ Subtitle   : English',
         '⊙ Codec      : HEVC | AAC',
-        '⊙ Resolution : 1080p',
+        '⊙ Resolution : 1080p'
+    ];
+
+    if (item.streamUrl) {
+        lines.push(`⊙ Stream     : ${item.streamUrl}`);
+    }
+
+    lines.push(
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         `⌬ Link       : ${item.url}`,
@@ -214,14 +223,16 @@ function formatAnimeLinkCard(item) {
         '━━━━━━━━━━━━━━━━━━━━',
         '#anime #subbed #animeani',
         '✩ Powered by ANIME ANICADE'
-    ].join('\n');
+    );
+
+    return lines.join('\n');
 }
 
-function appendMatchingEntry(targetList, seenTitles, letter, romaji, english, malId, status, episodes) {
+function appendMatchingEntry(targetList, seenTitles, letter, romaji, english, idValue, status, episodes, extra = {}) {
     const cleanRomaji = String(romaji || '').trim();
     const cleanEnglish = String(english || '').trim();
     const fallbackTitle = cleanEnglish || cleanRomaji;
-    if (!fallbackTitle || !malId) return;
+    if (!fallbackTitle || !idValue) return;
 
     const englishMatches = startsWithIndexKey(cleanEnglish, letter);
     const romajiMatches = startsWithIndexKey(cleanRomaji, letter);
@@ -238,12 +249,165 @@ function appendMatchingEntry(targetList, seenTitles, letter, romaji, english, ma
     seenTitles.add(dedupeKey);
 
     targetList.push({
-        malId,
+        malId: idValue,
+        animeId: extra.animeId || String(idValue),
+        firstEpisodeId: extra.firstEpisodeId || '',
         title: chosenTitle,
         status: status || 'N/A',
         episodes: episodes ?? 'N/A',
-        url: buildAnimeaniUrl(chosenTitle, malId)
+        sourceLabel: extra.sourceLabel || 'ANIME ANICADE',
+        url: buildAnimeaniUrl(chosenTitle, idValue)
     });
+}
+
+function extractAnimeArrays(payload, depth = 0) {
+    if (!payload || depth > 5) return [];
+
+    if (Array.isArray(payload)) {
+        const hasObjects = payload.some((item) => item && typeof item === 'object');
+        if (hasObjects) return payload;
+        return [];
+    }
+
+    if (typeof payload === 'object') {
+        const priorityKeys = [
+            'results',
+            'data',
+            'result',
+            'anime',
+            'animes',
+            'popular',
+            'trending',
+            'latest',
+            'newEpisodes',
+            'episodes',
+            'schedule',
+            'banner',
+            'list',
+            'items'
+        ];
+
+        const collected = [];
+        for (const key of priorityKeys) {
+            if (payload[key] != null) {
+                collected.push(...extractAnimeArrays(payload[key], depth + 1));
+            }
+        }
+        if (collected.length > 0) return collected;
+
+        for (const val of Object.values(payload)) {
+            if (val && typeof val === 'object') {
+                collected.push(...extractAnimeArrays(val, depth + 1));
+            }
+        }
+        return collected;
+    }
+
+    return [];
+}
+
+function pickString(obj, keys) {
+    if (!obj || typeof obj !== 'object') return '';
+    for (const key of keys) {
+        const val = obj[key];
+        if (typeof val === 'string' && val.trim()) return val.trim();
+        if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    }
+    return '';
+}
+
+function normalizeHeavenItem(item) {
+    if (!item || typeof item !== 'object') return null;
+
+    const title = pickString(item, [
+        'title',
+        'name',
+        'animeTitle',
+        'anime_title',
+        'englishTitle',
+        'english_title',
+        'romaji'
+    ]);
+    if (!title) return null;
+
+    const rawId = pickString(item, [
+        'animeId',
+        'anime_id',
+        'id',
+        'slug',
+        'url',
+        'link'
+    ]) || slugify(title);
+
+    const status = pickString(item, ['status', 'trend', 'airing']) || 'AIRING';
+    const episodesRaw = item.episodes ?? item.episode ?? item.totalEpisodes ?? item.ep ?? 'N/A';
+    const episodes = typeof episodesRaw === 'object' ? 'N/A' : episodesRaw;
+
+    const firstEpisodeId = pickString(item, [
+        'episodeId',
+        'episode_id',
+        'epId',
+        'ep_id',
+        'streamUrl',
+        'stream_url'
+    ]);
+
+    return {
+        title,
+        animeId: rawId,
+        status: String(status).toUpperCase(),
+        episodes,
+        firstEpisodeId
+    };
+}
+
+async function fetchFromAnimeHeaven(letter, mapped, seenTitles) {
+    const requests = [
+        axios.get(`${EMMY_ANIMEHEAVEN_BASE}/animeheaven-popular`, { timeout: HTTP_TIMEOUT_MS }),
+        axios.get(`${EMMY_ANIMEHEAVEN_BASE}/animeheaven-new`, { timeout: HTTP_TIMEOUT_MS }),
+        axios.get(`${EMMY_ANIMEHEAVEN_BASE}/animeheaven-home`, { timeout: HTTP_TIMEOUT_MS })
+    ];
+
+    if (letter !== '#') {
+        requests.push(
+            axios.get(`${EMMY_ANIMEHEAVEN_BASE}/animeheaven-search`, {
+                params: { q: letter },
+                timeout: HTTP_TIMEOUT_MS
+            })
+        );
+    }
+
+    const settled = await Promise.allSettled(requests);
+
+    for (const outcome of settled) {
+        if (mapped.length >= MAX_INDEX_ITEMS) break;
+        if (outcome.status !== 'fulfilled') continue;
+
+        const body = outcome.value?.data;
+        const candidates = extractAnimeArrays(body);
+
+        for (const rawItem of candidates) {
+            if (mapped.length >= MAX_INDEX_ITEMS) break;
+            const norm = normalizeHeavenItem(rawItem);
+            if (!norm) continue;
+
+            appendMatchingEntry(
+                mapped,
+                seenTitles,
+                letter,
+                norm.title,
+                norm.title,
+                norm.animeId,
+                norm.status,
+                norm.episodes,
+                {
+                    animeId: norm.animeId,
+                    firstEpisodeId: norm.firstEpisodeId,
+                    sourceLabel: 'ANIMEHEAVEN x ANIME ANICADE'
+                }
+            );
+        }
+    }
 }
 
 async function fetchIndexEntries(letter) {
@@ -254,6 +418,8 @@ async function fetchIndexEntries(letter) {
 
     const mapped = [];
     const seenTitles = new Set();
+
+    await fetchFromAnimeHeaven(letter, mapped, seenTitles);
 
     for (const page of [1, 2]) {
         if (mapped.length >= MAX_INDEX_ITEMS) break;
@@ -283,7 +449,8 @@ async function fetchIndexEntries(letter) {
                     item.title_english,
                     item.mal_id,
                     statusLabel,
-                    item.episodes
+                    item.episodes,
+                    { sourceLabel: 'ANIME ANICADE' }
                 );
                 if (mapped.length >= MAX_INDEX_ITEMS) break;
             }
@@ -319,7 +486,8 @@ async function fetchIndexEntries(letter) {
                     m.title?.english,
                     m.idMal,
                     m.status ? String(m.status).toUpperCase() : 'N/A',
-                    m.episodes
+                    m.episodes,
+                    { sourceLabel: 'ANIME ANICADE' }
                 );
                 if (mapped.length >= MAX_INDEX_ITEMS) break;
             }
@@ -330,6 +498,60 @@ async function fetchIndexEntries(letter) {
         indexCache.set(letter, { items: mapped, savedAt: Date.now() });
     }
     return mapped;
+}
+
+async function enrichItemWithHeavenDetail(item) {
+    if (!item || !item.animeId) return item;
+
+    try {
+        const res = await axios.get(`${EMMY_ANIMEHEAVEN_BASE}/animeheaven-detail`, {
+            params: { animeId: item.animeId },
+            timeout: HTTP_TIMEOUT_MS
+        });
+
+        const root = res?.data?.result ?? res?.data?.data ?? res?.data;
+        if (!root || typeof root !== 'object') return item;
+
+        const detailStatus = pickString(root, ['status']);
+        const episodeList = Array.isArray(root.episodes)
+            ? root.episodes
+            : (Array.isArray(root.episodeList) ? root.episodeList : null);
+
+        const episodeCount = episodeList
+            ? episodeList.length
+            : (pickString(root, ['episodes', 'totalEpisodes']) || item.episodes);
+
+        const firstEp = episodeList && episodeList[0];
+        const epId = typeof firstEp === 'string'
+            ? firstEp
+            : pickString(firstEp, ['episodeId', 'episode_id', 'id', 'url', 'streamUrl']);
+
+        let streamUrl = '';
+        if (epId) {
+            if (/^https?:\/\//i.test(epId)) {
+                streamUrl = epId;
+            } else {
+                try {
+                    const streamRes = await axios.get(`${EMMY_ANIMEHEAVEN_BASE}/animeheaven-stream`, {
+                        params: { episodeId: epId },
+                        timeout: HTTP_TIMEOUT_MS
+                    });
+                    const streamRoot = streamRes?.data?.result ?? streamRes?.data?.data ?? streamRes?.data;
+                    streamUrl = pickString(streamRoot, ['streamUrl', 'stream_url', 'url', 'link', 'video']);
+                } catch (_) {}
+            }
+        }
+
+        return {
+            ...item,
+            status: detailStatus ? detailStatus.toUpperCase() : item.status,
+            episodes: episodeCount ?? item.episodes,
+            streamUrl,
+            sourceLabel: 'ANIMEHEAVEN x ANIME ANICADE'
+        };
+    } catch (_) {
+        return item;
+    }
 }
 
 function getSessionKey(chatId, senderId) {
@@ -483,7 +705,8 @@ async function handleAnimeIndexReply(sock, chatId, message) {
         return false;
     }
 
-    const linkCard = formatAnimeLinkCard(matched);
+    const enriched = await enrichItemWithHeavenDetail(matched);
+    const linkCard = formatAnimeLinkCard(enriched);
     await sendWithImage(sock, chatId, message, linkCard, getLetterImageBuffer(session.letter));
     return true;
 }
