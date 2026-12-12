@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { toAudio } = require('../lib/converter');
 const settings = require('../settings');
+const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream } = require('../lib/emmyBackups');
 
 const processedMessages = new Set();
 const pendingSongSelections = new Map();
@@ -356,6 +357,17 @@ async function fetchJobAudioProvider(name, baseUrl, apiKey, youtubeUrl) {
 	throw new Error(`${name} timed out waiting for job ${jobId}`);
 }
 
+// Turns an Emmy provider's { downloadUrl, title } into the { buffer, title } shape
+// used by the other sources, and validates the downloaded audio.
+async function fetchEmmySource(fn, video) {
+	const r = await fn({ youtubeUrl: video.url, title: video.title });
+	const dl = await downloadBuffer(r.downloadUrl, 90000);
+	if (isLikelyHtmlOrJsonError(dl.buffer, dl.contentType)) {
+		throw new Error('Emmy source returned invalid audio');
+	}
+	return { buffer: dl.buffer, title: r.title };
+}
+
 function detectAudioFormat(audioBuffer) {
 	if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length < 4) {
 		return {
@@ -484,7 +496,10 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 		{
 			name: 'Backup-API',
 			run: () => fetchJobAudioProvider('Backup-API', BACKUP_AUDIO_API_URL, BACKUP_AUDIO_API_KEY, video.url)
-		}
+		},
+		{ name: 'Emmy-SoundCloud', run: () => fetchEmmySource(emmySoundCloud, video) },
+		{ name: 'Emmy-AppleMusic', run: () => fetchEmmySource(emmyAppleMusic, video) },
+		{ name: 'Emmy-SC-Stream', run: () => fetchEmmySource(emmySoundCloudStream, video) }
 	];
 
 	let audioResult = null;
