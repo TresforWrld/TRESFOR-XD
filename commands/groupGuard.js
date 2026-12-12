@@ -184,8 +184,10 @@ async function onParticipantsUpdate(sock, update) {
 // ---------------------------------------------------------------- schedulers
 const fired = new Set();
 let schedulerStarted = false;
+const sockets = new Map(); // latest socket per account (main bot and mini-bots)
 
 function initSchedulers(sock) {
+    sockets.set(normJid(sock?.user?.id), sock);
     if (schedulerStarted) return;
     schedulerStarted = true;
     setInterval(async () => {
@@ -195,14 +197,21 @@ function initSchedulers(sock) {
                 const id = `${s.chatId}|${s.action}|${s.time}|${date}`;
                 if (s.time !== time || fired.has(id)) continue;
                 fired.add(id);
-                try {
-                    await sock.groupSettingUpdate(s.chatId, s.action === 'lock' ? 'announcement' : 'not_announcement');
-                    await sock.sendMessage(s.chatId, {
-                        text: s.action === 'lock' ? '🔒 Group locked. Only admins can send messages.' : '🔓 Group unlocked. Everyone can send messages.'
-                    });
-                } catch (e) {
-                    console.error('[GROUPGUARD] schedule failed:', e?.message || e);
+                // try each connected account until one is able to change this group
+                let failure;
+                for (const sock of sockets.values()) {
+                    try {
+                        await sock.groupSettingUpdate(s.chatId, s.action === 'lock' ? 'announcement' : 'not_announcement');
+                        await sock.sendMessage(s.chatId, {
+                            text: s.action === 'lock' ? '🔒 Group locked. Only admins can send messages.' : '🔓 Group unlocked. Everyone can send messages.'
+                        });
+                        failure = null;
+                        break;
+                    } catch (e) {
+                        failure = e;
+                    }
                 }
+                if (failure) console.error('[GROUPGUARD] schedule failed:', failure?.message || failure);
             }
             if (fired.size > 500) fired.clear();
         } catch (_) {}
