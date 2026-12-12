@@ -29,7 +29,7 @@ const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 // Feature flag: WhatsApp does not currently deliver view-once media to linked
 // devices, so the command shows a "coming soon" notice. Set to false to re-enable
 // the full recovery logic below once it becomes possible.
-const COMING_SOON = true;
+const COMING_SOON = false;
 
 const memoryCache = new Map();          // msgId -> { buffer, mime, caption, mediaType, chatId, savedAt }
 const messageDescriptorMap = new Map(); // msgId -> { descriptor, chatId, savedAt }
