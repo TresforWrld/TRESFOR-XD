@@ -1,0 +1,65 @@
+// Backup music source: the official yt-dlp program, with SoundCloud search as a last resort.
+const axios = require('axios');
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+
+const BIN = path.join(process.cwd(), 'data', 'yt-dlp');
+const COOKIES = path.join(process.cwd(), 'data', 'cookies.txt'); // optional
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+
+async function ensureBinary() {
+    const age = fs.existsSync(BIN) ? Date.now() - fs.statSync(BIN).mtimeMs : Infinity;
+    if (age < WEEK) return;
+
+    const musl = !process.report.getReport().header.glibcVersionRuntime;
+    const name = `yt-dlp_${musl ? 'musllinux' : 'linux'}${process.arch === 'arm64' ? '_aarch64' : ''}`;
+    try {
+        const res = await axios.get(`https://github.com/yt-dlp/yt-dlp/releases/latest/download/${name}`,
+            { responseType: 'arraybuffer', timeout: 180000 });
+        fs.mkdirSync(path.dirname(BIN), { recursive: true });
+        fs.writeFileSync(`${BIN}.new`, Buffer.from(res.data), { mode: 0o755 });
+        fs.renameSync(`${BIN}.new`, BIN);
+    } catch (err) {
+        if (age === Infinity) throw err; // otherwise keep using the older copy
+    }
+}
+
+function run(args) {
+    return new Promise((resolve, reject) => {
+        execFile(BIN, args, { timeout: 180000, maxBuffer: 5 * 1024 * 1024 }, (err, _out, stderr) =>
+            (err ? reject(new Error(String(stderr || err.message).slice(-300))) : resolve()));
+    });
+}
+
+async function getAudio(video) {
+    await ensureBinary();
+    const targets = [video.url];
+    if (video.title && video.title !== 'YouTube Track') targets.push(`scsearch1:${video.title}`);
+
+    let lastError;
+    for (const target of targets) {
+        const dir = fs.mkdtempSync(path.join(process.cwd(), 'temp', 'yt-'));
+        try {
+            await run([
+                '--no-playlist', '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3',
+                '--max-filesize', '50M', '--js-runtimes', `node:${process.execPath}`,
+                ...(fs.existsSync(COOKIES) ? ['--cookies', COOKIES] : []),
+                '-o', path.join(dir, 'audio.%(ext)s'), target
+            ]);
+            return {
+                buffer: fs.readFileSync(path.join(dir, 'audio.mp3')),
+                contentType: 'audio/mpeg',
+                title: video.title
+            };
+        } catch (err) {
+            lastError = err;
+            console.warn('[YTDLP]', target.startsWith('scsearch') ? 'SoundCloud' : 'YouTube', 'failed:', err.message);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+    throw lastError;
+}
+
+module.exports = { getAudio };
