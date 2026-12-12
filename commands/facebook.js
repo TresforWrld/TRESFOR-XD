@@ -157,6 +157,7 @@ function buildRequestEndpoints(facebookUrl) {
     return [
         `${SERVICE_BASE_URL}/api/download/facebook?${keyParam}url=${encUrl}`,
         `${SERVICE_BASE_URL}/api/download?${keyParam}type=mp4&url=${encUrl}`,
+        `https://apis.emmyhenztech.name.ng/api/fbdown?url=${encUrl}`,
         `https://api.siputzx.my.id/api/d/fbdl?url=${encUrl}`,
         `https://api.ryzendesu.vip/api/downloader/fbdl?url=${encUrl}`,
         `https://api.giftedtech.my.id/api/download/fbdl?apikey=gifted&url=${encUrl}`
