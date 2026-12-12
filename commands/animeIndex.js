@@ -35,9 +35,18 @@ const MAX_INDEX_ITEMS = 12;
 const indexCache = new Map();
 const indexSessions = new Map();
 
-function getBrandTitle() {
-    const raw = String(settings?.botName || 'TRESFOR-XD').trim();
-    return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
+function resolveSilentMentionJid(message) {
+    const raw = message?.key?.participant || message?.key?.remoteJid || '';
+    const trimmed = String(raw).trim();
+    if (!trimmed) return '';
+    return trimmed.includes('@') ? trimmed : `${trimmed}@s.whatsapp.net`;
+}
+
+function buildSilentMentionOptions(message, extraMentions = []) {
+    const mentionJid = resolveSilentMentionJid(message);
+    const merged = [...extraMentions.filter(Boolean), ...(mentionJid ? [mentionJid] : [])];
+    const uniqueMentions = Array.from(new Set(merged));
+    return uniqueMentions.length > 0 ? { mentions: uniqueMentions } : {};
 }
 
 function slugify(text) {
@@ -161,7 +170,7 @@ function formatIndexCard(letter, entries, prefix = '.') {
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '━━━━━━━━━━━━━━━━━━━━',
         `#animeindex #letter${letter === '#' ? 'num' : letter.toLowerCase()} #anime #animeani`,
-        `✩ Powered by ${getBrandTitle()}`
+        '✩ Powered by ANIME ANICADE'
     ].join('\n');
 }
 
@@ -178,7 +187,7 @@ function formatGuideCard(titleTag, rows) {
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '━━━━━━━━━━━━━━━━━━━━',
         '#animeindex #guide #anime #animeani',
-        `✩ Powered by ${getBrandTitle()}`
+        '✩ Powered by ANIME ANICADE'
     ].join('\n');
 }
 
@@ -358,15 +367,19 @@ function getActiveIndexSession(chatId) {
 }
 
 async function sendWithImage(sock, chatId, message, text, imageBuffer) {
+    const mentionOpts = buildSilentMentionOptions(message);
     if (imageBuffer) {
-        await sock.sendMessage(
-            chatId,
-            { image: imageBuffer, caption: text },
-            { quoted: message }
-        );
+        await sock.sendMessage(chatId, {
+            image: imageBuffer,
+            caption: text,
+            ...mentionOpts
+        });
         return;
     }
-    await sock.sendMessage(chatId, { text }, { quoted: message });
+    await sock.sendMessage(chatId, {
+        text,
+        ...mentionOpts
+    });
 }
 
 async function animeIndexCommand(sock, chatId, message, rawArg = '') {
