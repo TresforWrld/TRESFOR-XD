@@ -16,6 +16,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const settings = require('../settings');
+const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream } = require('../lib/emmyBackups');
 
 const API_TIMEOUT_MS = 60000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 90000;
@@ -301,7 +302,22 @@ async function fetchAudioWithFallback(videoUrl, fallbackTitle) {
         }
     }
 
-    // 4. Backup source C: Custom Backup Audio API (if configured)
+    // 4. Emmy backups: SoundCloud MP3, Apple Music, SoundCloud stream
+    const emmySources = [
+        ['SoundCloud (Emmy)', emmySoundCloud],
+        ['Apple Music (Emmy)', emmyAppleMusic],
+        ['SoundCloud Stream (Emmy)', emmySoundCloudStream]
+    ];
+    for (const [name, fn] of emmySources) {
+        try {
+            const r = await fn({ youtubeUrl: videoUrl, title: fallbackTitle });
+            return { downloadUrl: r.downloadUrl, title: sanitizeFileName(r.title, fallbackTitle), provider: name };
+        } catch (e) {
+            console.warn(`[PLAY] ${name} failed:`, e?.message || e);
+        }
+    }
+
+    // 5. Backup source C: Custom Backup Audio API (if configured)
     if (BACKUP_AUDIO_API_URL) {
         const custom = await fetchFromJobAudioApi('Backup Audio API', BACKUP_AUDIO_API_URL, BACKUP_AUDIO_API_KEY, videoUrl, fallbackTitle);
         return { ...custom, provider: 'Backup Audio API' };
