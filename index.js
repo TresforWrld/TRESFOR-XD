@@ -8,6 +8,9 @@
  *               TRESFOR-XD banners.
  * ============================================================================ */
 
+// Must stay first: the parent process only supervises and restarts the bot.
+if (require('./lib/launcher')()) return;
+
 require('./settings');
 
 const { Boom } = require('@hapi/boom');
@@ -37,6 +40,8 @@ const store = require('./lib/lightweight_store');
 const settings = require('./settings');
 const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotManager');
 const { cacheViewOnce, notePlaceholder } = require('./commands/viewonce');
+const { attachBoldCommands, plainIncoming } = require('./lib/boldCommands');
+const { sendUpdateNotice } = require('./commands/update');
 
 let miniSessionsRestored = false;
 let isReconnecting = false;
@@ -186,7 +191,7 @@ const ramMonitorTimer = setInterval(() => {
     const usedMb = process.memoryUsage().rss / 1024 / 1024;
     if (usedMb > 375) {
         console.log(`⚠️ RAM too high (${usedMb.toFixed(1)}MB > 375MB), restarting bot...`);
-        process.exit(1);
+        process.exit(100); // lib/launcher.js restarts on 100
     }
 }, 25_000);
 if (typeof ramMonitorTimer.unref === 'function') ramMonitorTimer.unref();
@@ -219,6 +224,7 @@ const question = (promptText) => {
 function decorateMiniSocket(miniSock, mainSock) {
     if (!miniSock) return;
     attachTopBottomBlurToSendMessage(miniSock);
+    attachBoldCommands(miniSock);
     miniSock.public = true;
     if (mainSock?.decodeJid) miniSock.decodeJid = mainSock.decodeJid;
     if (mainSock?.getName) miniSock.getName = mainSock.getName;
@@ -252,6 +258,7 @@ async function processSingleMessage(targetSock, chatUpdate, mek) {
 
     // Avoid mutating original message object in-place; pass a shallow unwrapped view if ephemeral
     const normalizedMsg = unwrapEphemeralMessage(mek);
+    plainIncoming(normalizedMsg);
     const singleUpdate = { ...chatUpdate, messages: [normalizedMsg] };
 
     if (normalizedMsg.key.remoteJid === 'status@broadcast') {
@@ -351,6 +358,7 @@ async function startXeonBotInc() {
         });
 
         attachTopBottomBlurToSendMessage(sock);
+        attachBoldCommands(sock);
         sock.public = true;
         global.__mainWhatsAppSock = sock;
         sock.ev.on('creds.update', saveCreds);
@@ -483,6 +491,11 @@ async function startXeonBotInc() {
             if (connection === 'open') {
                 isReconnecting = false;
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
+
+                // Announces an update installed just before this restart
+                sendUpdateNotice(sock).catch((err) => {
+                    console.error('[UPDATE] notice failed:', err?.message || err);
+                });
 
                 if (!miniSessionsRestored) {
                     miniSessionsRestored = true;
