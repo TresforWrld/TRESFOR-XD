@@ -515,6 +515,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
     // FIX: pass `sock` (enables re-upload fallback) and run in the background so a slow
     // media download never delays message/command handling.
     for (const m of batch) {
+        try { console.log('[VO-DEBUG] raw', m?.key?.id, 'stub=' + m?.messageStubType, 'hasMessage=' + Boolean(m?.message)); } catch (_) {}
         if (!m?.message) continue;
         try { console.log('[VO-DEBUG] incoming', m.key?.id, JSON.stringify(shape(m.message))); } catch (_) {}
         cacheViewOnce(m, sock).catch((err) => {
