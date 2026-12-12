@@ -7,18 +7,18 @@
  * Commands    : .checkupdate  -> shows if an update exists (date, time, size)
  *               .update       -> downloads and installs the latest version
  *
- * Needs       : npm install adm-zip   (add "adm-zip" to package.json)
+ * Needs       : adm-zip in package.json (loaded only when an update runs)
  *
  * Optional env vars:
  *   UPDATE_REPO    owner/repo           (default: TresforWrld/TRESFOR-XD)
  *   UPDATE_BRANCH  branch to follow     (default: repo's default branch)
  *   GITHUB_TOKEN   only if the repo is private
  *   UPDATE_KEEP    extra comma-separated files/folders to never overwrite
+ *                  (settings.js and config.js are always kept)
  *   AUTO_UPDATE    "true" = install automatically when a new version appears
  * ============================================================================ */
 
 const axios = require('axios');
-const AdmZip = require('adm-zip');
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
@@ -37,6 +37,7 @@ const MAX_ZIP_BYTES = 100 * 1024 * 1024;
 const PROTECTED = new Set([
     'node_modules', '.git', '.env', 'data', 'temp', 'tmp',
     'session', 'sessions', 'auth_info_baileys', 'auth', 'creds.json',
+    'settings.js', 'config.js', // users set ownerNumber / API keys here
     ...String(process.env.UPDATE_KEEP || '').split(',').map((s) => s.trim()).filter(Boolean)
 ]);
 
@@ -103,6 +104,13 @@ async function getLatest() {
 // Core install logic (no chat UI in here, so auto-update can reuse it)
 // ---------------------------------------------------------------------------
 async function performUpdate(latest) {
+    let AdmZip;
+    try {
+        AdmZip = require('adm-zip');
+    } catch (_) {
+        throw new Error('adm-zip is not installed. Add "adm-zip" to package.json or run: npm install adm-zip');
+    }
+
     const res = await axios.get(`https://api.github.com/repos/${REPO}/zipball/${latest.sha}`, {
         headers: ghHeaders(),
         responseType: 'arraybuffer',
