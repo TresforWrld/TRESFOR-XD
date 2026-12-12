@@ -368,6 +368,17 @@ const { roastCommand, flipCommand } = require('./commands/funpack');
 const { calcCommand, qrCommand, shortenCommand } = require('./commands/tools');
 const minibotCommand = require('./commands/minibot');
 const getppCommand = require('./commands/getpp');
+const gamesModule = safeRequire('./commands/games', 'games');
+const utilitiesModule = safeRequire('./commands/utilities', 'utilities');
+const gamesCommand = typeof gamesModule === 'function' ? gamesModule : unavailableCommand('Games');
+const siteScanModule = safeRequire('./commands/sitescan', 'sitescan');
+const siteScanCommand = typeof siteScanModule === 'function' ? siteScanModule : unavailableCommand('.sitescan');
+const groupGuard = safeRequire('./commands/groupGuard', 'groupGuard');
+const audioFxModule = safeRequire('./commands/audioFx', 'audioFx');
+const aiStylesModule = safeRequire('./commands/aiStyles', 'aiStyles');
+const extraCommands = { ...audioFxModule.commands, ...aiStylesModule.commands, ...groupGuard.commands };
+delete extraCommands.dalle; // .dalle stays with the existing .imagine handler
+const utilitiesCommand = typeof utilitiesModule === 'function' ? utilitiesModule : unavailableCommand('Utilities');
 
 // ============================================================================
 // ACCESS MODE CACHE (AVOIDS REPEATED SYNC DISK READS PER MESSAGE)
@@ -557,6 +568,9 @@ async function handleMessages(sock, messageUpdate, printLog) {
     // Reminder scheduler (safe on every message: starts once, refreshes the socket).
     try { startReminderScheduler(sock); } catch (_) {}
 
+    // Scheduled group lock/unlock (.lockat / .unlockat)
+    try { groupGuard.initSchedulers?.(sock); } catch (_) {}
+
     // Background GitHub update check (safe to call on every message: it only
     // starts its timer once and just refreshes the socket after reconnects).
     try {
@@ -654,6 +668,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             senderIsOwnerOrSudo = await isOwnerOrSudo(senderId, sock, chatId);
         } catch (permErr) {
             console.warn('[PERM] Owner/sudo check warning:', permErr?.message || permErr);
+        }
+
+        // Group guards (antispam, slowmode, antibot, AFK). Reactions and system messages are not counted.
+        const msgKeys = message.message;
+        if (isGroup && !msgKeys.reactionMessage && !msgKeys.protocolMessage && !msgKeys.pollUpdateMessage) {
+            if (await groupGuard.runGuards?.(sock, message)) return;
         }
 
         // Handle interactive button replies
@@ -882,7 +902,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         // ADMIN & OWNER PERMISSION CHECKS
         // ====================================================================
         const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.antigroupmention', '.setgdesc', '.setgname', '.setgpp', '.history'];
-        const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
+        // .bananagen starts with ".ban" but is not an admin command
+        const isAdminCommand = !/^\.bananagen\b/.test(userMessage) && adminCommands.some(cmd => userMessage.startsWith(cmd));
 
         const ownerCommands = ['.mode', '.autostatus', '.tostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc', '.update', '.checkupdate'];
         const isOwnerCommand = ownerCommands.some(cmd => userMessage.startsWith(cmd));
@@ -948,6 +969,24 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         const is = (...names) => names.includes(userMessage.split(/\s+/)[0]);
 
         switch (true) {
+            case is('.wordle', '.scramble', '.riddle', '.guessflag', '.hint', '.rps', '.dice', '.slots', '.wyr'):
+            // .guess goes to these games only while one is active, otherwise hangman handles it
+            case is('.guess') && Boolean(gamesModule.isActive?.(chatId)):
+                await gamesCommand(sock, chatId, message, userMessage.split(/\s+/)[0].slice(1), argText);
+                commandExecuted = true;
+                break;
+            case is('.hash', '.base64', '.binary', '.ascii', '.age', '.currency', '.crypto', '.earthquake', '.npm', '.gitstalk'):
+                await utilitiesCommand(sock, chatId, message, userMessage.split(/\s+/)[0].slice(1), argText);
+                commandExecuted = true;
+                break;
+            case is('.sitescan'):
+                await siteScanCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case Object.hasOwn(extraCommands, userMessage.split(/\s+/)[0].slice(1)):
+                await extraCommands[userMessage.split(/\s+/)[0].slice(1)](sock, chatId, message);
+                commandExecuted = true;
+                break;
             case is('.getpp'):
                 await getppCommand(sock, chatId, message);
                 commandExecuted = true;
@@ -2288,6 +2327,7 @@ async function handleGroupParticipantUpdate(sock, update) {
         }
 
         if (action === 'add') {
+            await groupGuard.onParticipantsUpdate?.(sock, update);
             await handleJoinEvent(sock, id, participants);
             await sendSilentJoinHistory(sock, id, participants);
         }
