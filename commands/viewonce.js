@@ -2,8 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/viewonce.js
- * Description : Aggressively recovers quoted or cached WhatsApp view-once
- *               media and outputs it as an image with disk + memory caching.
+ * Description : Recovers WhatsApp view-once media from live messages,
+ *               persisted message metadata, memory cache, and disk cache,
+ *               and outputs it as an image.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -13,8 +14,11 @@ const { execFile } = require('child_process');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 
 const CACHE_DIR = path.join(process.cwd(), 'data', 'viewonce_cache');
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const memoryCache = new Map(); // msgId -> { buffer, mime, savedAt }
+const META_INDEX_FILE = path.join(CACHE_DIR, 'message_index.json');
+const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
+const memoryCache = new Map(); // msgId -> { buffer, mime, caption, savedAt }
+const messageDescriptorMap = new Map(); // msgId -> { descriptor, chatId, savedAt }
 
 function ensureCacheDir() {
     try {
@@ -90,11 +94,11 @@ function extractMediaDescriptor(rawContent) {
     for (const c of candidates) {
         const msgObj = content[c.key];
         if (msgObj && typeof msgObj === 'object') {
-            const explicitVo = Boolean(msgObj.viewOnce);
             return {
                 mediaType: c.type,
+                messageKey: c.key,
                 mediaObj: msgObj,
-                isViewOnce: viewOnce || explicitVo,
+                isViewOnce: viewOnce || Boolean(msgObj.viewOnce),
                 caption: String(msgObj.caption || '').trim(),
                 mimetype: String(msgObj.mimetype || c.fallbackMime)
             };
@@ -121,12 +125,85 @@ function extractContextInfo(message) {
     );
 }
 
-function writeCacheEntry(msgId, buffer, mime = 'image/jpeg') {
+function persistDescriptor(msgId, chatId, descriptor) {
+    if (!msgId || !descriptor?.mediaObj) return;
+
+    messageDescriptorMap.set(msgId, {
+        descriptor,
+        chatId: chatId || '',
+        savedAt: Date.now()
+    });
+
+    ensureCacheDir();
+    try {
+        let indexData = {};
+        if (fs.existsSync(META_INDEX_FILE)) {
+            indexData = JSON.parse(fs.readFileSync(META_INDEX_FILE, 'utf8')) || {};
+        }
+
+        const now = Date.now();
+        // Prune expired entries
+        for (const [k, v] of Object.entries(indexData)) {
+            if (!v || now - (v.savedAt || 0) > CACHE_TTL_MS) {
+                delete indexData[k];
+            }
+        }
+
+        indexData[msgId] = {
+            chatId: chatId || '',
+            mediaType: descriptor.mediaType,
+            messageKey: descriptor.messageKey,
+            caption: descriptor.caption || '',
+            mimetype: descriptor.mimetype || 'image/jpeg',
+            mediaObj: descriptor.mediaObj,
+            savedAt: now
+        };
+
+        fs.writeFileSync(META_INDEX_FILE, JSON.stringify(indexData), 'utf8');
+    } catch (_) {}
+}
+
+function lookupPersistedDescriptor(msgId) {
+    if (!msgId) return null;
+
+    const mem = messageDescriptorMap.get(msgId);
+    if (mem && Date.now() - mem.savedAt <= CACHE_TTL_MS && mem.descriptor?.mediaObj) {
+        return mem.descriptor;
+    }
+
+    try {
+        if (!fs.existsSync(META_INDEX_FILE)) return null;
+        const indexData = JSON.parse(fs.readFileSync(META_INDEX_FILE, 'utf8')) || {};
+        const entry = indexData[msgId];
+        if (!entry || !entry.mediaObj) return null;
+        if (Date.now() - (entry.savedAt || 0) > CACHE_TTL_MS) return null;
+
+        const desc = {
+            mediaType: entry.mediaType || 'image',
+            messageKey: entry.messageKey || 'imageMessage',
+            mediaObj: entry.mediaObj,
+            isViewOnce: true,
+            caption: entry.caption || '',
+            mimetype: entry.mimetype || 'image/jpeg'
+        };
+        messageDescriptorMap.set(msgId, {
+            descriptor: desc,
+            chatId: entry.chatId || '',
+            savedAt: entry.savedAt
+        });
+        return desc;
+    } catch (_) {
+        return null;
+    }
+}
+
+function writeCacheEntry(msgId, buffer, mime = 'image/jpeg', caption = '') {
     if (!msgId || !Buffer.isBuffer(buffer) || buffer.length === 0) return;
 
     memoryCache.set(msgId, {
         buffer,
         mime,
+        caption,
         savedAt: Date.now()
     });
 
@@ -137,7 +214,7 @@ function writeCacheEntry(msgId, buffer, mime = 'image/jpeg') {
 
     try {
         fs.writeFileSync(filePath, buffer);
-        fs.writeFileSync(metaPath, JSON.stringify({ mime, savedAt: Date.now() }));
+        fs.writeFileSync(metaPath, JSON.stringify({ mime, caption, savedAt: Date.now() }));
     } catch (_) {}
 }
 
@@ -147,7 +224,7 @@ function readCacheEntry(msgId) {
     const mem = memoryCache.get(msgId);
     if (mem && Buffer.isBuffer(mem.buffer) && mem.buffer.length > 0) {
         if (Date.now() - mem.savedAt <= CACHE_TTL_MS) {
-            return { buffer: mem.buffer, mime: mem.mime };
+            return { buffer: mem.buffer, mime: mem.mime, caption: mem.caption || '' };
         }
         memoryCache.delete(msgId);
     }
@@ -168,15 +245,17 @@ function readCacheEntry(msgId) {
         if (!buffer || buffer.length === 0) return null;
 
         let mime = 'image/jpeg';
+        let caption = '';
         if (fs.existsSync(metaPath)) {
             try {
                 const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
                 if (parsed?.mime) mime = parsed.mime;
+                if (parsed?.caption) caption = parsed.caption;
             } catch (_) {}
         }
 
-        memoryCache.set(msgId, { buffer, mime, savedAt: Date.now() });
-        return { buffer, mime };
+        memoryCache.set(msgId, { buffer, mime, caption, savedAt: Date.now() });
+        return { buffer, mime, caption };
     } catch (_) {
         return null;
     }
@@ -185,11 +264,11 @@ function readCacheEntry(msgId) {
 function notePlaceholder(msgId) {
     if (!msgId) return;
     if (!memoryCache.has(msgId)) {
-        memoryCache.set(msgId, { buffer: null, mime: 'image/jpeg', savedAt: Date.now(), placeholder: true });
+        memoryCache.set(msgId, { buffer: null, mime: 'image/jpeg', caption: '', savedAt: Date.now(), placeholder: true });
     }
 }
 
-async function downloadMediaBuffer(descriptor) {
+async function downloadMediaBuffer(descriptor, sock = null, fullMsg = null) {
     if (!descriptor?.mediaObj) return null;
 
     const streamTypes = [
@@ -216,18 +295,32 @@ async function downloadMediaBuffer(descriptor) {
         } catch (_) {}
     }
 
+    if (sock && typeof sock.downloadMediaMessage === 'function' && fullMsg?.message) {
+        try {
+            const downloaded = await sock.downloadMediaMessage(fullMsg, 'buffer', {});
+            if (Buffer.isBuffer(downloaded) && downloaded.length > 0) {
+                return downloaded;
+            }
+        } catch (_) {}
+    }
+
     return null;
 }
 
-async function cacheViewOnce(rawMessage) {
+async function cacheViewOnce(rawMessage, sock = null) {
     try {
-        if (!rawMessage?.key?.id) return null;
+        const msgId = rawMessage?.key?.id;
+        if (!msgId) return null;
+
+        const chatId = rawMessage?.key?.remoteJid || '';
         const descriptor = extractMediaDescriptor(rawMessage.message);
         if (!descriptor) return null;
 
-        const buf = await downloadMediaBuffer(descriptor);
+        persistDescriptor(msgId, chatId, descriptor);
+
+        const buf = await downloadMediaBuffer(descriptor, sock, rawMessage);
         if (buf && buf.length > 0) {
-            writeCacheEntry(rawMessage.key.id, buf, descriptor.mimetype);
+            writeCacheEntry(msgId, buf, descriptor.mimetype, descriptor.caption);
             return { buffer: buf, descriptor };
         }
     } catch (_) {}
@@ -253,10 +346,6 @@ function isJpegOrPng(buf) {
     return isJpeg || isPng;
 }
 
-/**
- * Forces recovered media (image, webp/sticker, video frame, or raw buffer)
- * into an image buffer so it is sent as an image whenever possible.
- */
 async function coerceToImageBuffer(rawBuffer, mime = 'image/jpeg') {
     if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) return null;
     if (isJpegOrPng(rawBuffer)) return rawBuffer;
@@ -310,35 +399,49 @@ async function resolveQuotedOrCachedMedia(sock, chatId, message) {
     if (quotedMsgObj) {
         const desc = extractMediaDescriptor(quotedMsgObj);
         if (desc) {
-            const buf = await downloadMediaBuffer(desc);
+            if (stanzaId) persistDescriptor(stanzaId, chatId, desc);
+            const buf = await downloadMediaBuffer(desc, sock, {
+                key: { remoteJid: chatId, id: stanzaId || 'quoted' },
+                message: quotedMsgObj
+            });
             if (buf && buf.length > 0) {
-                if (stanzaId) writeCacheEntry(stanzaId, buf, desc.mimetype);
+                if (stanzaId) writeCacheEntry(stanzaId, buf, desc.mimetype, desc.caption);
                 return { buffer: buf, mime: desc.mimetype, caption: desc.caption };
             }
         }
     }
 
-    // 2. Cached entry by stanzaId
+    // 2. Cached binary buffer by stanzaId
     if (stanzaId) {
         const cached = readCacheEntry(stanzaId);
         if (cached?.buffer?.length > 0) {
-            return { buffer: cached.buffer, mime: cached.mime, caption: '' };
+            return { buffer: cached.buffer, mime: cached.mime, caption: cached.caption || '' };
         }
-    }
 
-    // 3. Fallback: scan recent memory cache entries
-    for (const [, entry] of [...memoryCache.entries()].reverse()) {
-        if (entry?.buffer && Buffer.isBuffer(entry.buffer) && entry.buffer.length > 0) {
-            if (Date.now() - entry.savedAt <= CACHE_TTL_MS) {
-                return { buffer: entry.buffer, mime: entry.mime || 'image/jpeg', caption: '' };
+        // 3. Re-download using persisted descriptor if binary wasn't cached yet
+        const persistedDesc = lookupPersistedDescriptor(stanzaId);
+        if (persistedDesc) {
+            const buf = await downloadMediaBuffer(persistedDesc, sock);
+            if (buf && buf.length > 0) {
+                writeCacheEntry(stanzaId, buf, persistedDesc.mimetype, persistedDesc.caption);
+                return { buffer: buf, mime: persistedDesc.mimetype, caption: persistedDesc.caption || '' };
             }
         }
     }
 
-    // 4. Fallback: check current message itself if media was sent directly
+    // 4. Fallback: scan most recent cached media entries
+    for (const [, entry] of [...memoryCache.entries()].reverse()) {
+        if (entry?.buffer && Buffer.isBuffer(entry.buffer) && entry.buffer.length > 0) {
+            if (Date.now() - entry.savedAt <= CACHE_TTL_MS) {
+                return { buffer: entry.buffer, mime: entry.mime || 'image/jpeg', caption: entry.caption || '' };
+            }
+        }
+    }
+
+    // 5. Fallback: check current message itself
     const selfDesc = extractMediaDescriptor(message?.message);
     if (selfDesc) {
-        const buf = await downloadMediaBuffer(selfDesc);
+        const buf = await downloadMediaBuffer(selfDesc, sock, message);
         if (buf && buf.length > 0) {
             return { buffer: buf, mime: selfDesc.mimetype, caption: selfDesc.caption };
         }
