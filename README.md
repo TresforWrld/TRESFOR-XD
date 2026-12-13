@@ -21,16 +21,12 @@
 
 <a href="https://github.com/TresforWrld/TRESFOR-XD/stargazers"><img src="https://img.shields.io/github/stars/TresforWrld/TRESFOR-XD?style=for-the-badge&logo=github&label=Stars&color=yellow" alt="Stars" /></a>
 <a href="https://github.com/TresforWrld/TRESFOR-XD/fork"><img src="https://img.shields.io/github/forks/TresforWrld/TRESFOR-XD?style=for-the-badge&logo=github&label=Forks&color=32cd32" alt="Forks" /></a>
-<a href="https://github.com/TresforWrld/TRESFOR-XD/issues"><img src="https://img.shields.io/github/issues/TresforWrld/TRESFOR-XD?style=for-the-badge&logo=github&label=Issues&color=ff6347" alt="Issues" /></a>
+<a href="https://github.com/TresforWrld/TRESFOR-XD/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/DOWNLOAD%20ZIP-blueviolet?style=for-the-badge&logo=github&logoColor=white" alt="Download ZIP" /></a>
+<a href="https://github.com/TresforWrld/TRESFOR-XD/issues"><img src="https://img.shields.io/badge/ISSUES-ff6347?style=for-the-badge&logo=github&label=Issues&color=ff6347" alt="Issues" /></a>
 
 <br/><br/>
 
-<a href="#-quick-start"><img src="https://img.shields.io/badge/Deploy-ff4500?style=for-the-badge&logo=rocket&logoColor=white" alt="Deploy" /></a>
-<a href="#-features"><img src="https://img.shields.io/badge/Features-00d4ff?style=for-the-badge&logo=starship&logoColor=white" alt="Features" /></a>
-<a href="#-command-catalogue"><img src="https://img.shields.io/badge/Commands-8a2be2?style=for-the-badge&logo=gnometerminal&logoColor=white" alt="Commands" /></a>
-<a href="#%EF%B8%8F-configuration"><img src="https://img.shields.io/badge/Settings-555555?style=for-the-badge&logo=gear&logoColor=white" alt="Settings" /></a>
-<a href="#-troubleshooting"><img src="https://img.shields.io/badge/Help-ffa500?style=for-the-badge&logo=stackoverflow&logoColor=white" alt="Help" /></a>
-<a href="#-community"><img src="https://img.shields.io/badge/Community-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Community" /></a>
+**[🚀 Deploy](#-deploy-in-3-steps)** &nbsp;•&nbsp; **[⚡ Features](#-what-it-can-do)** &nbsp;•&nbsp; **[🎌 Anime](#-anime-engine)** &nbsp;•&nbsp; **[🛠 Hosting Help](#-hosting--help)** &nbsp;•&nbsp; **[📡 Contact](#-join-the-wrld)**
 
 </div>
 
@@ -38,307 +34,148 @@
 
 ## 👁️ What is TRESFOR-XD?
 
-> **A multi-device WhatsApp bot with <!-- CMD_TEXT_START -->300+<!-- CMD_TEXT_END --> commands** for music and media, group protection, study help, AI tools, games and anime.
+> **A multi-device WhatsApp bot with <!-- CMD_TEXT_START -->300+<!-- CMD_TEXT_END --> commands** for media downloading, group moderation, AI tools and interactive utilities.
+> **v2.0** is the polished rebuild: cleaner banner styling, safer media delivery, reliable `@lid` + `@s.whatsapp.net` owner/sudo/admin matching, smoother error recovery and far more reliable commands.
 
 <table>
 <tr>
-<td align="center" width="25%"><h3>🎵</h3><b>Music & Media</b><br/><sub>Downloads, stickers and audio effects</sub></td>
-<td align="center" width="25%"><h3>🛡️</h3><b>Protection</b><br/><sub>Anti-spam, anti-link, scheduled locks and admin tools</sub></td>
-<td align="center" width="25%"><h3>🎓</h3><b>Study & AI</b><br/><sub>Citations, references, grammar, chat and images</sub></td>
-<td align="center" width="25%"><h3>🎮</h3><b>Fun</b><br/><sub>Games, waifu collecting and anime</sub></td>
+<td align="center" width="25%"><h3>🎵</h3><b>Music & Media</b><br/><sub>Search, preview and download audio, voice notes, view-once media and social clips</sub></td>
+<td align="center" width="25%"><h3>🛡️</h3><b>Protection</b><br/><sub>Anti-link, anti-call, anti-delete, anti-badword and full group admin controls</sub></td>
+<td align="center" width="25%"><h3>🤖</h3><b>AI & Utilities</b><br/><sub>Smart tools, custom automation and interactive commands for every chat</sub></td>
+<td align="center" width="25%"><h3>🎌</h3><b>Anime</b><br/><sub>Real ANICADE links, stickers, GIFs and quotes</sub></td>
 </tr>
 </table>
 
-## 👀 See it in action
-
-```text
-.play <song name>          find and send a song
-.nightcore                 reply to audio to remix it
-.ghibli                    reply to a photo to restyle it
-.antispam on 6 8 delete    delete floods (over 6 messages in 8s)
-.lockat 22:00              close the group every night
-.cite author|year|title|source
-.wordle                    start a word game
-```
-
-## ✨ Features
-
-| Area | What you get |
-|---|---|
-| 🎵 **Media** | Song, video and social downloads, stickers, view-once saving, status tools |
-| 🎚️ **Audio effects** | Bass, nightcore, 8D, echo, reverb, robot, speed and volume controls |
-| 🛡️ **Group protection** | Anti-link, anti-tag, anti-badword, anti-spam, slowmode, join requests, scheduled lock and unlock |
-| 🎓 **University** | Definitions, citations, outlines, references, grammar checks, GPA and reminders |
-| 🤖 **AI** | Chat, image generation and photo style conversion |
-| 🧰 **Utilities** | Calculator, QR, currency, crypto, hashing, encoding, earthquakes and a site security check |
-| 🎮 **Games** | Wordle, scramble, riddles, flags, trivia, hangman, Connect4, tic-tac-toe, aviator |
-| 🎌 **Anime** | Title lookup with ANICADE links, A-Z index, recommendations and reactions |
-| 🤖 **Mini-bot** | Pair additional numbers from a running bot |
-| 🔄 **Updates** | `.checkupdate` and `.update` from chat |
-
-## 🚀 Quick start
-
-<p align="center">
-<a href="https://rl.katabump.fr/497e26"><img src="https://img.shields.io/badge/Host_on_Katabump-0066ff?style=for-the-badge&logo=serverfault&logoColor=white" alt="Host on Katabump" /></a>
-<a href="https://github.com/TresforWrld/TRESFOR-XD/fork"><img src="https://img.shields.io/badge/Fork_the_repo-181717?style=for-the-badge&logo=github&logoColor=white" alt="Fork the repo" /></a>
-</p>
-
-TRESFOR-XD is deployed on **Katabump**. No commands to type on your own computer.
-
-| Step | What to do |
-|:---:|---|
-| 1️⃣ | **Sign up** on Katabump using the button above |
-| 2️⃣ | **Create a server** and choose Node.js (version 18 or newer) |
-| 3️⃣ | **Download the bot** from GitHub: **Code → Download ZIP** |
-| 4️⃣ | **Upload** the ZIP in your server's file manager and unarchive it, with `main.js` in the main folder |
-| 5️⃣ | **Edit** `settings.js` with your name and number |
-| 6️⃣ | **Press Start** and watch the console |
-| 7️⃣ | **Pair:** enter your number like `2607XXXXXXXX`, then on your phone open **WhatsApp → Linked Devices → Link with phone number** and type the code |
-| 8️⃣ | Send `.menu` 🎉 |
-
-> Audio effects and AI photo styles need `ffmpeg` on the server.
-
-## ⚙️ Configuration
-
-Set your details in `settings.js`, such as `botName`, `botOwner`, `ownerNumber` and `prefix`.
-
-Optional environment variables:
-
-| Variable | Purpose |
-|---|---|
-| `SITESCAN_ALLOWLIST` | Your own domains, comma-separated, for `.sitescan <domain> deep` |
-| `AI_CHAT_URL`, `AI_IMAGE_URL`, `AI_IMAGE_EDIT_URL` | Use different AI providers |
-| `AI_VIDEO_URL` | Required for `.txt2video` |
-| `AI_API_KEY` | Key for your AI provider, if it needs one |
-| `CONSOLE_CARD_UI=false` | Plain console logs |
-
-> Never commit session files, API keys or `.env` to a public repo.
-
-## 📖 Command catalogue
-
-Open a section to see its commands. In chat, use `.menu`, `.sections` or `.section <name>`.
-
-<details>
-<summary><b>🤖 AI CHAT</b> (13)</summary>
 <br/>
 
-`.allam <question>` · `.attp <text>` · `.bananagen <prompt>` · `.diffusion <prompt>` · `.flux <prompt>` · `.gemini <question>` · `.gpt <question>` · `.imagine <prompt>` · `.lyrics <song>` · `.qwen <question>` · `.sora <prompt>` · `.tts <text>` · `.txt2video <prompt>`
+## ⚡ What it can do
+
+| | Feature | Details |
+|---|---|---|
+| 🆕 | **v2.0 Upgrade** | Refreshed banner formatting, safer media/audio handling, smoother error recovery across core commands |
+| 💬 | **Multi-Device** | Powered by `@whiskeysockets/baileys` with pairing code, session persistence and `@lid` JID support |
+| 🔄 | **No-Console Updates** | Push updates directly without opening or touching the hosting console |
+| 🎵 | **Music & Media Tools** | Search, preview and download audio, voice notes, view-once media and social media clips |
+| 🛡️ | **Moderation** | Anti-link, anti-call, anti-delete, anti-badword, owner/sudo access and group admin controls |
+| 🎌 | **Anime Engine** | Look up any anime and get its ANICADE watch link instantly |
+
+<br/>
+
+## 🎌 Anime Engine
+
+Instant anime lookup with direct links to **[🎌 ANICADE](https://animeani.web.app)** plus anime stickers, GIFs and quotes.
+
+<br/>
+
+## 🚀 Deploy in 3 steps
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### 1️⃣ Fork or Download
+Grab your own copy or download the ZIP directly.
+
+<a href="https://github.com/TresforWrld/TRESFOR-XD/fork">
+<img src="https://img.shields.io/badge/FORK%20REPO-darkgreen?style=for-the-badge&logo=github&logoColor=white" alt="Fork" />
+</a>
+
+<a href="https://github.com/TresforWrld/TRESFOR-XD/archive/refs/heads/main.zip">
+<img src="https://img.shields.io/badge/DOWNLOAD%20ZIP-blueviolet?style=for-the-badge&logo=github&logoColor=white" alt="Download ZIP" />
+</a>
+
+</td>
+<td width="33%" valign="top">
+
+### 2️⃣ Host
+Run it on **Katabump**, a panel (like **Bot-Hosting**), a VPS or your local machine.
+
+<a href="https://rl.katabump.fr/497e26">
+<img src="https://img.shields.io/badge/KATABUMP%20HOSTING-00D4FF?style=for-the-badge&logo=server&logoColor=white" alt="Katabump Hosting" />
+</a>
+
+<a href="https://bot-hosting.net/?aff=1307984754657726504">
+<img src="https://img.shields.io/badge/BOT%20HOSTING%20PANEL-green?style=for-the-badge&logo=linux&logoColor=white" alt="Bot Hosting" />
+</a>
+
+</td>
+<td width="33%" valign="top">
+
+### 3️⃣ Pair
+Enter your WhatsApp number in international format, then link the code shown in the terminal.
+
+**WhatsApp → Linked Devices → Link with phone number**
+
+No external pairing site needed.
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>📋 Step-by-step pairing guide</b></summary>
+
+<br/>
+
+1. Host **TRESFOR-XD v2.0** on **Katabump**, your panel, VPS or local environment.
+2. Enter your WhatsApp number in international format when prompted.
+3. Copy the pairing code shown in the terminal.
+4. In WhatsApp open **Linked Devices → Link with phone number** and enter the code.
+5. Wait for the connection message. You're live. 🎉
 
 </details>
 
-<details>
-<summary><b>✨ AI PHOTO STYLES</b> (13)</summary>
 <br/>
 
-`.editai <change>` · `.ghibli` · `.imageedit <change>` · `.toanime` · `.tobald` · `.tocartoon` · `.tochibi` · `.todisney` · `.tofigure` · `.tomanga` · `.topixar` · `.topolaroid` · `.toroblox`
+## 🛠 Hosting & Help
 
-</details>
+Stuck? Watch the walkthrough or join the channel.
 
-<details>
-<summary><b>🎌 ANIME ANICADE</b> (6)</summary>
+<a href="https://www.youtube.com/@anicade_tech">
+<img src="https://img.shields.io/badge/YouTube%20Tutorial-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="YouTube Tutorial" />
+</a>
+<a href="https://whatsapp.com/channel/0029Vb6CNNW1HspqH5TNZH0s">
+<img src="https://img.shields.io/badge/WhatsApp%20Channel-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="WhatsApp Channel" />
+</a>
+
 <br/>
 
-`.anicade` · `.anime <title>` · `.animeani <title>` · `.animerec` · `.animesite` · `.index <A-Z|#>`
+## ⚠️ Reminder
 
-</details>
+> **Use it responsibly.** TRESFOR-XD is built for multi-device WhatsApp automation. Always follow WhatsApp's Terms of Service and avoid spam or excessive automated messaging in groups.
 
-<details>
-<summary><b>⛩️ ANIME REACTIONS</b> (10)</summary>
 <br/>
 
-`.cry` · `.facepalm` · `.hug` · `.kiss` · `.loli` · `.nom` · `.pat` · `.poke` · `.quote` · `.wink`
-
-</details>
-
-<details>
-<summary><b>🎮 ARCADE GAMES</b> (21)</summary>
-<br/>
-
-`.answer <answer>` · `.aviator <stake> <mult>` · `c1-c7` · `.c4 @user` · `.connect4 @user` · `.crash <stake> <mult>` · `.dare` · `.dice` · `.guess <letter|answer>` · `.guessflag` · `.hangman` · `.hint` · `.riddle` · `.rps <rock|paper|scissors>` · `.scramble` · `.slots` · `.tictactoe @user` · `.trivia` · `.truth` · `.wordle` · `.wyr`
-
-</details>
-
-<details>
-<summary><b>🎚️ AUDIO EFFECTS</b> (21)</summary>
-<br/>
-
-`.8d` · `.alien` · `.areverse` · `.audiofx` · `.bass` · `.blown` · `.deep` · `.earrape` · `.echo` · `.fast` · `.fat` · `.nightcore` · `.radio` · `.reverb` · `.robot` · `.slow` · `.squirrel` · `.tempo <0.25-4>` · `.tremolo` · `.vibrato` · `.volume <0.1-10>`
-
-</details>
-
-<details>
-<summary><b>🧩 CARDS EFFECTS</b> (19)</summary>
-<br/>
-
-`.circle` · `.comrade` · `.gay` · `.glass` · `.heart` · `.horny` · `.its-so-stupid` · `.jail` · `.lgbt` · `.lolice` · `.namecard` · `.oogway` · `.oogway2` · `.passed` · `.simpcard` · `.tonikawa` · `.triggered` · `.tweet` · `.ytcomment`
-
-</details>
-
-<details>
-<summary><b>🌐 CORE INFO</b> (20)</summary>
-<br/>
-
-`.admins` · `.alive` · `.cmdreqs [clear]` · `.getpp <@user/reply>` · `.groupinfo` · `.help` · `.info` · `.jid` · `.menu` · `.newcmds` · `.owner` · `.pacecmds` · `.ping` · `.progresscmds` · `.reqcmd <idea>` · `.section <name|#>` · `.sections` · `.staff` · `.url` · `.vv`
-
-</details>
-
-<details>
-<summary><b>🌏 GALLERY PIES</b> (8)</summary>
-<br/>
-
-`.china` · `.india` · `.indonesia` · `.japan` · `.korea` · `.malaysia` · `.pies <country>` · `.thailand`
-
-</details>
-
-<details>
-<summary><b>👮 GROUP ADMIN</b> (38)</summary>
-<br/>
-
-`.add <number/@user>` · `.antibadword` · `.antigroupmention <on/off/kick>` · `.antilink` · `.antitag <on/off>` · `.ban @user` · `.chatbot` · `.clear` · `.contact <@user/reply>` · `.del` · `.delete` · `.demote @user` · `.goodbye <on/off>` · `.hidetag <message>` · `.history <on/off>` · `.kick @user` · `.mute <mins>` · `.promote @user` · `.resetlink` · `.save [phone/@user/latest/list]` · `.savestatus [phone/@user/latest/list]` · `.setgdesc <description>` · `.setgname <new name>` · `.setgpp` · `.tag <message>` · `.tagall` · `.tagnotadmin` · `.timeout <@user/reply> [mins]` · `.timeouts` · `.unban @user` · `.unmute` · `.untimeout <@user/reply>` · `.vcf` · `.vcf delete` · `.vcf preview` · `.warn @user` · `.warnings @user` · `.welcome <on/off>`
-
-</details>
-
-<details>
-<summary><b>🛡️ GROUP PROTECTION</b> (17)</summary>
-<br/>
-
-`.acceptall` · `.afk [reason]` · `.antibot <on/off>` · `.antichannelfwd <on/off>` · `.antifakenumber <on/off>` · `.antispam <on/off>` · `.cancellock` · `.cancelunlock` · `.kickall` · `.listrequest` · `.lockat <HH:MM>` · `.poll <q|a|b>` · `.rejectall` · `.rules [set/clear]` · `.slowmode <secs/off>` · `.tagadmins` · `.unlockat <HH:MM>`
-
-</details>
-
-<details>
-<summary><b>📥 MEDIA DOWNLOADS</b> (11)</summary>
-<br/>
-
-`.apk <app name>` · `.facebook <link>` · `.instagram <link>` · `.movie <title>` · `.play <song name>` · `.song <song name>` · `.spotify <query>` · `.tiktok <link>` · `.toaudio (reply video)` · `.video <song name>` · `.ytmp4 <link>`
-
-</details>
-
-<details>
-<summary><b>🎨 MEDIA EDITOR</b> (14)</summary>
-<br/>
-
-`.asticker (reply audio)` · `.audiosticker (reply audio)` · `.blur` · `.crop` · `.emojimix <emj1>+<emj2>` · `.igs <insta link>` · `.igsc <insta link>` · `.remini` · `.removebg` · `.s` · `.simage` · `.sticker` · `.take <packname>` · `.tgsticker <link>`
-
-</details>
-
-<details>
-<summary><b>🤖 MINI BOT</b> (8)</summary>
-<br/>
-
-`.mb <subcmd>` · `.minibot disconnect [number]` · `.minibot pair <number>` · `.minibot panel` · `.minibot refresh [number]` · `.minibot status` · `.pair <number>` · `.relink [number]`
-
-</details>
-
-<details>
-<summary><b>🔐 OWNER CONTROLS</b> (23)</summary>
-<br/>
-
-`.anticall <on/off>` · `.antidelete` · `.autoreact <on/off>` · `.autoread <on/off>` · `.autostatus <on/off>` · `.autostatus react <on/off>` · `.autotyping <on/off>` · `.bc [scope] <message>` · `.broadcast [scope] <message>` · `.checkupdate` · `.clearsession` · `.cleartmp` · `.mention <on/off>` · `.mode <public/private>` · `.pmblocker <on/off/status>` · `.pmblocker setmsg <text>` · `.setmention` · `.setpp` · `.settings` · `.sitescan <domain> [deep]` · `.sudo` · `.tostatus [text/media]` · `.update`
-
-</details>
-
-<details>
-<summary><b>💻 REPO SOURCE</b> (5)</summary>
-<br/>
-
-`.git` · `.github` · `.repo` · `.sc` · `.script`
-
-</details>
-
-<details>
-<summary><b>🎉 SOCIAL FUN</b> (19)</summary>
-<br/>
-
-`.8ball <question>` · `.character @user` · `.coin` · `.compliment @user` · `.fact` · `.flip` · `.flirt` · `.goodnight` · `.insult @user` · `.joke` · `.meme` · `.quote` · `.roast @user` · `.roseday` · `.shayari` · `.ship @user` · `.simp @user` · `.stupid @user [text]` · `.wasted @user`
-
-</details>
-
-<details>
-<summary><b>🔤 TEXT STUDIO</b> (18)</summary>
-<br/>
-
-`.1917 <text>` · `.arena <text>` · `.blackpink <text>` · `.devil <text>` · `.fire <text>` · `.glitch <text>` · `.hacker <text>` · `.ice <text>` · `.impressive <text>` · `.leaves <text>` · `.light <text>` · `.matrix <text>` · `.metallic <text>` · `.neon <text>` · `.purple <text>` · `.sand <text>` · `.snow <text>` · `.thunder <text>`
-
-</details>
-
-<details>
-<summary><b>🎓 UNIVERSITY</b> (19)</summary>
-<br/>
-
-`.antonym <word>` · `.arxiv <topic>` · `.cite <auth|yr|title|src>` · `.define <word>` · `.docfind <topic> [pdf|doc|md]` · `.essayplan <question>` · `.evidence <statement>` · `.gdrive <link> [pdf]` · `.gpa <grade:credits ...>` · `.grammar <text>` · `.outline <topic>` · `.refs [style]` · `.remind <when> <message>` · `.reminders` · `.scholar <question>` · `.synonym <word>` · `.unremind <id|all>` · `.wiki <topic>` · `.wordcount (reply)`
-
-</details>
-
-<details>
-<summary><b>🛠️ USEFUL TOOLS</b> (18)</summary>
-<br/>
-
-`.age <YYYY-MM-DD>` · `.ascii <text>` · `.base64 <text>` · `.binary <text>` · `.calc <expression>` · `.crypto <coin>` · `.currency <amt> <from> <to>` · `.earthquake` · `.gitstalk <user>` · `.hash <text>` · `.news` · `.npm <package>` · `.qr <text>` · `.short <link>` · `.shorten <link>` · `.ss <link>` · `.trt <text> <lang>` · `.weather <city>`
-
-</details>
-
-<details>
-<summary><b>🌸 WAIFU RANKS</b> (10)</summary>
-<br/>
-
-`claim` · `.harem` · `.roll` · `.waifu` · `.waifu daily` · `.waifu gift @user <id>` · `.waifu pay @user <amount>` · `.waifu sell <id>` · `.waifu view <id>` · `.wallet`
-
-</details>
-
-## 🎌 Anime engine
-
-Type a title and get its ANICADE page.
-
-<p align="center">
-<a href="https://animeani.web.app"><img src="https://img.shields.io/badge/Visit_ANICADE-e91e63?style=for-the-badge&logo=crunchyroll&logoColor=white" alt="Visit ANICADE" /></a>
-</p>
-
-```text
-.anime solo leveling
-.anime jujutsu kaisen season 2
-.anime jjk        abbreviations work too
-.anime 52299      or a MyAnimeList ID
-```
-
-## 🩺 Troubleshooting
-
-| Problem | Try this |
-|---|---|
-| `[LOAD] ... failed to load` in the console | Re-upload that file to the right folder (`commands/` or `lib/`) and restart |
-| Audio effects or photo styles fail | Check that `ffmpeg` is installed |
-| Group commands do nothing | Make the bot a group admin |
-| Bot ignores other people | Send `.mode public` |
-| Pairing fails | Check the number format, then restart for a new code |
-
-## 🔒 Privacy and responsible use
-
-- AI photo styles upload the photo to a temporary public link and send it to a third-party AI service.
-- Features such as anti-delete and view-once saving keep other people's messages. Tell your group members.
-- Run `.sitescan ... deep` only on sites you own.
-- TRESFOR-XD is not affiliated with WhatsApp. Automation can get a number restricted, so follow WhatsApp's Terms of Service and avoid spam.
-
-## 📡 Community
-
-<p align="center">
-<a href="https://chat.whatsapp.com/GA4WrOFythU6g3BFVubYM7"><img src="https://img.shields.io/badge/Support_Group-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Support Group" /></a>
-<a href="https://github.com/TresforWrld/TRESFOR-XD/issues"><img src="https://img.shields.io/badge/Report_a_Bug-d73a4a?style=for-the-badge&logo=github&logoColor=white" alt="Report a Bug" /></a>
-<a href="https://rl.katabump.fr/497e26"><img src="https://img.shields.io/badge/Katabump_Hosting-0066ff?style=for-the-badge&logo=serverfault&logoColor=white" alt="Katabump Hosting" /></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/MIT_License-ffa500?style=for-the-badge&logo=opensourceinitiative&logoColor=white" alt="MIT License" /></a>
-</p>
-
-> 💡 Suggest a command in chat with `.reqcmd <idea>`
-
-## 📜 License
-
-Released under the MIT License.
+## 📡 Join the Wrld
 
 <div align="center">
 
-### 💎 Built by Tresfor Wrld (ANICADE Tech) 💎
+<a href="https://wa.me/260762493316"><img src="https://img.shields.io/badge/WhatsApp-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="WhatsApp" /></a>
+<a href="https://t.me/tresforwrld"><img src="https://img.shields.io/badge/Telegram-0068FF?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram" /></a>
+<a href="https://www.facebook.com/tresforwrldanicade"><img src="https://img.shields.io/badge/Facebook-1877F2?style=for-the-badge&logo=facebook&logoColor=white" alt="Facebook" /></a>
 
-⭐ Star the repo if you enjoy it. It keeps the project alive.
+<a href="https://whatsapp.com/channel/0029Vb6CNNW1HspqH5TNZH0s"><img src="https://img.shields.io/badge/WhatsApp%20Channel-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="WhatsApp Channel" /></a>
+<a href="https://chat.whatsapp.com/LEnQnkp5kdi6EbGmETqDKz?mode=ac_t"><img src="https://img.shields.io/badge/Bot%20Support%20Group-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Bot Support Group" /></a>
+<a href="https://www.youtube.com/@anicade_tech"><img src="https://img.shields.io/badge/YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="YouTube" /></a>
 
 </div>
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,12,20,24&height=140&section=footer" alt="" width="100%" />
+<br/>
+
+## 📜 License
+
+Released under the **MIT License**. See the [📄 LICENSE](LICENSE) file for details.
+
+<br/>
+
+<div align="center">
+
+### 💎 Special Thanks & Respect 💎
+
+**Tresfor Wrld** for leading **TRESFOR-XD v2.0** with fresh vision, clean architecture and signature style.
+
+**⭐ Star the repo if you enjoy it. It keeps the project alive. ⭐**
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,12,20,24&height=230&section=footer&text=Made%20with%20%E2%9D%A4%EF%B8%8F%20by%20Tresfor%20Wrld%20%28ANICADE%20Tech%29&fontSize=24&fontColor=ffffff&animation=fadeIn&fontAlignY=65" alt="Footer" width="100%" />
+
+</div>
