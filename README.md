@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,12,20,24&height=230&section=header&text=TRESFOR-XD&fontSize=72&fontColor=ffffff&animation=fadeIn&fontAlignY=36&desc=v2.0%20%E2%80%A2%20Next-Gen%20WhatsApp%20Automation&descSize=20&descAlignY=58" alt="TRESFOR-XD v2.0" width="100%" />
+
 <img src="https://i.postimg.cc/Sxq2q3fP/In-Collage-20250809-114513368.jpg" alt="TRESFOR-XD v2.0" height="360" style="max-width: 100%; border-radius: 12px;" />
 
 <br/>
