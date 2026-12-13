@@ -26,13 +26,34 @@
 
 <br/><br/>
 
-**[🚀 Deploy](#-deploy-in-3-steps)** &nbsp;•&nbsp; **[⚡ Features](#-what-it-can-do)** &nbsp;•&nbsp; **[🎌 Anime](#-anime-engine)** &nbsp;•&nbsp; **[🛠 Hosting Help](#-hosting--help)** &nbsp;•&nbsp; **[📡 Contact](#-join-the-wrld)**
+<a href="#-deploy-in-3-steps"><img src="https://img.shields.io/badge/DEPLOY-050a30?style=for-the-badge&logo=rocket&logoColor=00d4ff" alt="Deploy" /></a>
+<a href="#-what-it-can-do"><img src="https://img.shields.io/badge/FEATURES-050a30?style=for-the-badge&logo=lightning&logoColor=00d4ff" alt="Features" /></a>
+<a href="#-anime-engine"><img src="https://img.shields.io/badge/ANIME-050a30?style=for-the-badge&logo=sparkles&logoColor=00d4ff" alt="Anime" /></a>
+<a href="#-hosting--help"><img src="https://img.shields.io/badge/HOSTING%20HELP-050a30?style=for-the-badge&logo=lifebuoy&logoColor=00d4ff" alt="Hosting Help" /></a>
+<a href="#-join-the-wrld"><img src="https://img.shields.io/badge/CONTACT-050a30?style=for-the-badge&logo=satellite&logoColor=00d4ff" alt="Contact" /></a>
 
 </div>
 
 <br/>
 
-## 👁️ What is TRESFOR-XD?
+<svg width="100%" height="36" viewBox="0 0 800 36" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="neonNavy1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#050a30" />
+      <stop offset="50%" stop-color="#00d4ff" />
+      <stop offset="100%" stop-color="#050a30" />
+    </linearGradient>
+  </defs>
+  <line x1="20" y1="12" x2="780" y2="12" stroke="url(#neonNavy1)" stroke-width="3" />
+  <circle cx="90" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="1;0.2;1" dur="1.2s" repeatCount="indefinite" /></circle>
+  <circle cx="210" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.4s" repeatCount="indefinite" /></circle>
+  <circle cx="330" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="1;0.25;1" dur="1.1s" repeatCount="indefinite" /></circle>
+  <circle cx="450" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.5s" repeatCount="indefinite" /></circle>
+  <circle cx="570" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="1;0.2;1" dur="1.3s" repeatCount="indefinite" /></circle>
+  <circle cx="690" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.6s" repeatCount="indefinite" /></circle>
+</svg>
+
+## 🎄 What is TRESFOR-XD?
 
 > **A multi-device WhatsApp bot with <!-- CMD_TEXT_START -->300+<!-- CMD_TEXT_END --> commands** for media downloading, group moderation, AI tools and interactive utilities.
 > **v2.0** is the polished rebuild: cleaner banner styling, safer media delivery, reliable `@lid` + `@s.whatsapp.net` owner/sudo/admin matching, smoother error recovery and far more reliable commands.
@@ -42,30 +63,81 @@
 <td align="center" width="25%"><h3>🎵</h3><b>Music & Media</b><br/><sub>Search, preview and download audio, voice notes, view-once media and social clips</sub></td>
 <td align="center" width="25%"><h3>🛡️</h3><b>Protection</b><br/><sub>Anti-link, anti-call, anti-delete, anti-badword and full group admin controls</sub></td>
 <td align="center" width="25%"><h3>🤖</h3><b>AI & Utilities</b><br/><sub>Smart tools, custom automation and interactive commands for every chat</sub></td>
-<td align="center" width="25%"><h3>🎌</h3><b>Anime</b><br/><sub>Real ANICADE links, stickers, GIFs and quotes</sub></td>
+<td align="center" width="25%"><h3>❄️</h3><b>Anime</b><br/><sub>Real ANICADE links, stickers, GIFs and quotes</sub></td>
 </tr>
 </table>
 
 <br/>
 
+<svg width="100%" height="36" viewBox="0 0 800 36" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="neonNavy2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#050a30" />
+      <stop offset="50%" stop-color="#00d4ff" />
+      <stop offset="100%" stop-color="#050a30" />
+    </linearGradient>
+  </defs>
+  <line x1="20" y1="12" x2="780" y2="12" stroke="url(#neonNavy2)" stroke-width="3" />
+  <circle cx="120" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="1;0.2;1" dur="1.5s" repeatCount="indefinite" /></circle>
+  <circle cx="240" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.2s" repeatCount="indefinite" /></circle>
+  <circle cx="360" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="1;0.25;1" dur="1.4s" repeatCount="indefinite" /></circle>
+  <circle cx="480" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.1s" repeatCount="indefinite" /></circle>
+  <circle cx="600" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite" /></circle>
+  <circle cx="720" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.3s" repeatCount="indefinite" /></circle>
+</svg>
+
 ## ⚡ What it can do
 
 | | Feature | Details |
 |---|---|---|
-| 🆕 | **v2.0 Upgrade** | Refreshed banner formatting, safer media/audio handling, smoother error recovery across core commands |
+| 🎄 | **v2.0 Upgrade** | Refreshed banner formatting, safer media/audio handling, smoother error recovery across core commands |
 | 💬 | **Multi-Device** | Powered by `@whiskeysockets/baileys` with pairing code, session persistence and `@lid` JID support |
 | 🔄 | **No-Console Updates** | Push updates directly without opening or touching the hosting console |
 | 🎵 | **Music & Media Tools** | Search, preview and download audio, voice notes, view-once media and social media clips |
 | 🛡️ | **Moderation** | Anti-link, anti-call, anti-delete, anti-badword, owner/sudo access and group admin controls |
-| 🎌 | **Anime Engine** | Look up any anime and get its ANICADE watch link instantly |
+| ❄️ | **Anime Engine** | Look up any anime and get its ANICADE watch link instantly |
 
 <br/>
 
-## 🎌 Anime Engine
+<svg width="100%" height="36" viewBox="0 0 800 36" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="neonNavy3" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#050a30" />
+      <stop offset="50%" stop-color="#00d4ff" />
+      <stop offset="100%" stop-color="#050a30" />
+    </linearGradient>
+  </defs>
+  <line x1="20" y1="12" x2="780" y2="12" stroke="url(#neonNavy3)" stroke-width="3" />
+  <circle cx="90" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="1;0.2;1" dur="1.3s" repeatCount="indefinite" /></circle>
+  <circle cx="210" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.5s" repeatCount="indefinite" /></circle>
+  <circle cx="330" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="1;0.25;1" dur="1.2s" repeatCount="indefinite" /></circle>
+  <circle cx="450" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.4s" repeatCount="indefinite" /></circle>
+  <circle cx="570" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="1;0.2;1" dur="1.1s" repeatCount="indefinite" /></circle>
+  <circle cx="690" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.6s" repeatCount="indefinite" /></circle>
+</svg>
 
-Instant anime lookup with direct links to **[🎌 ANICADE](https://animeani.web.app)** plus anime stickers, GIFs and quotes.
+## 🎄 Anime Engine
+
+Instant anime lookup with direct links to <a href="https://animeani.web.app"><img src="https://img.shields.io/badge/ANICADE-050a30?style=for-the-badge&logo=play&logoColor=00d4ff" alt="ANICADE" /></a> plus anime stickers, GIFs and quotes.
 
 <br/>
+
+<svg width="100%" height="36" viewBox="0 0 800 36" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="neonNavy4" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#050a30" />
+      <stop offset="50%" stop-color="#00d4ff" />
+      <stop offset="100%" stop-color="#050a30" />
+    </linearGradient>
+  </defs>
+  <line x1="20" y1="12" x2="780" y2="12" stroke="url(#neonNavy4)" stroke-width="3" />
+  <circle cx="120" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="1;0.2;1" dur="1.4s" repeatCount="indefinite" /></circle>
+  <circle cx="240" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.1s" repeatCount="indefinite" /></circle>
+  <circle cx="360" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="1;0.25;1" dur="1.5s" repeatCount="indefinite" /></circle>
+  <circle cx="480" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.3s" repeatCount="indefinite" /></circle>
+  <circle cx="600" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="1;0.2;1" dur="1.2s" repeatCount="indefinite" /></circle>
+  <circle cx="720" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.6s" repeatCount="indefinite" /></circle>
+</svg>
 
 ## 🚀 Deploy in 3 steps
 
@@ -113,7 +185,7 @@ No external pairing site needed.
 </table>
 
 <details>
-<summary><b>📋 Step-by-step pairing guide</b></summary>
+<summary><b>🎄 Step-by-step pairing guide</b></summary>
 
 <br/>
 
@@ -121,11 +193,28 @@ No external pairing site needed.
 2. Enter your WhatsApp number in international format when prompted.
 3. Copy the pairing code shown in the terminal.
 4. In WhatsApp open **Linked Devices → Link with phone number** and enter the code.
-5. Wait for the connection message. You're live. 🎉
+5. Wait for the connection message. You're live. ❄️
 
 </details>
 
 <br/>
+
+<svg width="100%" height="36" viewBox="0 0 800 36" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="neonNavy5" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#050a30" />
+      <stop offset="50%" stop-color="#00d4ff" />
+      <stop offset="100%" stop-color="#050a30" />
+    </linearGradient>
+  </defs>
+  <line x1="20" y1="12" x2="780" y2="12" stroke="url(#neonNavy5)" stroke-width="3" />
+  <circle cx="90" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite" /></circle>
+  <circle cx="210" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.3s" repeatCount="indefinite" /></circle>
+  <circle cx="330" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="1;0.25;1" dur="1.5s" repeatCount="indefinite" /></circle>
+  <circle cx="450" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.2s" repeatCount="indefinite" /></circle>
+  <circle cx="570" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="1;0.2;1" dur="1.4s" repeatCount="indefinite" /></circle>
+  <circle cx="690" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.1s" repeatCount="indefinite" /></circle>
+</svg>
 
 ## 🛠 Hosting & Help
 
@@ -146,6 +235,23 @@ Stuck? Watch the walkthrough or join the channel.
 
 <br/>
 
+<svg width="100%" height="36" viewBox="0 0 800 36" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="neonNavy6" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#050a30" />
+      <stop offset="50%" stop-color="#00d4ff" />
+      <stop offset="100%" stop-color="#050a30" />
+    </linearGradient>
+  </defs>
+  <line x1="20" y1="12" x2="780" y2="12" stroke="url(#neonNavy6)" stroke-width="3" />
+  <circle cx="120" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="1;0.2;1" dur="1.2s" repeatCount="indefinite" /></circle>
+  <circle cx="240" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.5s" repeatCount="indefinite" /></circle>
+  <circle cx="360" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="1;0.25;1" dur="1.3s" repeatCount="indefinite" /></circle>
+  <circle cx="480" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.6s" repeatCount="indefinite" /></circle>
+  <circle cx="600" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="1;0.2;1" dur="1.1s" repeatCount="indefinite" /></circle>
+  <circle cx="720" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.4s" repeatCount="indefinite" /></circle>
+</svg>
+
 ## 📡 Join the Wrld
 
 <div align="center">
@@ -164,15 +270,30 @@ Stuck? Watch the walkthrough or join the channel.
 
 ## 📜 License
 
-Released under the **MIT License**. See the [📄 LICENSE](LICENSE) file for details.
+Released under the **MIT License**. See the <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-050a30?style=for-the-badge&logo=scale&logoColor=00d4ff" alt="LICENSE" /></a> file for details.
 
 <br/>
 
 <div align="center">
 
-### 💎 Special Thanks & Respect 💎
+<svg width="100%" height="36" viewBox="0 0 800 36" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="neonNavy7" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#050a30" />
+      <stop offset="50%" stop-color="#00d4ff" />
+      <stop offset="100%" stop-color="#050a30" />
+    </linearGradient>
+  </defs>
+  <line x1="20" y1="12" x2="780" y2="12" stroke="url(#neonNavy7)" stroke-width="3" />
+  <circle cx="90" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="1;0.2;1" dur="1.4s" repeatCount="indefinite" /></circle>
+  <circle cx="210" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.1s" repeatCount="indefinite" /></circle>
+  <circle cx="330" cy="24" r="5" fill="#ffd700"><animate attributeName="opacity" values="1;0.25;1" dur="1.5s" repeatCount="indefinite" /></circle>
+  <circle cx="450" cy="24" r="5" fill="#00d4ff"><animate attributeName="opacity" values="0.3;1;0.3" dur="1.3s" repeatCount="indefinite" /></circle>
+  <circle cx="570" cy="24" r="5" fill="#ff2a55"><animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite" /></circle>
+  <circle cx="690" cy="24" r="5" fill="#25d366"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.2s" repeatCount="indefinite" /></circle>
+</svg>
 
-**Tresfor Wrld** for leading **TRESFOR-XD v2.0** with fresh vision, clean architecture and signature style.
+### 🎄 Merry Christmas & Happy Holidays ❄️
 
 **⭐ Star the repo if you enjoy it. It keeps the project alive. ⭐**
 
