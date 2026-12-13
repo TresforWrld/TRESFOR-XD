@@ -5,9 +5,10 @@
  * Description : Core WhatsApp message router, command dispatcher, group event
  *               handler, status updater, status saver, broadcast, silent join
  *               history, muted strike removal, anime wallpaper, anime index,
- *               random anime rec, command hourglass auto-react, mini-bot
- *               dispatch, temp guard, always-on moderation guards, sudo
- *               antidelete reports, and .cmdguide command.
+ *               random anime rec, command hourglass auto-react, channel
+ *               auto-react, mini-bot dispatch, temp guard, always-on
+ *               moderation guards, sudo antidelete reports, and .cmdguide
+ *               command.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -163,81 +164,41 @@ const { sendTresforLinkedNotice, attachTresforLinking } = require('./lib/tresfor
 const { reactHourglass, reactCommandDone } = require('./lib/commandReact');
 const { formatCard, formatError } = require('./lib/uiFormat');
 const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
+const {
+    UNIVERSAL_NEWSLETTER_JID,
+    UNIVERSAL_NEWSLETTER_NAME,
+    UNIVERSAL_NEWSLETTER_MSG_ID,
+    MAX_BOX_LINE_WIDTH: STYLE_BOX_LINE_WIDTH,
+    CHANNEL_AUTO_REACT_EMOJIS,
+    toBoldSans,
+    toTinyCaps,
+    stripVehicleEmojis,
+    pickChannelReactionEmoji,
+    normalizeJidUser,
+    resolveMentionJid,
+    extractMentionJidsFromText,
+    buildTinyCapsFooter,
+    getUniversalNewsletterInfo,
+    attachUniversalContext,
+    replaceFlowersWithTorii,
+    compactSpacing,
+    wrapLineToWidth,
+    formatWrappedBodyLines,
+    formatUniversalText,
+    applyUniversalStyleToContent,
+    reactToChannelPostSafely,
+    installChannelAutoReact,
+    installUniversalStyle
+} = require('./lib/universalStyle');
 
 // ============================================================================
 // NEWSLETTER, UNIVERSAL UNICODE OVERRIDE & GLOBAL BOT METADATA
 // ============================================================================
-const DEFAULT_NEWSLETTER_JID = '120363426535495815@newsletter';
-const DEFAULT_NEWSLETTER_NAME = 'TRESFOR-XD • ANICADE™ TECH';
-const DEFAULT_NEWSLETTER_MSG_ID = 101;
-const MAX_BOX_LINE_WIDTH = 34;
+const DEFAULT_NEWSLETTER_JID = UNIVERSAL_NEWSLETTER_JID;
+const DEFAULT_NEWSLETTER_NAME = UNIVERSAL_NEWSLETTER_NAME;
+const DEFAULT_NEWSLETTER_MSG_ID = UNIVERSAL_NEWSLETTER_MSG_ID;
+const MAX_BOX_LINE_WIDTH = STYLE_BOX_LINE_WIDTH;
 const FLOWER_EMOJI_REGEX = /[🌸🌹🌺🌻🌷💐🌼🪷🏵️]/gu;
-const VEHICLE_EMOJI_REGEX = /[\u{1F680}-\u{1F6FF}\u{1F9BC}\u{1F9BD}\u{1F6FA}\u{1F6FC}\u{1F3CD}\u{1F3CE}\u{1F697}-\u{1F6A2}\u{26F4}\u{26F5}]/gu;
-
-const BOLD_SANS_MAP = {
-    a: '𝗮', b: '𝗯', c: '𝗰', d: '𝗱', e: '𝗲', f: '𝗳', g: '𝗴', h: '𝗵', i: '𝗶',
-    j: '𝗷', k: '𝗸', l: '𝗹', m: '𝗺', n: '𝗻', o: '𝗼', p: '𝗽', q: '𝗾', r: '𝗿',
-    s: '𝘀', t: '𝘁', u: '𝘂', v: '𝘃', w: '𝘄', x: '𝘅', y: '𝘆', z: '𝘇',
-    A: '𝗔', B: '𝗕', C: '𝗖', D: '𝗗', E: '𝗘', F: '𝗙', G: '𝗚', H: '𝗛', I: '𝗜',
-    J: '𝗝', K: '𝗞', L: '𝗟', M: '𝗠', N: '𝗡', O: '𝗢', P: '𝗣', Q: '𝗤', R: '𝗥',
-    S: '𝗦', T: '𝗧', U: '𝗨', V: '𝗩', W: '𝗪', X: '𝗫', Y: '𝗬', Z: '𝗭',
-    '0': '𝟬', '1': '𝟭', '2': '𝟮', '3': '𝟯', '4': '𝟰',
-    '5': '𝟱', '6': '𝟲', '7': '𝟳', '8': '𝟴', '9': '𝟵'
-};
-
-const SMALL_CAPS_MAP = {
-    a: 'ᴀ', b: 'ʙ', c: 'ᴄ', d: 'ᴅ', e: 'ᴇ', f: 'ꜰ', g: 'ɢ', h: 'ʜ', i: 'ɪ',
-    j: 'ᴊ', k: 'ᴋ', l: 'ʟ', m: 'ᴍ', n: 'ɴ', o: 'ᴏ', p: 'ᴘ', q: 'ǫ', r: 'ʀ',
-    s: 'ꜱ', t: 'ᴛ', u: 'ᴜ', v: 'ᴠ', w: 'ᴡ', x: 'x', y: 'ʏ', z: 'ᴢ',
-    A: 'ᴀ', B: 'ʙ', C: 'ᴄ', D: 'ᴅ', E: 'ᴇ', F: 'ꜰ', G: 'ɢ', H: 'ʜ', I: 'ɪ',
-    J: 'ᴊ', K: 'ᴋ', L: 'ʟ', M: 'ᴍ', N: 'ɴ', O: 'ᴏ', P: 'ᴘ', Q: 'ǫ', R: 'ʀ',
-    S: 'ꜱ', T: 'ᴛ', U: 'ᴜ', V: 'ᴠ', W: 'ᴡ', X: 'x', Y: 'ʏ', Z: 'ᴢ'
-};
-
-function toBoldSans(text = '') {
-    return String(text ?? '')
-        .split('')
-        .map((ch) => BOLD_SANS_MAP[ch] || ch)
-        .join('');
-}
-
-function toTinyCaps(text = '') {
-    return String(text ?? '')
-        .split('')
-        .map((ch) => SMALL_CAPS_MAP[ch] || ch)
-        .join('');
-}
-
-function stripVehicleEmojis(str = '') {
-    return String(str ?? '')
-        .replace(VEHICLE_EMOJI_REGEX, '')
-        .replace(/[ \t]{2,}/g, ' ');
-}
-
-function buildTinyCapsFooter(brandName = 'TRESFOR-XD') {
-    const cleanBrand = stripVehicleEmojis(brandName).trim() || 'TRESFOR-XD';
-    return `> *© ${toTinyCaps(`powered by ${cleanBrand}`)}*`;
-}
-
-function normalizeJidUser(jid) {
-    const rawPart = String(jid || '').split('@')[0].split(':')[0];
-    const digits = rawPart.replace(/\D/g, '');
-    return digits || rawPart;
-}
-
-function resolveMentionJid(rawJidOrPhone = '') {
-    const str = String(rawJidOrPhone || '').trim();
-    if (!str) return null;
-    if (str.includes('@')) return str;
-    const digits = str.replace(/\D/g, '');
-    return digits ? `${digits}@s.whatsapp.net` : null;
-}
-
-function extractMentionJidsFromText(text = '') {
-    if (!text || typeof text !== 'string') return [];
-    const matches = [...text.matchAll(/@(\d{5,16})\b/g)];
-    return [...new Set(matches.map((m) => `${m[1]}@s.whatsapp.net`))];
-}
 
 function getSenderIdentity(meta = {}, message = null) {
     const rawCandidate =
@@ -276,12 +237,13 @@ global.newsletterName = stripVehicleEmojis(
 global.newsletterServerMessageId = Number(settings.newsletterServerMessageId || process.env.NEWSLETTER_MSG_ID || DEFAULT_NEWSLETTER_MSG_ID);
 
 function getActiveNewsletterInfo() {
+    const base = getUniversalNewsletterInfo();
     return {
-        newsletterJid: DEFAULT_NEWSLETTER_JID,
+        newsletterJid: DEFAULT_NEWSLETTER_JID || base.newsletterJid,
         newsletterName: stripVehicleEmojis(
-            String(settings.newsletterName || process.env.NEWSLETTER_NAME || global.newsletterName || DEFAULT_NEWSLETTER_NAME)
+            String(settings.newsletterName || process.env.NEWSLETTER_NAME || global.newsletterName || base.newsletterName || DEFAULT_NEWSLETTER_NAME)
         ).trim(),
-        serverMessageId: Number(settings.newsletterServerMessageId || process.env.NEWSLETTER_MSG_ID || global.newsletterServerMessageId || DEFAULT_NEWSLETTER_MSG_ID)
+        serverMessageId: Number(settings.newsletterServerMessageId || process.env.NEWSLETTER_MSG_ID || global.newsletterServerMessageId || base.serverMessageId || DEFAULT_NEWSLETTER_MSG_ID)
     };
 }
 
@@ -314,74 +276,12 @@ function stripOldUnicodeDecorations(str = '') {
 }
 
 function wrapBoxLine(line = '', maxWidth = MAX_BOX_LINE_WIDTH) {
-    const clean = stripVehicleEmojis(line).replace(/\s+/g, ' ').trim();
-    if (!clean) return [];
-    if (clean.length <= maxWidth) return [clean];
-
-    const words = clean.split(' ');
-    const lines = [];
-    let current = '';
-
-    for (const word of words) {
-        if (word.length > maxWidth) {
-            if (current) {
-                lines.push(current);
-                current = '';
-            }
-            for (let i = 0; i < word.length; i += maxWidth) {
-                lines.push(word.slice(i, i + maxWidth));
-            }
-            continue;
-        }
-        const candidate = current ? `${current} ${word}` : word;
-        if (candidate.length <= maxWidth) {
-            current = candidate;
-        } else {
-            if (current) lines.push(current);
-            current = word;
-        }
-    }
-    if (current) lines.push(current);
-    return lines;
+    return wrapLineToWidth(line, maxWidth);
 }
 
 function buildWrappedBody(cleaned, isAnime) {
-    let normalized = stripVehicleEmojis(cleaned).replace(/\r\n/g, '\n');
-    if (isAnime) {
-        normalized = normalized.replace(FLOWER_EMOJI_REGEX, '⛩').replace(/\n{2,}/g, '\n');
-    } else {
-        normalized = normalized.replace(/\n{3,}/g, '\n\n');
-    }
-
-    const lines = [];
-    for (const rawLine of normalized.split('\n')) {
-        const trimmed = rawLine.trim();
-        if (!trimmed) {
-            if (!isAnime && lines.length > 0 && lines[lines.length - 1] !== '┃') {
-                lines.push('┃');
-            }
-            continue;
-        }
-        if (/^[┣┗╭╰]/.test(trimmed)) {
-            const wrappedSub = wrapBoxLine(trimmed, MAX_BOX_LINE_WIDTH + 4);
-            wrappedSub.forEach((seg, idx) => {
-                lines.push(`┃ ${idx === 0 ? seg : `  ${seg}`}`.trimEnd());
-            });
-            continue;
-        }
-        const bulletMatch = trimmed.match(/^(?:[-*•✩]|┣\s*❏)\s+(.*)$/);
-        const prefix = bulletMatch ? '┣ ❏ ' : '';
-        const indent = bulletMatch ? '     ' : '  ';
-        const wrapped = wrapBoxLine(bulletMatch ? bulletMatch[1] : trimmed, Math.max(20, MAX_BOX_LINE_WIDTH - prefix.length));
-        wrapped.forEach((seg, idx) => {
-            lines.push(`┃ ${idx === 0 ? prefix : indent}${seg}`.trimEnd());
-        });
-    }
-
-    while (lines.length > 0 && lines[lines.length - 1] === '┃') {
-        lines.pop();
-    }
-    return lines;
+    const compacted = compactSpacing(cleaned, isAnime);
+    return formatWrappedBodyLines(compacted, MAX_BOX_LINE_WIDTH);
 }
 
 function applyNewUnicodeOverride(rawText = '', meta = {}) {
@@ -419,7 +319,7 @@ function applyNewUnicodeOverride(rawText = '', meta = {}) {
         updatedExisting = injectRealUser(updatedExisting);
         updatedExisting = stripVehicleEmojis(updatedExisting);
         if (animeMode) {
-            updatedExisting = updatedExisting.replace(FLOWER_EMOJI_REGEX, '⛩');
+            updatedExisting = replaceFlowersWithTorii(updatedExisting);
         }
         if (!updatedExisting.includes('> *©')) {
             return `${updatedExisting}\n\n${footer}`;
@@ -450,6 +350,13 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
     if (meta && Object.keys(meta).length > 0) {
         sock.__tresforStyleMeta = { ...(sock.__tresforStyleMeta || {}), ...meta };
     }
+
+    try {
+        installChannelAutoReact(sock, {
+            targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
+        });
+    } catch (_) {}
+
     if (wrappedSockets.has(sock)) return;
     wrappedSockets.add(sock);
 
@@ -515,7 +422,7 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
 }
 
 // ============================================================================
-// CHANNEL / NEWSLETTER AUTO-FOLLOW HELPER
+// CHANNEL / NEWSLETTER AUTO-FOLLOW & AUTO-REACT HELPERS
 // ============================================================================
 const followedSockets = new WeakSet();
 
@@ -534,7 +441,14 @@ async function followChannelSafely(sock, newsletterJid) {
 }
 
 function triggerAutoFollowForSocket(sock) {
-    if (!sock || followedSockets.has(sock)) return;
+    if (!sock) return;
+    try {
+        installChannelAutoReact(sock, {
+            targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
+        });
+    } catch (_) {}
+
+    if (followedSockets.has(sock)) return;
     followedSockets.add(sock);
     const newsletterJid = getActiveNewsletterInfo().newsletterJid;
     if (!newsletterJid) return;
@@ -1159,6 +1073,12 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
     for (const m of batch) {
         if (!m?.message) continue;
+        if (m.key?.remoteJid?.endsWith('@newsletter')) {
+            await reactToChannelPostSafely(sock, m, {
+                targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
+            }).catch(() => {});
+            continue;
+        }
         cacheViewOnce(m, sock).catch((err) => {
             console.error('[VIEWONCE] cache error:', err?.message || err);
         });
@@ -1196,6 +1116,21 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         chatId = message.key.remoteJid;
         if (!chatId) return;
+
+        try {
+            installChannelAutoReact(sock, {
+                targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
+            });
+        } catch (_) {}
+
+        if (chatId.endsWith('@newsletter')) {
+            try {
+                await reactToChannelPostSafely(sock, message, {
+                    targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
+                });
+            } catch (_) {}
+            return;
+        }
 
         const senderId = message.key.participant || message.key.remoteJid;
         const earlyCmd = extractCommandText(message);
@@ -3002,5 +2937,7 @@ module.exports = {
     attachTresforLinking,
     attachMiniBotRouter,
     startReminderScheduler,
-    followChannelSafely
+    followChannelSafely,
+    reactToChannelPostSafely,
+    installChannelAutoReact
 };
