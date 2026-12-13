@@ -50,10 +50,10 @@ let miniSessionsRestored = false;
 let isReconnecting = false;
 
 function getBrandTitle() {
-    return global.botname || settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
+    return global.botname || settings?.botName || '𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗';
 }
 
-function formatIndexBanner(lines, headerTag = '⚡ 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃') {
+function formatIndexBanner(lines, headerTag = '⚡ 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗') {
     const brand = getBrandTitle();
     const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
     return `
