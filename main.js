@@ -4,11 +4,11 @@
  * File        : main.js
  * Description : Core WhatsApp message router, command dispatcher, group event
  *               handler, status updater, status saver, broadcast, silent join
- *               history, muted strike removal, anime wallpaper, anime index,
- *               random anime rec, command hourglass auto-react, channel
- *               auto-react, mini-bot dispatch, temp guard, always-on
- *               moderation guards, sudo antidelete reports, and .cmdguide
- *               command.
+ *               history, auto admin history share, muted strike removal, anime
+ *               wallpaper, anime index, random anime rec, command hourglass
+ *               auto-react, channel auto-react, mini-bot dispatch, temp guard,
+ *               always-on moderation guards, sudo antidelete reports, and
+ *               .cmdguide command.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -164,6 +164,7 @@ const { sendTresforLinkedNotice, attachTresforLinking } = require('./lib/tresfor
 const { reactHourglass, reactCommandDone } = require('./lib/commandReact');
 const { formatCard, formatError } = require('./lib/uiFormat');
 const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
+const { cacheGroupMessage, autoShareGroupHistoryOnJoin } = require('./lib/groupHistoryShare');
 const {
     UNIVERSAL_NEWSLETTER_JID,
     UNIVERSAL_NEWSLETTER_NAME,
@@ -344,6 +345,43 @@ function applyNewUnicodeOverride(rawText = '', meta = {}) {
 }
 
 const wrappedSockets = new WeakSet();
+const reactedChannelMsgIds = new Set();
+
+async function reactToIncomingChannelPost(sock, msg) {
+    const jid = String(msg?.key?.remoteJid || '').trim();
+    const id = String(msg?.key?.id || '').trim();
+    if (!jid.endsWith('@newsletter') || !id || !msg?.message) return;
+    if (msg.message.reactionMessage) return;
+
+    const dedupKey = `${jid}::${id}`;
+    if (reactedChannelMsgIds.has(dedupKey)) return;
+    reactedChannelMsgIds.add(dedupKey);
+    if (reactedChannelMsgIds.size > 2000) {
+        const firstKey = reactedChannelMsgIds.values().next().value;
+        reactedChannelMsgIds.delete(firstKey);
+    }
+
+    const emoji = typeof pickChannelReactionEmoji === 'function'
+        ? pickChannelReactionEmoji(msg)
+        : (Array.isArray(CHANNEL_AUTO_REACT_EMOJIS) && CHANNEL_AUTO_REACT_EMOJIS[0]) || '🔥';
+
+    try {
+        await reactToChannelPostSafely(sock, msg, {
+            targetNewsletterJid: jid,
+            emoji
+        });
+    } catch (_) {}
+
+    try {
+        const origSend = sock.__tresforOrigSendMessage || sock.sendMessage.bind(sock);
+        await origSend(jid, {
+            react: {
+                text: emoji,
+                key: msg.key
+            }
+        });
+    } catch (_) {}
+}
 
 function attachGlobalNewsletterToSocket(sock, meta = {}) {
     if (!sock || typeof sock.sendMessage !== 'function') return;
@@ -357,10 +395,24 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
         });
     } catch (_) {}
 
+    if (sock?.ev && typeof sock.ev.on === 'function' && !sock.__tresforChannelReactBound) {
+        sock.__tresforChannelReactBound = true;
+        sock.ev.on('messages.upsert', async (upsert) => {
+            const list = Array.isArray(upsert?.messages) ? upsert.messages : [];
+            for (const m of list) {
+                if (m?.key?.remoteJid?.endsWith('@newsletter')) {
+                    await reactToIncomingChannelPost(sock, m).catch(() => {});
+                }
+            }
+        });
+    }
+
     if (wrappedSockets.has(sock)) return;
     wrappedSockets.add(sock);
 
     const origSendMessage = sock.sendMessage.bind(sock);
+    sock.__tresforOrigSendMessage = origSendMessage;
+
     sock.sendMessage = async (jid, content, options = {}) => {
         const isNewsletterTarget = typeof jid === 'string' && jid.endsWith('@newsletter');
         if (content && typeof content === 'object' && !content.react && !content.delete) {
@@ -1073,10 +1125,12 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
     for (const m of batch) {
         if (!m?.message) continue;
+        if (m.key?.remoteJid?.endsWith('@g.us')) {
+            try { cacheGroupMessage(m); } catch (_) {}
+            try { recordGroupMessageForHistory(m); } catch (_) {}
+        }
         if (m.key?.remoteJid?.endsWith('@newsletter')) {
-            await reactToChannelPostSafely(sock, m, {
-                targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
-            }).catch(() => {});
+            await reactToIncomingChannelPost(sock, m).catch(() => {});
             continue;
         }
         cacheViewOnce(m, sock).catch((err) => {
@@ -1125,9 +1179,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         if (chatId.endsWith('@newsletter')) {
             try {
-                await reactToChannelPostSafely(sock, message, {
-                    targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
-                });
+                await reactToIncomingChannelPost(sock, message);
             } catch (_) {}
             return;
         }
@@ -1149,6 +1201,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         }
 
         if (chatId.endsWith('@g.us')) {
+            try { cacheGroupMessage(message); } catch (_) {}
             try { recordGroupMessageForHistory(message); } catch (_) {}
         }
 
@@ -2909,6 +2962,7 @@ async function handleGroupParticipantUpdate(sock, update) {
         if (action === 'add') {
             await groupGuard.onParticipantsUpdate?.(sock, update);
             await handleJoinEvent(sock, id, participants);
+            await autoShareGroupHistoryOnJoin(sock, id, participants);
             await sendSilentJoinHistory(sock, id, participants);
         }
 
