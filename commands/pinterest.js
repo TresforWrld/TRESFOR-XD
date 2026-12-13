@@ -2,9 +2,9 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/pinterest.js
- * Description : Fetches Pinterest images/videos/search media using Emmy API
- *               (apis.emmyhenztech.name.ng) with multi-route probing and
- *               fallback handling.
+ * Description : Fetches and sends a real Pinterest image attachment using
+ *               Emmy API (apis.emmyhenztech.name.ng) with fallback handling
+ *               so WhatsApp renders an image instead of a link preview.
  * ============================================================================ */
 
 const axios = require('axios');
@@ -33,6 +33,18 @@ function isPinterestUrl(input = '') {
     );
 }
 
+function isLikelyImageUrl(url = '') {
+    if (typeof url !== 'string') return false;
+    const clean = url.trim();
+    if (!/^https?:\/\//i.test(clean)) return false;
+    if (/\.(?:mp4|mov|webm|m3u8|mp3|wav|html|php)(?:\?|$)/i.test(clean)) return false;
+    return (
+        /pinimg\.com/i.test(clean) ||
+        /\.(?:jpg|jpeg|png|webp|gif)(?:\?|$)/i.test(clean) ||
+        /image|img|photo|thumb|avatar|pin/i.test(clean)
+    );
+}
+
 function getEmmyApiKey() {
     return String(
         process.env.EMMY_API_KEY ||
@@ -42,27 +54,21 @@ function getEmmyApiKey() {
     ).trim();
 }
 
-function extractMediaItems(payload) {
+function extractImageCandidates(payload) {
     if (!payload) return [];
 
-    const items = [];
+    const images = [];
     const seen = new Set();
 
-    const addCandidate = (url, type = 'image', title = '') => {
+    const addImage = (url, title = '') => {
         if (typeof url !== 'string') return;
         const cleanUrl = url.trim();
-        if (!/^https?:\/\//i.test(cleanUrl)) return;
+        if (!isLikelyImageUrl(cleanUrl)) return;
         if (seen.has(cleanUrl)) return;
         seen.add(cleanUrl);
-
-        const isVideo =
-            type === 'video' ||
-            /\.(?:mp4|mov|webm|m3u8)(?:\?|$)/i.test(cleanUrl) ||
-            /video/i.test(String(type));
-
-        items.push({
+        images.push({
             url: cleanUrl,
-            type: isVideo ? 'video' : 'image',
+            type: 'image',
             title: String(title || '').trim()
         });
     };
@@ -71,8 +77,8 @@ function extractMediaItems(payload) {
         if (!node) return;
 
         if (typeof node === 'string') {
-            if (/^https?:\/\//i.test(node) && /\.(?:jpg|jpeg|png|webp|gif|mp4|mov|webm)/i.test(node)) {
-                addCandidate(node, '', hintTitle);
+            if (isLikelyImageUrl(node)) {
+                addImage(node, hintTitle);
             }
             return;
         }
@@ -87,22 +93,27 @@ function extractMediaItems(payload) {
         if (typeof node === 'object') {
             const title = node.title || node.caption || node.name || node.description || hintTitle;
 
-            // Direct video fields
-            for (const key of ['video', 'video_url', 'videoUrl', 'mp4', 'download_url', 'downloadUrl', 'hd', 'sd']) {
-                if (typeof node[key] === 'string' && /^https?:\/\//i.test(node[key])) {
-                    addCandidate(node[key], 'video', title);
+            // Prioritize explicit image keys first
+            for (const key of [
+                'image',
+                'image_url',
+                'imageUrl',
+                'img',
+                'photo',
+                'original',
+                'url_orig',
+                'thumbnail',
+                'thumb',
+                'cover',
+                'preview',
+                'url'
+            ]) {
+                if (typeof node[key] === 'string' && isLikelyImageUrl(node[key])) {
+                    addImage(node[key], title);
                 }
             }
 
-            // Direct image fields
-            for (const key of ['image', 'image_url', 'imageUrl', 'img', 'thumbnail', 'thumb', 'cover', 'url']) {
-                if (typeof node[key] === 'string' && /^https?:\/\//i.test(node[key])) {
-                    addCandidate(node[key], 'image', title);
-                }
-            }
-
-            // Nested collections
-            for (const key of ['data', 'result', 'results', 'media', 'items', 'pins', 'images', 'videos']) {
+            for (const key of ['data', 'result', 'results', 'media', 'items', 'pins', 'images']) {
                 if (node[key] !== undefined) {
                     walk(node[key], title);
                 }
@@ -111,10 +122,7 @@ function extractMediaItems(payload) {
     };
 
     walk(payload);
-
-    // Prefer videos first when downloading a specific pin URL, otherwise keep order
-    items.sort((a, b) => (a.type === b.type ? 0 : a.type === 'video' ? -1 : 1));
-    return items;
+    return images;
 }
 
 async function requestJson(url, params = {}, headers = {}, timeout = 15000) {
@@ -171,10 +179,10 @@ async function fetchFromEmmyApi(queryOrUrl) {
 
             try {
                 const data = await requestJson(endpoint, params, authHeaders, 15000);
-                const parsed = extractMediaItems(data);
-                if (parsed.length > 0) {
+                const candidates = extractImageCandidates(data);
+                if (candidates.length > 0) {
                     return {
-                        items: parsed,
+                        candidates,
                         source: `Emmy API (${route})`
                     };
                 }
@@ -184,7 +192,7 @@ async function fetchFromEmmyApi(queryOrUrl) {
         }
     }
 
-    throw lastError || new Error('Emmy API returned no Pinterest media');
+    throw lastError || new Error('Emmy API returned no Pinterest images');
 }
 
 async function fetchFromFallbackApis(queryOrUrl) {
@@ -203,19 +211,16 @@ async function fetchFromFallbackApis(queryOrUrl) {
     for (const entry of fallbackEndpoints) {
         try {
             const data = await requestJson(entry.url, entry.params, {}, 12000);
-            const parsed = extractMediaItems(data);
-            if (parsed.length > 0) {
+            const candidates = extractImageCandidates(data);
+            if (candidates.length > 0) {
                 return {
-                    items: parsed,
+                    candidates,
                     source: `Fallback (${new URL(entry.url).hostname})`
                 };
             }
-        } catch (_) {
-            // Try next fallback endpoint
-        }
+        } catch (_) {}
     }
 
-    // Direct HTML meta-tag fallback for public Pinterest pin URLs
     if (isUrl) {
         try {
             const htmlRes = await axios.get(queryOrUrl, {
@@ -225,42 +230,70 @@ async function fetchFromFallbackApis(queryOrUrl) {
                 timeout: 12000
             });
             const html = String(htmlRes.data || '');
-            const videoMatch =
-                html.match(/https?:\/\/v1\.pinimg\.com\/videos\/[^\s"'<>]+\.mp4/i) ||
-                html.match(/<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i);
-            const imageMatch =
-                html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+            const ogImage = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1];
+            const pinImg = html.match(/https?:\/\/i\.pinimg\.com\/[^\s"'<>]+/i)?.[0];
 
             const scraped = [];
-            if (videoMatch) {
-                scraped.push({ url: videoMatch[1] || videoMatch[0], type: 'video', title: 'Pinterest Video' });
+            if (ogImage && isLikelyImageUrl(ogImage)) {
+                scraped.push({ url: ogImage, type: 'image', title: 'Pinterest Pin' });
             }
-            if (imageMatch?.[1]) {
-                scraped.push({ url: imageMatch[1], type: 'image', title: 'Pinterest Pin' });
+            if (pinImg && isLikelyImageUrl(pinImg) && pinImg !== ogImage) {
+                scraped.push({ url: pinImg, type: 'image', title: 'Pinterest Pin' });
             }
 
             if (scraped.length > 0) {
                 return {
-                    items: scraped,
+                    candidates: scraped,
                     source: 'Fallback (Pinterest Meta)'
                 };
             }
         } catch (_) {}
     }
 
-    throw new Error('All Pinterest providers failed');
+    throw new Error('No Pinterest image found');
 }
 
-async function downloadBuffer(mediaUrl) {
-    const res = await axios.get(mediaUrl, {
-        responseType: 'arraybuffer',
-        headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-            Referer: 'https://www.pinterest.com/'
-        },
-        timeout: 25000
-    });
-    return Buffer.from(res.data);
+function isValidImageBuffer(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 256) return false;
+    // JPEG: FF D8 FF
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+    // PNG: 89 50 4E 47
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+    // GIF: GIF87a / GIF89a
+    if (buf.subarray(0, 6).toString('ascii').startsWith('GIF8')) return true;
+    // WEBP: RIFF....WEBP
+    if (
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+        return true;
+    }
+    return false;
+}
+
+async function downloadValidImage(candidates = []) {
+    for (const item of candidates.slice(0, 6)) {
+        try {
+            const res = await axios.get(item.url, {
+                responseType: 'arraybuffer',
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                    Referer: 'https://www.pinterest.com/',
+                    Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+                },
+                timeout: 20000
+            });
+            const contentType = String(res.headers?.['content-type'] || '').toLowerCase();
+            const buffer = Buffer.from(res.data);
+
+            if (contentType.startsWith('image/') || isValidImageBuffer(buffer)) {
+                return { buffer, item };
+            }
+        } catch (_) {
+            // Try next image candidate
+        }
+    }
+    throw new Error('Could not download a valid image buffer');
 }
 
 async function pinterestCommand(sock, chatId, message, args = []) {
@@ -277,10 +310,10 @@ async function pinterestCommand(sock, chatId, message, args = []) {
             chatId,
             {
                 text: [
-                    'PINTEREST MEDIA',
-                    `┣ ❏ Usage: ${prefix}pin <pinterest url or search>`,
-                    `┣ ❏ Example: ${prefix}pin anime aesthetic wallpaper`,
-                    `┣ ❏ Example: ${prefix}pin https://pin.it/xxxxxx`
+                    'PINTEREST IMAGE',
+                    `┣ ❏ Usage   : ${prefix}pin <query or pin link>`,
+                    `┣ ❏ Example : ${prefix}pin cyberpunk anime`,
+                    `┣ ❏ Example : ${prefix}pin https://pin.it/xxxxxx`
                 ].join('\n'),
                 ...channelInfo
             },
@@ -289,61 +322,43 @@ async function pinterestCommand(sock, chatId, message, args = []) {
     }
 
     try {
-        let result;
+        let fetched;
         try {
-            result = await fetchFromEmmyApi(query);
+            fetched = await fetchFromEmmyApi(query);
         } catch (emmyErr) {
-            console.warn('[PINTEREST] Emmy API fallback triggered:', emmyErr?.message || emmyErr);
-            result = await fetchFromFallbackApis(query);
+            console.warn('[PINTEREST] Emmy API fallback:', emmyErr?.message || emmyErr);
+            fetched = await fetchFromFallbackApis(query);
         }
 
-        const chosen = result.items[0];
-        if (!chosen?.url) {
-            throw new Error('No downloadable media URL found');
-        }
+        const { buffer, item } = await downloadValidImage(fetched.candidates);
 
-        const buffer = await downloadBuffer(chosen.url);
         const captionLines = [
-            'PINTEREST RESULT',
-            `┣ ❏ Query  : ${query}`,
-            `┣ ❏ Type   : ${chosen.type.toUpperCase()}`,
-            `┣ ❏ Source : ${result.source}`
+            'PINTEREST IMAGE',
+            `┣ ❏ Query  : ${query.slice(0, 50)}`,
+            `┣ ❏ Source : ${fetched.source}`
         ];
-        if (chosen.title) {
-            captionLines.push(`┣ ❏ Title  : ${chosen.title.slice(0, 80)}`);
+        if (item.title) {
+            captionLines.push(`┣ ❏ Title  : ${item.title.slice(0, 60)}`);
         }
 
-        if (chosen.type === 'video') {
-            await sock.sendMessage(
-                chatId,
-                {
-                    video: buffer,
-                    mimetype: 'video/mp4',
-                    caption: captionLines.join('\n'),
-                    ...channelInfo
-                },
-                { quoted: message }
-            );
-        } else {
-            await sock.sendMessage(
-                chatId,
-                {
-                    image: buffer,
-                    caption: captionLines.join('\n'),
-                    ...channelInfo
-                },
-                { quoted: message }
-            );
-        }
+        await sock.sendMessage(
+            chatId,
+            {
+                image: buffer,
+                caption: captionLines.join('\n'),
+                ...channelInfo
+            },
+            { quoted: message }
+        );
     } catch (error) {
-        console.error('[PINTEREST] Error:', error?.message || error);
+        console.error('[PINTEREST] Image fetch failed:', error?.message || error);
         await sock.sendMessage(
             chatId,
             {
                 text: [
-                    'PINTEREST ERROR',
-                    `┣ ❏ Query  : ${query}`,
-                    `┣ ❏ Reason : Could not fetch Pinterest media right now.`
+                    'PINTEREST IMAGE',
+                    `┣ ❏ Query  : ${query.slice(0, 50)}`,
+                    `┣ ❏ Status : No image could be loaded right now.`
                 ].join('\n'),
                 ...channelInfo
             },
