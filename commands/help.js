@@ -219,6 +219,8 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}video <song name>` },
                 { cmd: `${prefix}instagram <link>` },
                 { cmd: `${prefix}facebook <link>` },
+                { cmd: `${prefix}pin <link>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}pinterest <link>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}tiktok <link>` },
                 { cmd: `${prefix}ytmp4 <link>` }
             ]
