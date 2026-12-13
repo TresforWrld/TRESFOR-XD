@@ -1233,9 +1233,65 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             console.warn('[PERM] Owner/sudo check warning:', permErr?.message || permErr);
         }
 
+        let cachedGroupAdminStatus = null;
+        async function getCachedGroupAdminStatus() {
+            if (cachedGroupAdminStatus) return cachedGroupAdminStatus;
+
+            let resolvedSenderAdmin = false;
+            let resolvedBotAdmin = false;
+
+            try {
+                const raw = await isAdmin(sock, chatId, senderId);
+                resolvedSenderAdmin = Boolean(raw?.isSenderAdmin);
+                resolvedBotAdmin = Boolean(raw?.isBotAdmin);
+            } catch (_) {}
+
+            if ((!resolvedSenderAdmin || !resolvedBotAdmin) && isGroup && typeof sock?.groupMetadata === 'function') {
+                try {
+                    const meta = await sock.groupMetadata(chatId);
+                    const participants = Array.isArray(meta?.participants) ? meta.participants : [];
+                    const senderNum = normalizeJidUser(senderId);
+                    const botNums = new Set(
+                        [sock?.user?.id, sock?.user?.lid]
+                            .map((j) => normalizeJidUser(j))
+                            .filter(Boolean)
+                    );
+
+                    for (const p of participants) {
+                        const isAdminRole = p?.admin === 'admin' || p?.admin === 'superadmin' || Boolean(p?.admin);
+                        if (!isAdminRole) continue;
+                        const pNums = [p?.id, p?.jid, p?.lid]
+                            .map((j) => normalizeJidUser(j))
+                            .filter(Boolean);
+                        if (senderNum && pNums.includes(senderNum)) {
+                            resolvedSenderAdmin = true;
+                        }
+                        if (pNums.some((num) => botNums.has(num))) {
+                            resolvedBotAdmin = true;
+                        }
+                    }
+                } catch (_) {}
+            }
+
+            cachedGroupAdminStatus = {
+                isSenderAdmin: resolvedSenderAdmin,
+                isBotAdmin: resolvedBotAdmin
+            };
+            return cachedGroupAdminStatus;
+        }
+
+        async function isGroupAdminException() {
+            if (message?.key?.fromMe || senderIsOwnerOrSudo) return true;
+            if (!isGroup) return false;
+            const status = await getCachedGroupAdminStatus();
+            return Boolean(status?.isSenderAdmin);
+        }
+
         const msgKeys = message.message;
         if (isGroup && !msgKeys.reactionMessage && !msgKeys.protocolMessage && !msgKeys.pollUpdateMessage) {
-            if (await groupGuard.runGuards?.(sock, message)) return;
+            if (!(await isGroupAdminException())) {
+                if (await groupGuard.runGuards?.(sock, message)) return;
+            }
         }
 
         if (message.message?.buttonsResponseMessage) {
@@ -1389,64 +1445,65 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             try { incrementMessageCount(chatId, senderId); } catch (_) {}
         }
 
-        let cachedGroupAdminStatus = null;
-        async function getCachedGroupAdminStatus() {
-            if (cachedGroupAdminStatus) return cachedGroupAdminStatus;
-            try {
-                cachedGroupAdminStatus = await isAdmin(sock, chatId, senderId);
-            } catch (_) {
-                cachedGroupAdminStatus = { isSenderAdmin: false, isBotAdmin: false };
-            }
-            return cachedGroupAdminStatus;
-        }
-
         if (isGroup) {
-            try {
-                const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
-                if (wasTimedOut) {
-                    await enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimedOut);
-                    return;
-                }
-            } catch (_) {}
+            const adminExempt = await isGroupAdminException();
 
-            try {
-                const guardAdminStatus = await getCachedGroupAdminStatus();
-                const blockedChannelForward = await handleAntiChannelForward(
-                    sock,
-                    chatId,
-                    message,
-                    senderId,
-                    guardAdminStatus.isSenderAdmin,
-                    guardAdminStatus.isBotAdmin
-                );
-                if (blockedChannelForward) return;
-            } catch (_) {}
+            if (!adminExempt) {
+                try {
+                    const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
+                    if (wasTimedOut) {
+                        await enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimedOut);
+                        return;
+                    }
+                } catch (_) {}
 
-            try {
-                const mentionAdminStatus = await getCachedGroupAdminStatus();
-                const blockedGroupMention = await handleAntiGroupMention(
-                    sock,
-                    chatId,
-                    message,
-                    senderId,
-                    mentionAdminStatus.isSenderAdmin,
-                    mentionAdminStatus.isBotAdmin
-                );
-                if (blockedGroupMention) return;
-            } catch (_) {}
+                try {
+                    const guardAdminStatus = await getCachedGroupAdminStatus();
+                    const blockedChannelForward = await handleAntiChannelForward(
+                        sock,
+                        chatId,
+                        message,
+                        senderId,
+                        false,
+                        guardAdminStatus.isBotAdmin
+                    );
+                    if (blockedChannelForward) return;
+                } catch (_) {}
 
-            try {
-                if (isAlwaysOnAntilinkEnabled(chatId)) {
-                    const linkAdminStatus = await getCachedGroupAdminStatus();
-                    await handleLinkDetection(sock, chatId, message, rawText || userMessage, senderId, linkAdminStatus.isSenderAdmin, linkAdminStatus.isBotAdmin);
-                }
-            } catch (_) {}
+                try {
+                    const mentionAdminStatus = await getCachedGroupAdminStatus();
+                    const blockedGroupMention = await handleAntiGroupMention(
+                        sock,
+                        chatId,
+                        message,
+                        senderId,
+                        false,
+                        mentionAdminStatus.isBotAdmin
+                    );
+                    if (blockedGroupMention) return;
+                } catch (_) {}
 
-            try {
-                if (userMessage) {
-                    await handleBadwordDetection(sock, chatId, message, userMessage, senderId);
-                }
-            } catch (_) {}
+                try {
+                    if (isAlwaysOnAntilinkEnabled(chatId)) {
+                        const linkAdminStatus = await getCachedGroupAdminStatus();
+                        await handleLinkDetection(
+                            sock,
+                            chatId,
+                            message,
+                            rawText || userMessage,
+                            senderId,
+                            false,
+                            linkAdminStatus.isBotAdmin
+                        );
+                    }
+                } catch (_) {}
+
+                try {
+                    if (userMessage) {
+                        await handleBadwordDetection(sock, chatId, message, userMessage, senderId);
+                    }
+                } catch (_) {}
+            }
         }
 
         if (!isGroup && !message.key.fromMe && !senderIsSudo) {
