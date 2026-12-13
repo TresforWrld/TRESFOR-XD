@@ -5,7 +5,8 @@
  * Description : Searches YouTube (including full song & lyrics videos) and
  *               downloads MP4 video using a multi-provider fallback. Validates
  *               and normalizes video streams with ffmpeg so WhatsApp plays them
- *               reliably instead of showing a playback error.
+ *               reliably instead of showing a playback error, with thumbnail
+ *               support on found videos.
  *
  * Optional env vars (set in the Katabump panel):
  *   COBALT_API_URL      - your own / a keyed Cobalt instance (default: api.cobalt.tools)
@@ -95,6 +96,39 @@ function describeError(err) {
 function extractVideoId(url) {
     const m = String(url).match(/(?:youtu\.be\/|v=|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/);
     return m ? m[1] : null;
+}
+
+function resolveThumbnailUrl(videoMeta, targetUrl) {
+    if (videoMeta?.thumbnail && /^https?:\/\//i.test(String(videoMeta.thumbnail))) {
+        return String(videoMeta.thumbnail).trim();
+    }
+    const id = videoMeta?.videoId || extractVideoId(targetUrl);
+    if (id) {
+        return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+    }
+    return '';
+}
+
+async function fetchThumbnailBuffer(thumbUrl) {
+    if (!thumbUrl) return null;
+    try {
+        const res = await axios.get(thumbUrl, {
+            responseType: 'arraybuffer',
+            timeout: 15000,
+            maxContentLength: 8 * 1024 * 1024,
+            maxBodyLength: 8 * 1024 * 1024,
+            headers: { 'User-Agent': UA },
+            validateStatus: (s) => s >= 200 && s < 300
+        });
+        const ct = String(res.headers?.['content-type'] || '').toLowerCase();
+        const buf = Buffer.from(res.data);
+        if (!buf.length || buf.length < 512 || ct.includes('text/html') || ct.includes('application/json')) {
+            return null;
+        }
+        return buf;
+    } catch (_) {
+        return null;
+    }
 }
 
 function isIsoMp4Buffer(buf) {
@@ -300,8 +334,6 @@ async function normalizeWhatsAppMp4(inputBuffer) {
         try { fs.unlinkSync(outPath); } catch (_) {}
     }
 
-    // If not already an ISO MP4 container and ffmpeg couldn't re-encode, send as document
-    // rather than risking an unplayable inline video message.
     return {
         buffer: inputBuffer,
         forceDocument: !isIsoMp4Buffer(inputBuffer)
@@ -618,16 +650,26 @@ async function videoCommand(sock, chatId, message) {
             return;
         }
 
-        statusMsg = await sock.sendMessage(
-            chatId,
-            {
-                text: formatCard('⏳ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐈𝐍𝐆 𝐕𝐈𝐃𝐄𝐎', [
-                    `Title : ${videoMeta?.title || targetUrl}`,
-                    'State : Fetching video stream...'
-                ], { includeFooterEmoji: false })
-            },
-            { quoted: message }
-        );
+        const thumbUrl = resolveThumbnailUrl(videoMeta, targetUrl);
+        const thumbBuffer = await fetchThumbnailBuffer(thumbUrl);
+        const statusText = formatCard('⏳ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐈𝐍𝐆 𝐕𝐈𝐃𝐄𝐎', [
+            `Title : ${videoMeta?.title || targetUrl}`,
+            'State : Fetching video stream...'
+        ], { includeFooterEmoji: false });
+
+        if (thumbBuffer) {
+            statusMsg = await sock.sendMessage(
+                chatId,
+                { image: thumbBuffer, caption: statusText },
+                { quoted: message }
+            );
+        } else {
+            statusMsg = await sock.sendMessage(
+                chatId,
+                { text: statusText },
+                { quoted: message }
+            );
+        }
 
         const { buffer, failures } = await fetchVideoBuffer(targetUrl);
 
@@ -654,23 +696,37 @@ async function videoCommand(sock, chatId, message) {
         if (finalBuffer.length > MAX_VIDEO_BYTES || prepared.forceDocument) {
             await sock.sendMessage(
                 chatId,
-                { document: finalBuffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption },
+                {
+                    document: finalBuffer,
+                    mimetype: 'video/mp4',
+                    fileName: `${safeTitle}.mp4`,
+                    caption,
+                    ...(thumbBuffer ? { jpegThumbnail: thumbBuffer } : {})
+                },
                 { quoted: message }
             );
         } else {
             await sock.sendMessage(
                 chatId,
-                { video: finalBuffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption },
+                {
+                    video: finalBuffer,
+                    mimetype: 'video/mp4',
+                    fileName: `${safeTitle}.mp4`,
+                    caption,
+                    ...(thumbBuffer ? { jpegThumbnail: thumbBuffer } : {})
+                },
                 { quoted: message }
             );
         }
 
         if (statusMsg?.key) {
             try {
-                await sock.sendMessage(chatId, {
-                    text: formatCard('✅ 𝐕𝐈𝐃𝐄𝐎 𝐒𝐄𝐍𝐓', [`Title : ${title}`], { includeFooterEmoji: false }),
-                    edit: statusMsg.key
-                });
+                const doneText = formatCard('✅ 𝐕𝐈𝐃𝐄𝐎 𝐒𝐄𝐍𝐓', [`Title : ${title}`], { includeFooterEmoji: false });
+                if (thumbBuffer && statusMsg.message?.imageMessage) {
+                    await sock.sendMessage(chatId, { caption: doneText, edit: statusMsg.key });
+                } else {
+                    await sock.sendMessage(chatId, { text: doneText, edit: statusMsg.key });
+                }
             } catch (_) {}
         }
     } catch (err) {
