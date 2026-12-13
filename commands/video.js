@@ -5,7 +5,8 @@
  * Description : Searches YouTube (including full song & lyrics videos) and
  *               downloads MP4 video using a fast multi-provider fallback.
  *               Only remuxes/transcodes when needed so MP4s send quickly,
- *               with thumbnail support on found videos.
+ *               with thumbnail support on found videos and auto-editing
+ *               download progress updates.
  *
  * Optional env vars (set in the Katabump panel):
  *   COBALT_API_URL      - your own / a keyed Cobalt instance (default: api.cobalt.tools)
@@ -90,6 +91,125 @@ function describeError(err) {
         return `HTTP ${err.response.status} ${String(body).slice(0, 120)}`.trim();
     }
     return err?.message || String(err);
+}
+
+function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function buildProgressBar(pct) {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    const totalBlocks = 10;
+    const filled = Math.round((clamped / 100) * totalBlocks);
+    return `[${'█'.repeat(filled)}${'░'.repeat(totalBlocks - filled)}] ${clamped}%`;
+}
+
+function createProgressTracker(sock, chatId, quotedMessage, initialTitle, initialThumbBuffer = null) {
+    let statusMsg = null;
+    let thumbBuffer = initialThumbBuffer;
+    let title = initialTitle;
+    let lastEditTime = 0;
+    let lastRenderedText = '';
+    let editQueue = Promise.resolve();
+
+    function renderText(pct, stage, extraDetail = '') {
+        const lines = [
+            `Title    : ${title}`,
+            `Progress : ${buildProgressBar(pct)}`,
+            `Stage    : ${stage}`
+        ];
+        if (extraDetail) {
+            lines.push(`Info     : ${extraDetail}`);
+        }
+        return formatCard('⏳ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐈𝐍𝐆 𝐕𝐈𝐃𝐄𝐎', lines, { includeFooterEmoji: false });
+    }
+
+    function pushUpdate(pct, stage, extraDetail = '', { force = false } = {}) {
+        const now = Date.now();
+        const text = renderText(pct, stage, extraDetail);
+        if (!force && text === lastRenderedText) return editQueue;
+        if (!force && statusMsg?.key && now - lastEditTime < 2200) return editQueue;
+
+        lastEditTime = now;
+        lastRenderedText = text;
+
+        editQueue = editQueue.then(async () => {
+            try {
+                if (!statusMsg?.key) {
+                    if (thumbBuffer) {
+                        statusMsg = await sock.sendMessage(
+                            chatId,
+                            { image: thumbBuffer, caption: text },
+                            { quoted: quotedMessage }
+                        );
+                    } else {
+                        statusMsg = await sock.sendMessage(
+                            chatId,
+                            { text },
+                            { quoted: quotedMessage }
+                        );
+                    }
+                    return;
+                }
+
+                if (thumbBuffer && statusMsg.message?.imageMessage) {
+                    await sock.sendMessage(chatId, { caption: text, edit: statusMsg.key });
+                } else {
+                    await sock.sendMessage(chatId, { text, edit: statusMsg.key });
+                }
+            } catch (_) {}
+        });
+
+        return editQueue;
+    }
+
+    async function attachThumbnail(newThumbBuffer, newTitle) {
+        if (newTitle) title = newTitle;
+        if (!newThumbBuffer || thumbBuffer) return;
+        thumbBuffer = newThumbBuffer;
+        if (!statusMsg?.key) {
+            await pushUpdate(15, 'Preparing download...', '', { force: true });
+        }
+    }
+
+    async function complete(finalTitle) {
+        if (finalTitle) title = finalTitle;
+        const doneText = formatCard('✅ 𝐕𝐈𝐃𝐄𝐎 𝐒𝐄𝐍𝐓', [
+            `Title    : ${title}`,
+            `Progress : ${buildProgressBar(100)}`
+        ], { includeFooterEmoji: false });
+
+        await editQueue;
+        if (!statusMsg?.key) return;
+        try {
+            if (thumbBuffer && statusMsg.message?.imageMessage) {
+                await sock.sendMessage(chatId, { caption: doneText, edit: statusMsg.key });
+            } else {
+                await sock.sendMessage(chatId, { text: doneText, edit: statusMsg.key });
+            }
+        } catch (_) {}
+    }
+
+    async function fail(errorText) {
+        await editQueue;
+        if (!statusMsg?.key) return;
+        try {
+            if (thumbBuffer && statusMsg.message?.imageMessage) {
+                await sock.sendMessage(chatId, { caption: errorText, edit: statusMsg.key });
+            } else {
+                await sock.sendMessage(chatId, { text: errorText, edit: statusMsg.key });
+            }
+        } catch (_) {}
+    }
+
+    return {
+        update: pushUpdate,
+        attachThumbnail,
+        complete,
+        fail,
+        getStatusMsg: () => statusMsg
+    };
 }
 
 function extractVideoId(url) {
@@ -246,16 +366,22 @@ async function searchYouTubeVideo(query) {
 }
 
 // ---------------------------------------------------------------------------
-// Download helper: fetch a URL into a validated Buffer
+// Download helper: fetch a URL into a validated Buffer with live progress
 // ---------------------------------------------------------------------------
-async function downloadBuffer(url) {
+async function downloadBuffer(url, onProgress = null) {
     const res = await axios.get(url, {
         responseType: 'arraybuffer',
         timeout: 60000,
         maxContentLength: MAX_DOWNLOAD_BYTES,
         maxBodyLength: MAX_DOWNLOAD_BYTES,
         headers: { 'User-Agent': UA },
-        validateStatus: (s) => s >= 200 && s < 300
+        validateStatus: (s) => s >= 200 && s < 300,
+        onDownloadProgress: (progressEvent) => {
+            if (typeof onProgress !== 'function') return;
+            const loaded = Number(progressEvent?.loaded || 0);
+            const total = Number(progressEvent?.total || res?.headers?.['content-length'] || 0);
+            onProgress(loaded, total);
+        }
     });
 
     const contentType = String(res.headers?.['content-type'] || '');
@@ -266,6 +392,9 @@ async function downloadBuffer(url) {
     }
     if (buffer.length < MIN_VALID_BYTES) {
         throw new Error(`file too small (${buffer.length} bytes)`);
+    }
+    if (typeof onProgress === 'function') {
+        onProgress(buffer.length, buffer.length);
     }
     return buffer;
 }
@@ -288,12 +417,11 @@ function execFfmpeg(args, timeoutMs = 60000) {
 // ---------------------------------------------------------------------------
 // Fast container check & lightweight remux/normalize only when needed
 // ---------------------------------------------------------------------------
-async function normalizeWhatsAppMp4(inputBuffer) {
+async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
     if (!Buffer.isBuffer(inputBuffer) || inputBuffer.length < MIN_VALID_BYTES) {
         return { buffer: inputBuffer, forceDocument: false };
     }
 
-    // Already an ISO MP4 container: send directly without slow CPU re-encoding
     if (isIsoMp4Buffer(inputBuffer)) {
         return { buffer: inputBuffer, forceDocument: false };
     }
@@ -311,8 +439,8 @@ async function normalizeWhatsAppMp4(inputBuffer) {
 
     try {
         fs.writeFileSync(inPath, inputBuffer);
+        if (progress) await progress.update(82, 'Remuxing video container...', formatBytes(inputBuffer.length));
 
-        // 1) Fast remux (copies video stream when already H.264, transcodes audio to AAC)
         try {
             await execFfmpeg([
                 '-y',
@@ -328,11 +456,10 @@ async function normalizeWhatsAppMp4(inputBuffer) {
                 console.log(`[VIDEO] fast-remuxed via ffmpeg (${remuxed.length} bytes)`);
                 return { buffer: remuxed, forceDocument: false };
             }
-        } catch (_) {
-            // Fall through to full transcode if stream copy isn't compatible
-        }
+        } catch (_) {}
 
-        // 2) Full H.264 + AAC transcode for WebM/VP9/AV1 containers
+        if (progress) await progress.update(86, 'Transcoding to WhatsApp MP4...', formatBytes(inputBuffer.length));
+
         await execFfmpeg([
             '-y',
             '-i', inPath,
@@ -589,14 +716,41 @@ const PROVIDERS = [
     { name: 'yt-dlp', run: providerYtDlp }
 ];
 
-async function fetchVideoBuffer(youtubeUrl) {
+async function fetchVideoBuffer(youtubeUrl, progress = null) {
     const failures = [];
 
-    for (const provider of PROVIDERS) {
+    for (let i = 0; i < PROVIDERS.length; i += 1) {
+        const provider = PROVIDERS[i];
+        const stagePct = 20 + Math.min(25, Math.round(((i + 1) / PROVIDERS.length) * 25));
         try {
+            if (progress) {
+                await progress.update(stagePct, `Resolving via ${provider.name}...`);
+            }
             const result = await provider.run(youtubeUrl);
-            const buffer = result.buffer || await downloadBuffer(result.url);
+
+            const buffer = result.buffer || await downloadBuffer(result.url, (loaded, total) => {
+                if (!progress) return;
+                if (total > 0) {
+                    const ratio = Math.min(1, loaded / total);
+                    const dlPct = 45 + Math.round(ratio * 35);
+                    progress.update(
+                        dlPct,
+                        `Downloading stream (${provider.name})...`,
+                        `${formatBytes(loaded)} / ${formatBytes(total)}`
+                    );
+                } else {
+                    progress.update(
+                        55,
+                        `Downloading stream (${provider.name})...`,
+                        `${formatBytes(loaded)} received`
+                    );
+                }
+            });
+
             console.log(`[VIDEO] provider "${provider.name}" OK (${buffer.length} bytes)`);
+            if (progress) {
+                await progress.update(80, 'Video downloaded', formatBytes(buffer.length), { force: true });
+            }
             return { buffer, provider: provider.name, failures };
         } catch (err) {
             const reason = describeError(err);
@@ -614,7 +768,7 @@ async function fetchVideoBuffer(youtubeUrl) {
 // Command
 // ---------------------------------------------------------------------------
 async function videoCommand(sock, chatId, message) {
-    let statusMsg = null;
+    let progress = null;
 
     try {
         if (!sock || !chatId || !message?.key) return;
@@ -641,17 +795,20 @@ async function videoCommand(sock, chatId, message) {
             return;
         }
 
+        progress = createProgressTracker(sock, chatId, message, query);
+        await progress.update(10, 'Searching YouTube...', '', { force: true });
+
         let targetUrl = query;
         let videoMeta = null;
 
         if (!/^https?:\/\//i.test(query)) {
             const bestMatch = await searchYouTubeVideo(query);
             if (!bestMatch) {
-                await sock.sendMessage(
-                    chatId,
-                    { text: formatError('🔍 𝐍𝐎 𝐕𝐈𝐃𝐄𝐎 𝐅𝐎𝐔𝐍𝐃', `No YouTube results for "${query}".`) },
-                    { quoted: message }
-                );
+                const errText = formatError('🔍 𝐍𝐎 𝐕𝐈𝐃𝐄𝐎 𝐅𝐎𝐔𝐍𝐃', `No YouTube results for "${query}".`);
+                await progress.fail(errText);
+                if (!progress.getStatusMsg()?.key) {
+                    await sock.sendMessage(chatId, { text: errText }, { quoted: message });
+                }
                 return;
             }
             targetUrl = bestMatch.url;
@@ -664,38 +821,21 @@ async function videoCommand(sock, chatId, message) {
         }
 
         if (videoMeta?.seconds && videoMeta.seconds > MAX_MINUTES * 60) {
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatError('⏱️ 𝐕𝐈𝐃𝐄𝐎 𝐓𝐎𝐎 𝐋𝐎𝐍𝐆', `Videos longer than ${MAX_MINUTES} minutes are not supported.`)
-                },
-                { quoted: message }
-            );
+            const errText = formatError('⏱️ 𝐕𝐈𝐃𝐄𝐎 𝐓𝐎𝐎 𝐋𝐎𝐍𝐆', `Videos longer than ${MAX_MINUTES} minutes are not supported.`);
+            await progress.fail(errText);
+            if (!progress.getStatusMsg()?.key) {
+                await sock.sendMessage(chatId, { text: errText }, { quoted: message });
+            }
             return;
         }
 
+        const resolvedTitle = videoMeta?.title || targetUrl;
         const thumbUrl = resolveThumbnailUrl(videoMeta, targetUrl);
         const thumbBuffer = await fetchThumbnailBuffer(thumbUrl);
-        const statusText = formatCard('⏳ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐈𝐍𝐆 𝐕𝐈𝐃𝐄𝐎', [
-            `Title : ${videoMeta?.title || targetUrl}`,
-            'State : Fetching video stream...'
-        ], { includeFooterEmoji: false });
+        await progress.attachThumbnail(thumbBuffer, resolvedTitle);
+        await progress.update(18, 'Preparing video download...', '', { force: true });
 
-        if (thumbBuffer) {
-            statusMsg = await sock.sendMessage(
-                chatId,
-                { image: thumbBuffer, caption: statusText },
-                { quoted: message }
-            );
-        } else {
-            statusMsg = await sock.sendMessage(
-                chatId,
-                { text: statusText },
-                { quoted: message }
-            );
-        }
-
-        const { buffer, failures } = await fetchVideoBuffer(targetUrl);
+        const { buffer, failures } = await fetchVideoBuffer(targetUrl, progress);
 
         if (!buffer) {
             console.error('[VIDEO] all providers failed:', failures.join(' | '));
@@ -703,19 +843,20 @@ async function videoCommand(sock, chatId, message) {
                 '❌ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃 𝐅𝐀𝐈𝐋𝐄𝐃',
                 'Video download servers are currently busy or blocking this link. Try another query or try again later.'
             );
-            if (statusMsg?.key) {
-                await sock.sendMessage(chatId, { text: failText, edit: statusMsg.key });
-            } else {
+            await progress.fail(failText);
+            if (!progress.getStatusMsg()?.key) {
                 await sock.sendMessage(chatId, { text: failText }, { quoted: message });
             }
             return;
         }
 
-        const prepared = await normalizeWhatsAppMp4(buffer);
+        const prepared = await normalizeWhatsAppMp4(buffer, progress);
         const finalBuffer = prepared.buffer;
         const title = videoMeta?.title || 'video';
         const safeTitle = title.replace(/[\\/:*?"<>|]/g, '').slice(0, 60) || 'video';
         const caption = `🎬 *${title}*`;
+
+        await progress.update(92, 'Sending video to WhatsApp...', formatBytes(finalBuffer.length), { force: true });
 
         if (finalBuffer.length > MAX_VIDEO_BYTES || prepared.forceDocument) {
             await sock.sendMessage(
@@ -743,24 +884,16 @@ async function videoCommand(sock, chatId, message) {
             );
         }
 
-        if (statusMsg?.key) {
-            try {
-                const doneText = formatCard('✅ 𝐕𝐈𝐃𝐄𝐎 𝐒𝐄𝐍𝐓', [`Title : ${title}`], { includeFooterEmoji: false });
-                if (thumbBuffer && statusMsg.message?.imageMessage) {
-                    await sock.sendMessage(chatId, { caption: doneText, edit: statusMsg.key });
-                } else {
-                    await sock.sendMessage(chatId, { text: doneText, edit: statusMsg.key });
-                }
-            } catch (_) {}
-        }
+        await progress.complete(title);
     } catch (err) {
         console.error('[VIDEO] Error:', err?.stack || err?.message || err);
+        const errText = formatError('❌ 𝐕𝐈𝐃𝐄𝐎 𝐄𝐑𝐑𝐎𝐑', 'Failed to download video. Please try again later.');
         try {
-            await sock.sendMessage(
-                chatId,
-                { text: formatError('❌ 𝐕𝐈𝐃𝐄𝐎 𝐄𝐑𝐑𝐎𝐑', 'Failed to download video. Please try again later.') },
-                { quoted: message }
-            );
+            if (progress?.getStatusMsg()?.key) {
+                await progress.fail(errText);
+            } else {
+                await sock.sendMessage(chatId, { text: errText }, { quoted: message });
+            }
         } catch (_) {}
     }
 }
