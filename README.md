@@ -6,13 +6,13 @@
 
 <br/>
 
-<img src="https://readme-typing-svg.demolab.com?font=Fredoka+One&size=28&pause=1000&color=00D4FF&center=true&vCenter=true&width=640&height=50&lines=400%2B+Commands.+Zero+Limits.;Music+%E2%80%A2+Media+%E2%80%A2+Anime+%E2%80%A2+AI+%E2%80%A2+Moderation;Built+by+Tresfor+Wrld+%28ANICADE+Tech%29" alt="Typing animation" />
+<img src="https://readme-typing-svg.demolab.com?font=Fredoka+One&size=28&pause=1000&color=00D4FF&center=true&vCenter=true&width=640&height=50&lines=300%2B+Commands.+Zero+Limits.;Music+%E2%80%A2+Media+%E2%80%A2+Anime+%E2%80%A2+AI+%E2%80%A2+Moderation;Built+by+Tresfor+Wrld+%28ANICADE+Tech%29" alt="Typing animation" />
 
 <br/>
 
 <!-- CMD_COUNT_START -->
 <img src="https://img.shields.io/badge/VERSION-2.0-00d4ff?style=for-the-badge&logo=github&logoColor=white" alt="Version 2.0" />
-<img src="https://img.shields.io/badge/COMMANDS-400%2B-ff4500?style=for-the-badge&logo=gnometerminal&logoColor=white" alt="400+ commands" />
+<img src="https://img.shields.io/badge/COMMANDS-300%2B-ff4500?style=for-the-badge&logo=gnometerminal&logoColor=white" alt="300+ commands" />
 <img src="https://img.shields.io/badge/BAILEYS-MULTI--DEVICE-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Baileys multi-device" />
 <img src="https://img.shields.io/badge/LICENSE-MIT-ffa500?style=for-the-badge&logo=opensourceinitiative&logoColor=white" alt="MIT License" />
 <!-- CMD_COUNT_END -->
@@ -20,8 +20,8 @@
 <br/>
 
 <a href="https://github.com/TresforWrld/TRESFOR-XD/stargazers"><img src="https://img.shields.io/github/stars/TresforWrld/TRESFOR-XD?style=for-the-badge&logo=github&label=Stars&color=yellow" alt="Stars" /></a>
-<a href="https://github.com/TresforWrld/TRESFOR-XD/fork"><img src="https://img.shields.io/badge/FORK%20REPO-darkgreen?style=for-the-badge&logo=github&logoColor=white" alt="Forks" /></a>
-<a href="https://github.com/TresforWrld/TRESFOR-XD/issues"><img src="https://img.shields.io/badge/ISSUES-ff6347?style=for-the-badge&logo=github&label=Issues&color=ff6347" alt="Issues" /></a>
+<a href="https://github.com/TresforWrld/TRESFOR-XD/fork"><img src="https://img.shields.io/github/forks/TresforWrld/TRESFOR-XD?style=for-the-badge&logo=github&label=Forks&color=32cd32" alt="Forks" /></a>
+<a href="https://github.com/TresforWrld/TRESFOR-XD/issues"><img src="https://img.shields.io/github/issues/TresforWrld/TRESFOR-XD?style=for-the-badge&logo=github&label=Issues&color=ff6347" alt="Issues" /></a>
 
 <br/><br/>
 
@@ -33,7 +33,7 @@
 
 ## 👁️ What is TRESFOR-XD?
 
-> **A multi-device WhatsApp bot with <!-- CMD_TEXT_START -->400+<!-- CMD_TEXT_END --> commands** for media downloading, group moderation, AI tools and interactive utilities.
+> **A multi-device WhatsApp bot with <!-- CMD_TEXT_START -->300+<!-- CMD_TEXT_END --> commands** for media downloading, group moderation, AI tools and interactive utilities.
 > **v2.0** is the polished rebuild: cleaner banner styling, safer media delivery, reliable `@lid` + `@s.whatsapp.net` owner/sudo/admin matching, smoother error recovery and far more reliable commands.
 
 <table>
@@ -53,10 +53,10 @@
 |---|---|---|
 | 🆕 | **v2.0 Upgrade** | Refreshed banner formatting, safer media/audio handling, smoother error recovery across core commands |
 | 💬 | **Multi-Device** | Powered by `@whiskeysockets/baileys` with pairing code, session persistence and `@lid` JID support |
+| 🔄 | **No-Console Updates** | Push updates directly without opening or touching the hosting console |
 | 🎵 | **Music & Media Tools** | Search, preview and download audio, voice notes, view-once media and social media clips |
 | 🛡️ | **Moderation** | Anti-link, anti-call, anti-delete, anti-badword, owner/sudo access and group admin controls |
 | 🎌 | **Anime Engine** | Look up any anime and get its ANICADE watch link instantly |
-| ⚙️ | **Fully Customizable** | Bot name, prefix, owner/sudo access, auto-synced command count and runtime behavior |
 
 <br/>
 
