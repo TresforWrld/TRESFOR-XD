@@ -3,14 +3,15 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/video.js  (patched)
  * Description : Searches YouTube (including full song & lyrics videos) and
- *               downloads MP4 video using a multi-provider fallback. Every
- *               provider failure is now logged, the file is downloaded to a
- *               buffer, and validated before sending.
+ *               downloads MP4 video using a multi-provider fallback. Validates
+ *               and normalizes video streams with ffmpeg so WhatsApp plays them
+ *               reliably instead of showing a playback error.
  *
  * Optional env vars (set in the Katabump panel):
  *   COBALT_API_URL      - your own / a keyed Cobalt instance (default: api.cobalt.tools)
  *   COBALT_API_KEY      - API key for that instance, if it needs one
  *   YTDLP_PATH          - path to a yt-dlp binary (default: "yt-dlp" from PATH)
+ *   FFMPEG_PATH         - path to ffmpeg binary (default: "ffmpeg" from PATH)
  *   KNIGHTBOT_API_URL   - KnightBot API base URL (default: https://knightbotapi.stream)
  *   KNIGHTBOT_API_KEY   - KnightBot API key (or settings.knightApiKey / settings.knightbotApiKey)
  *   HUNTAPI_BASE_URL    - HuntAPI base URL (default: https://api.huntapi.com/v1)
@@ -24,6 +25,7 @@ const axios = require('axios');
 const yts = require('yt-search');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const settings = require('../settings');
@@ -37,6 +39,7 @@ const MAX_MINUTES = 20;
 const COBALT_API_URL = process.env.COBALT_API_URL || 'https://api.cobalt.tools/';
 const COBALT_API_KEY = process.env.COBALT_API_KEY || '';
 const YTDLP_PATH = process.env.YTDLP_PATH || 'yt-dlp';
+const FFMPEG_PATH = process.env.FFMPEG_PATH || 'ffmpeg';
 
 const KNIGHTBOT_API_BASE =
     process.env.KNIGHTBOT_API_URL ||
@@ -74,6 +77,7 @@ const EMMY_AIO_API_URL =
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
 let ytdlpMissing = false;
+let ffmpegMissing = false;
 
 function describeError(err) {
     if (err?.response) {
@@ -91,6 +95,12 @@ function describeError(err) {
 function extractVideoId(url) {
     const m = String(url).match(/(?:youtu\.be\/|v=|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/);
     return m ? m[1] : null;
+}
+
+function isIsoMp4Buffer(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+    const brand = buf.slice(4, 8).toString('ascii');
+    return brand === 'ftyp';
 }
 
 function extractDownloadUrlFromPayload(payload) {
@@ -232,6 +242,73 @@ async function downloadBuffer(url) {
 }
 
 // ---------------------------------------------------------------------------
+// Normalize video container/codecs so WhatsApp plays it reliably
+// ---------------------------------------------------------------------------
+async function normalizeWhatsAppMp4(inputBuffer) {
+    if (ffmpegMissing || !Buffer.isBuffer(inputBuffer) || inputBuffer.length < MIN_VALID_BYTES) {
+        return { buffer: inputBuffer, forceDocument: false };
+    }
+
+    const tmpDir = path.join(os.tmpdir(), 'tresfor_video');
+    try { fs.mkdirSync(tmpDir, { recursive: true }); } catch (_) {}
+
+    const stamp = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const inPath = path.join(tmpDir, `in_${stamp}.bin`);
+    const outPath = path.join(tmpDir, `out_${stamp}.mp4`);
+
+    try {
+        fs.writeFileSync(inPath, inputBuffer);
+
+        await new Promise((resolve, reject) => {
+            execFile(
+                FFMPEG_PATH,
+                [
+                    '-y',
+                    '-i', inPath,
+                    '-c:v', 'libx264',
+                    '-preset', 'veryfast',
+                    '-crf', '24',
+                    '-pix_fmt', 'yuv420p',
+                    '-c:a', 'aac',
+                    '-b:a', '128k',
+                    '-movflags', '+faststart',
+                    outPath
+                ],
+                { timeout: 180000 },
+                (err, _stdout, stderr) => {
+                    if (err) {
+                        if (err.code === 'ENOENT') {
+                            ffmpegMissing = true;
+                        }
+                        reject(new Error(stderr || err.message || 'ffmpeg normalization failed'));
+                        return;
+                    }
+                    resolve();
+                }
+            );
+        });
+
+        const normalized = fs.readFileSync(outPath);
+        if (Buffer.isBuffer(normalized) && normalized.length >= MIN_VALID_BYTES && isIsoMp4Buffer(normalized)) {
+            console.log(`[VIDEO] normalized via ffmpeg (${normalized.length} bytes)`);
+            return { buffer: normalized, forceDocument: false };
+        }
+    } catch (err) {
+        console.warn('[VIDEO] ffmpeg normalization skipped/failed:', err?.message || err);
+    } finally {
+        try { fs.unlinkSync(inPath); } catch (_) {}
+        try { fs.unlinkSync(outPath); } catch (_) {}
+    }
+
+    // If not already an ISO MP4 container and ffmpeg couldn't re-encode, send as document
+    // rather than risking an unplayable inline video message.
+    return {
+        buffer: inputBuffer,
+        forceDocument: !isIsoMp4Buffer(inputBuffer)
+    };
+}
+
+// ---------------------------------------------------------------------------
 // Providers. Each returns { buffer } or { url }.
 // ---------------------------------------------------------------------------
 async function providerYtDlp(youtubeUrl) {
@@ -242,7 +319,7 @@ async function providerYtDlp(youtubeUrl) {
     const outPath = path.join(tmpDir, `video_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.mp4`);
 
     const args = [
-        '-f', 'best[ext=mp4][height<=720]/best[height<=720]/best',
+        '-f', 'bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best[height<=720]/best',
         '--no-playlist',
         '--max-filesize', '80M',
         '--no-warnings',
@@ -568,20 +645,22 @@ async function videoCommand(sock, chatId, message) {
             return;
         }
 
+        const prepared = await normalizeWhatsAppMp4(buffer);
+        const finalBuffer = prepared.buffer;
         const title = videoMeta?.title || 'video';
         const safeTitle = title.replace(/[\\/:*?"<>|]/g, '').slice(0, 60) || 'video';
         const caption = `🎬 *${title}*`;
 
-        if (buffer.length > MAX_VIDEO_BYTES) {
+        if (finalBuffer.length > MAX_VIDEO_BYTES || prepared.forceDocument) {
             await sock.sendMessage(
                 chatId,
-                { document: buffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption },
+                { document: finalBuffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption },
                 { quoted: message }
             );
         } else {
             await sock.sendMessage(
                 chatId,
-                { video: buffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption },
+                { video: finalBuffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption },
                 { quoted: message }
             );
         }
