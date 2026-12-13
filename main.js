@@ -143,7 +143,11 @@ if (typeof tempCleanerTimer.unref === 'function') tempCleanerTimer.unref();
 // CORE & LIBRARY IMPORTS
 // ============================================================================
 const settings = require('./settings');
-require('./config.js');
+try {
+    require('./config.js');
+} catch (_) {
+    console.warn('[CONFIG] ./config.js not found at root; falling back to ./settings');
+}
 const { isBanned } = require('./lib/isBanned');
 const yts = require('yt-search');
 const { fetchBuffer } = require('./lib/myfunc');
@@ -280,9 +284,6 @@ const { requestCommandCmd, listCommandRequestsCmd } = require('./commands/cmdreq
 
 // ----------------------------------------------------------------------------
 // UNIVERSITY + REMINDERS (SAFE LOAD)
-// If a file is missing/outdated on the host (e.g. Katabump), the bot keeps
-// working and the affected commands reply with a clear message instead of the
-// whole bot crashing. Check the console for "[LOAD]" lines.
 // ----------------------------------------------------------------------------
 function safeRequire(modulePath, label) {
     try {
@@ -410,7 +411,7 @@ const groupGuard = safeRequire('./commands/groupGuard', 'groupGuard');
 const audioFxModule = safeRequire('./commands/audioFx', 'audioFx');
 const aiStylesModule = safeRequire('./commands/aiStyles', 'aiStyles');
 const extraCommands = { ...audioFxModule.commands, ...aiStylesModule.commands, ...groupGuard.commands };
-delete extraCommands.dalle; // .dalle stays with the existing .imagine handler
+delete extraCommands.dalle;
 const utilitiesCommand = typeof utilitiesModule === 'function' ? utilitiesModule : unavailableCommand('Utilities');
 
 // ============================================================================
@@ -598,17 +599,12 @@ function extractCommandText(message) {
 async function handleMessages(sock, messageUpdate, printLog) {
     try { installSendTracker(sock); } catch (_) {}
 
-    // Auto-follow configured newsletter channel once per socket instance
     triggerAutoFollowForSocket(sock);
 
-    // Reminder scheduler (safe on every message: starts once, refreshes the socket).
     try { startReminderScheduler(sock); } catch (_) {}
 
-    // Scheduled group lock/unlock (.lockat / .unlockat)
     try { groupGuard.initSchedulers?.(sock); } catch (_) {}
 
-    // Background GitHub update check (safe to call on every message: it only
-    // starts its timer once and just refreshes the socket after reconnects).
     try {
         startAutoUpdate(sock, `${normalizeJidUser(sock?.user?.id)}@s.whatsapp.net`);
     } catch (_) {}
@@ -618,9 +614,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
         ? [messageUpdate]
         : (Array.isArray(messageUpdate?.messages) ? messageUpdate.messages : []);
 
-    // Save view-once media the moment it arrives (WhatsApp strips it from quotes later).
-    // FIX: pass `sock` (enables re-upload fallback) and run in the background so a slow
-    // media download never delays message/command handling.
     for (const m of batch) {
         if (!m?.message) continue;
         cacheViewOnce(m, sock).catch((err) => {
@@ -634,13 +627,12 @@ async function handleMessages(sock, messageUpdate, printLog) {
         chatId: first?.key?.remoteJid || null,
         owners: first ? senderIds(sock, first) : new Set(),
         command: text.startsWith('.') ? text.split(/\s+/)[0] : '',
-        register: text.startsWith('.') // bot messages sent for a command belong to its starter
+        register: text.startsWith('.')
     };
 
     return runWithContext(gateCtx, () => handleMessagesInner(sock, messageUpdate, printLog, gateCtx));
 }
 
-// Called when a reply passed the gate: follow-up bot messages stay owned by the same user/flow
 function adoptGate(gateCtx, gate) {
     gateCtx.register = true;
     gateCtx.command = gate.entry.command;
@@ -664,29 +656,23 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         chatId = message.key.remoteJid;
         if (!chatId) return;
 
-        // Track incoming DMs for broadcast targeting
         try { recordIncomingDm(message); } catch (_) {}
 
-        // Cache incoming statuses for .save / .savestatus
         if (chatId === 'status@broadcast') {
             try { cacheStatusMessage(message); } catch (_) {}
         }
 
-        // Cache group messages for silent join history
         if (chatId.endsWith('@g.us')) {
             try { recordGroupMessageForHistory(message); } catch (_) {}
         }
 
-        // Cache sender pushName / JID / LID early for .vcf lookups
         try { recordContactName(sock, message); } catch (_) {}
 
-        // Autoread & antidelete message storage
         try { await handleAutoread(sock, message); } catch (_) {}
         if (message.message) {
             try { await storeMessage(sock, message); } catch (_) {}
         }
 
-        // Handle message revocation (delete-for-everyone)
         if (message.message?.protocolMessage?.type === 0) {
             try { await handleMessageRevocation(sock, message); } catch (revErr) {
                 console.warn('[ANTIDELETE] Revocation error:', revErr?.message || revErr);
@@ -706,13 +692,11 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             console.warn('[PERM] Owner/sudo check warning:', permErr?.message || permErr);
         }
 
-        // Group guards (antispam, slowmode, antibot, AFK). Reactions and system messages are not counted.
         const msgKeys = message.message;
         if (isGroup && !msgKeys.reactionMessage && !msgKeys.protocolMessage && !msgKeys.pollUpdateMessage) {
             if (await groupGuard.runGuards?.(sock, message)) return;
         }
 
-        // Handle interactive button replies
         if (message.message?.buttonsResponseMessage) {
             const buttonId = message.message.buttonsResponseMessage.selectedButtonId;
 
@@ -736,7 +720,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         }
 
-        // Normalized text for command matching and raw text for case-sensitive args
         const userMessage = (
             message.message?.conversation?.trim() ||
             message.message?.extendedTextMessage?.text?.trim() ||
@@ -766,7 +749,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         const { isPublic } = readBotAccessMode();
         const isOwnerOrSudoCheck = Boolean(message.key.fromMe || senderIsOwnerOrSudo);
 
-        // Enforce global ban list (allow .unban)
         try {
             if (isBanned(senderId) && !userMessage.startsWith('.unban')) {
                 if (Math.random() < 0.1) {
@@ -779,7 +761,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         } catch (_) {}
 
-        // Broadcast target selection / stop replies
         try {
             const handledBcReply = await handleBroadcastSelectionReply(sock, chatId, message);
             if (handledBcReply) return;
@@ -787,7 +768,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             console.warn('[BROADCAST] Reply check warning:', bcErr?.message || bcErr);
         }
 
-        // Anime Index selection replies (by number or anime name)
         try {
             if (!userMessage.startsWith('.')) {
                 const handledIndexReply = await handleAnimeIndexReply(sock, chatId, message);
@@ -795,17 +775,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         } catch (_) {}
 
-        // Sticker.ly search selection replies (by pack number or packId)
         try {
             if (!userMessage.startsWith('.')) {
                 const handledStickerSearchReply = await handleStickerSearchReply(sock, chatId, message);
                 if (handledStickerSearchReply) return;
             }
         } catch (_) {}
-
-        // ------------------------------------------------------------------
-        // REPLY-DRIVEN FLOWS
-        // ------------------------------------------------------------------
 
         try {
             const docGate = checkReply(sock, message, REPLY_FAMILIES.docfind);
@@ -946,7 +921,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         // ADMIN & OWNER PERMISSION CHECKS
         // ====================================================================
         const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.antigroupmention', '.setgdesc', '.setgname', '.setgpp', '.history'];
-        // .bananagen starts with ".ban" but is not an admin command
         const isAdminCommand = !/^\.bananagen\b/.test(userMessage) && adminCommands.some(cmd => userMessage.startsWith(cmd));
 
         const ownerCommands = ['.mode', '.autostatus', '.tostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc', '.update', '.checkupdate'];
@@ -1014,7 +988,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         switch (true) {
             case is('.wordle', '.scramble', '.riddle', '.guessflag', '.hint', '.rps', '.dice', '.slots', '.wyr'):
-            // .guess goes to these games only while one is active, otherwise hangman handles it
             case is('.guess') && Boolean(gamesModule.isActive?.(chatId)):
                 await gamesCommand(sock, chatId, message, userMessage.split(/\s+/)[0].slice(1), argText);
                 commandExecuted = true;
