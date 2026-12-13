@@ -25,7 +25,12 @@
 
 <br/><br/>
 
-**[🚀 Quick start](#-quick-start)** &nbsp;•&nbsp; **[✨ Features](#-features)** &nbsp;•&nbsp; **[📖 Commands](#-command-catalogue)** &nbsp;•&nbsp; **[⚙️ Configuration](#%EF%B8%8F-configuration)** &nbsp;•&nbsp; **[🩺 Troubleshooting](#-troubleshooting)** &nbsp;•&nbsp; **[📡 Community](#-community)**
+<a href="#-quick-start"><img src="https://img.shields.io/badge/Deploy-ff4500?style=for-the-badge&logo=rocket&logoColor=white" alt="Deploy" /></a>
+<a href="#-features"><img src="https://img.shields.io/badge/Features-00d4ff?style=for-the-badge&logo=starship&logoColor=white" alt="Features" /></a>
+<a href="#-command-catalogue"><img src="https://img.shields.io/badge/Commands-8a2be2?style=for-the-badge&logo=gnometerminal&logoColor=white" alt="Commands" /></a>
+<a href="#%EF%B8%8F-configuration"><img src="https://img.shields.io/badge/Settings-555555?style=for-the-badge&logo=gear&logoColor=white" alt="Settings" /></a>
+<a href="#-troubleshooting"><img src="https://img.shields.io/badge/Help-ffa500?style=for-the-badge&logo=stackoverflow&logoColor=white" alt="Help" /></a>
+<a href="#-community"><img src="https://img.shields.io/badge/Community-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Community" /></a>
 
 </div>
 
@@ -73,40 +78,25 @@
 
 ## 🚀 Quick start
 
-### Requirements
+<p align="center">
+<a href="https://rl.katabump.fr/497e26"><img src="https://img.shields.io/badge/Host_on_Katabump-0066ff?style=for-the-badge&logo=serverfault&logoColor=white" alt="Host on Katabump" /></a>
+<a href="https://github.com/TresforWrld/TRESFOR-XD/fork"><img src="https://img.shields.io/badge/Fork_the_repo-181717?style=for-the-badge&logo=github&logoColor=white" alt="Fork the repo" /></a>
+</p>
 
-| Need | Why |
-|---|---|
-| Node.js 18 or newer | Runs the bot |
-| `ffmpeg` | Audio effects, AI photo styles and media conversion |
-| A WhatsApp number | The account the bot runs on |
+TRESFOR-XD is deployed on **Katabump**. No commands to type on your own computer.
 
-### 1️⃣ Get the code
+| Step | What to do |
+|:---:|---|
+| 1️⃣ | **Sign up** on Katabump using the button above |
+| 2️⃣ | **Create a server** and choose Node.js (version 18 or newer) |
+| 3️⃣ | **Download the bot** from GitHub: **Code → Download ZIP** |
+| 4️⃣ | **Upload** the ZIP in your server's file manager and unarchive it, with `main.js` in the main folder |
+| 5️⃣ | **Edit** `settings.js` with your name and number |
+| 6️⃣ | **Press Start** and watch the console |
+| 7️⃣ | **Pair:** enter your number like `2607XXXXXXXX`, then on your phone open **WhatsApp → Linked Devices → Link with phone number** and type the code |
+| 8️⃣ | Send `.menu` 🎉 |
 
-[Fork the repo](https://github.com/TresforWrld/TRESFOR-XD/fork), then:
-
-```bash
-git clone https://github.com/<your-username>/TRESFOR-XD.git
-cd TRESFOR-XD
-npm install
-```
-
-### 2️⃣ Start it
-
-```bash
-npm start
-```
-
-Works on Katabump, a bot panel, a VPS or your own computer. On a panel, upload the files and press **Start**.
-
-### 3️⃣ Pair your number
-
-1. Enter your number in international format when the console asks, for example `2607XXXXXXXX`.
-2. On your phone open **WhatsApp → Linked Devices → Link with phone number**.
-3. Type the pairing code from the console.
-4. Wait for the connection message, then send `.menu`. 🎉
-
-No external pairing site is needed.
+> Audio effects and AI photo styles need `ffmpeg` on the server.
 
 ## ⚙️ Configuration
 
@@ -298,7 +288,11 @@ Open a section to see its commands. In chat, use `.menu`, `.sections` or `.secti
 
 ## 🎌 Anime engine
 
-Type a title and get its page on **[ANICADE](https://animeani.web.app)**.
+Type a title and get its ANICADE page.
+
+<p align="center">
+<a href="https://animeani.web.app"><img src="https://img.shields.io/badge/Visit_ANICADE-e91e63?style=for-the-badge&logo=crunchyroll&logoColor=white" alt="Visit ANICADE" /></a>
+</p>
 
 ```text
 .anime solo leveling
@@ -326,13 +320,18 @@ Type a title and get its page on **[ANICADE](https://animeani.web.app)**.
 
 ## 📡 Community
 
-- 💬 [Support group](https://chat.whatsapp.com/GA4WrOFythU6g3BFVubYM7)
-- 🐞 [Report a bug](https://github.com/TresforWrld/TRESFOR-XD/issues)
-- 💡 Suggest a command in chat with `.reqcmd <idea>`
+<p align="center">
+<a href="https://chat.whatsapp.com/GA4WrOFythU6g3BFVubYM7"><img src="https://img.shields.io/badge/Support_Group-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Support Group" /></a>
+<a href="https://github.com/TresforWrld/TRESFOR-XD/issues"><img src="https://img.shields.io/badge/Report_a_Bug-d73a4a?style=for-the-badge&logo=github&logoColor=white" alt="Report a Bug" /></a>
+<a href="https://rl.katabump.fr/497e26"><img src="https://img.shields.io/badge/Katabump_Hosting-0066ff?style=for-the-badge&logo=serverfault&logoColor=white" alt="Katabump Hosting" /></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/MIT_License-ffa500?style=for-the-badge&logo=opensourceinitiative&logoColor=white" alt="MIT License" /></a>
+</p>
+
+> 💡 Suggest a command in chat with `.reqcmd <idea>`
 
 ## 📜 License
 
-Released under the MIT License. See [LICENSE](LICENSE).
+Released under the MIT License.
 
 <div align="center">
 
@@ -341,3 +340,5 @@ Released under the MIT License. See [LICENSE](LICENSE).
 ⭐ Star the repo if you enjoy it. It keeps the project alive.
 
 </div>
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,12,20,24&height=140&section=footer" alt="" width="100%" />
