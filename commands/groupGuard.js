@@ -20,10 +20,28 @@ const {
 } = require('../lib/botKit');
 
 const store = createStore('groupguard', { groups: {}, afk: {}, schedules: [] });
-const cfg = (chatId) => { if (!store.data.groups[chatId]) store.data.groups[chatId] = {}; return store.data.groups[chatId]; };
+const cfg = (chatId) => {
+    if (!store.data.groups[chatId]) store.data.groups[chatId] = {};
+    return store.data.groups[chatId];
+};
 
 const spamMap = new Map();
 const slowMap = new Map();
+
+function bareNum(jid) {
+    return String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '') || normJid(jid);
+}
+
+async function isPrivilegedSender(sock, chatId, message) {
+    if (message?.key?.fromMe) return true;
+    const sender = getSenderId(message);
+    if (!sender) return false;
+    try {
+        return Boolean(await isOwnerOrSudo(sender, sock, chatId));
+    } catch (_) {
+        return false;
+    }
+}
 
 // ---------------------------------------------------------------- gates
 async function adminGate(sock, chatId, message, { needBot = false } = {}) {
@@ -32,7 +50,8 @@ async function adminGate(sock, chatId, message, { needBot = false } = {}) {
         return null;
     }
     const gc = await getGroupContext(sock, chatId, message);
-    if (!gc.isAdmin && !(await isOwnerOrSudo(sock, chatId, message))) {
+    const privileged = await isPrivilegedSender(sock, chatId, message);
+    if (!gc.isAdmin && !privileged) {
         await reply(sock, chatId, message, banner('🔒 ADMINS ONLY', ['Only group admins can use this command.']));
         return null;
     }
@@ -59,12 +78,23 @@ function isChannelForward(message) {
 
 async function punish(sock, chatId, message, action, reason) {
     const sender = getSenderId(message);
+    const senderKey = bareNum(sender) || normJid(sender);
+    const mentionJid = sender && sender.includes('@') ? sender : (senderKey ? `${senderKey}@s.whatsapp.net` : '');
+
     try { await sock.sendMessage(chatId, { delete: message.key }); } catch (_) {}
-    if (action === 'kick') {
-        try { await sock.groupParticipantsUpdate(chatId, [sender], 'remove'); } catch (_) {}
-        await sock.sendMessage(chatId, { text: `🚫 @${normJid(sender)} was removed. ${reason}`, mentions: [sender] });
+    if (action === 'kick' && mentionJid) {
+        try { await sock.groupParticipantsUpdate(chatId, [mentionJid], 'remove'); } catch (_) {}
+        await sock.sendMessage(chatId, {
+            text: `🚫 @${senderKey} was removed. ${reason}`,
+            mentions: [mentionJid]
+        });
+    } else if (mentionJid) {
+        await sock.sendMessage(chatId, {
+            text: `⚠️ @${senderKey} ${reason}`,
+            mentions: [mentionJid]
+        });
     } else {
-        await sock.sendMessage(chatId, { text: `⚠️ @${normJid(sender)} ${reason}`, mentions: [sender] });
+        await sock.sendMessage(chatId, { text: `⚠️ ${reason}` });
     }
 }
 
@@ -72,22 +102,33 @@ async function punish(sock, chatId, message, action, reason) {
 async function afkHook(sock, chatId, message) {
     const afk = store.data.afk;
     const sender = getSenderId(message);
-    const key = normJid(sender);
+    const key = bareNum(sender) || normJid(sender);
 
-    if (afk[key]) {
+    if (key && afk[key]) {
         const mins = Math.max(1, Math.round((Date.now() - afk[key].since) / 60000));
         delete afk[key];
         store.save();
-        await sock.sendMessage(chatId, { text: `👋 Welcome back @${key}! You were AFK for ${mins} min.`, mentions: [sender] }, { quoted: message });
+        const mentions = sender && sender.includes('@') ? [sender] : [`${key}@s.whatsapp.net`];
+        await sock.sendMessage(
+            chatId,
+            { text: `👋 Welcome back @${key}! You were AFK for ${mins} min.`, mentions },
+            { quoted: message }
+        );
         return;
     }
 
     const ci = getContextInfo(message);
-    const targets = new Set([...(ci?.mentionedJid || []), ci?.participant].filter(Boolean).map(normJid));
-    for (const t of targets) {
-        if (afk[t]) {
+    const rawTargets = [...(ci?.mentionedJid || []), ci?.participant].filter(Boolean);
+    for (const rawTarget of rawTargets) {
+        const t = bareNum(rawTarget) || normJid(rawTarget);
+        if (t && afk[t]) {
             const mins = Math.max(1, Math.round((Date.now() - afk[t].since) / 60000));
-            await sock.sendMessage(chatId, { text: `💤 @${t} is AFK (${mins} min). Reason: ${afk[t].reason}`, mentions: [`${t}@s.whatsapp.net`] }, { quoted: message });
+            const mentionJid = String(rawTarget).includes('@') ? String(rawTarget) : `${t}@s.whatsapp.net`;
+            await sock.sendMessage(
+                chatId,
+                { text: `💤 @${t} is AFK (${mins} min). Reason: ${afk[t].reason}`, mentions: [mentionJid] },
+                { quoted: message }
+            );
             break;
         }
     }
@@ -101,11 +142,15 @@ async function runGuards(sock, message) {
 
         await afkHook(sock, chatId, message);
 
+        const gc = await getGroupContext(sock, chatId, message);
+        const privileged = await isPrivilegedSender(sock, chatId, message);
+        if (gc.isAdmin || privileged) return false;
+
         const g = store.data.groups[chatId];
         if (!g) return false;
 
         const sender = getSenderId(message);
-        const k = `${chatId}:${sender}`;
+        const k = `${chatId}:${bareNum(sender) || normJid(sender)}`;
         const now = Date.now();
         let violation = null;
 
@@ -136,9 +181,7 @@ async function runGuards(sock, message) {
         }
 
         if (!violation) return false;
-
-        const gc = await getGroupContext(sock, chatId, message);
-        if (gc.isAdmin || !gc.isBotAdmin || (await isOwnerOrSudo(sock, chatId, message))) return false;
+        if (!gc.isBotAdmin) return false;
 
         if (violation.action === 'silent') {
             try { await sock.sendMessage(chatId, { delete: message.key }); } catch (_) {}
@@ -163,12 +206,13 @@ async function onParticipantsUpdate(sock, update) {
         const allowed = g.antifake.prefixes || [];
         const remove = [];
         for (const raw of participants || []) {
-            const jid = typeof raw === 'string' ? raw : raw.id;
+            const jid = typeof raw === 'string' ? raw : raw?.id;
+            if (!jid) continue;
             let phone = normJid(jid);
             if (String(jid).endsWith('@lid')) {
-                const p = meta.participants.find((x) => x.id === jid || x.lid === jid);
+                const p = (meta?.participants || []).find((x) => x.id === jid || x.lid === jid);
                 phone = normJid(p?.phoneNumber || p?.jid || '');
-                if (!phone) continue; // cannot verify, leave alone
+                if (!phone) continue;
             }
             if (!allowed.some((pre) => phone.startsWith(pre))) remove.push(jid);
         }
@@ -184,10 +228,11 @@ async function onParticipantsUpdate(sock, update) {
 // ---------------------------------------------------------------- schedulers
 const fired = new Set();
 let schedulerStarted = false;
-const sockets = new Map(); // latest socket per account (main bot and mini-bots)
+const sockets = new Map();
 
 function initSchedulers(sock) {
-    sockets.set(normJid(sock?.user?.id), sock);
+    const key = bareNum(sock?.user?.id) || normJid(sock?.user?.id) || 'default';
+    sockets.set(key, sock);
     if (schedulerStarted) return;
     schedulerStarted = true;
     setInterval(async () => {
@@ -197,12 +242,11 @@ function initSchedulers(sock) {
                 const id = `${s.chatId}|${s.action}|${s.time}|${date}`;
                 if (s.time !== time || fired.has(id)) continue;
                 fired.add(id);
-                // try each connected account until one is able to change this group
                 let failure;
-                for (const sock of sockets.values()) {
+                for (const activeSock of sockets.values()) {
                     try {
-                        await sock.groupSettingUpdate(s.chatId, s.action === 'lock' ? 'announcement' : 'not_announcement');
-                        await sock.sendMessage(s.chatId, {
+                        await activeSock.groupSettingUpdate(s.chatId, s.action === 'lock' ? 'announcement' : 'not_announcement');
+                        await activeSock.sendMessage(s.chatId, {
                             text: s.action === 'lock' ? '🔒 Group locked. Only admins can send messages.' : '🔓 Group unlocked. Everyone can send messages.'
                         });
                         failure = null;
@@ -339,14 +383,17 @@ commands.cancelunlock = cancelCmd('unlock');
 commands.kickall = async (sock, chatId, message) => {
     const gc = await adminGate(sock, chatId, message, { needBot: true });
     if (!gc) return;
-    if (!gc.isCreator && !(await isOwnerOrSudo(sock, chatId, message))) {
+    const privileged = await isPrivilegedSender(sock, chatId, message);
+    if (!gc.isCreator && !privileged) {
         return reply(sock, chatId, message, banner('🔒 RESTRICTED', ['Only the group creator or bot owner can use `.kickall`.']));
     }
     if ((getArgs(message)[0] || '').toLowerCase() !== 'confirm') {
         return reply(sock, chatId, message, banner('⚠️ KICK ALL', ['This removes EVERY non-admin member.', 'To continue send: `.kickall confirm`']));
     }
-    const botId = normJid(sock.user?.id);
-    const targets = gc.meta.participants.filter((p) => !p.admin && normJid(p.id) !== botId).map((p) => p.id);
+    const botId = bareNum(sock.user?.id) || normJid(sock.user?.id);
+    const targets = (gc.meta?.participants || [])
+        .filter((p) => !p.admin && (bareNum(p.id) || normJid(p.id)) !== botId)
+        .map((p) => p.id);
     await reply(sock, chatId, message, banner('🧹 KICK ALL', [`Removing ${targets.length} member(s)…`]));
     let removed = 0;
     for (let i = 0; i < targets.length; i += 5) {
@@ -379,9 +426,11 @@ commands.rules = async (sock, chatId, message) => {
 // ---- afk
 commands.afk = async (sock, chatId, message) => {
     const reason = getRest(message) || 'No reason given';
-    const key = normJid(getSenderId(message));
-    store.data.afk[key] = { reason: reason.slice(0, 200), since: Date.now() };
-    store.save();
+    const key = bareNum(getSenderId(message)) || normJid(getSenderId(message));
+    if (key) {
+        store.data.afk[key] = { reason: reason.slice(0, 200), since: Date.now() };
+        store.save();
+    }
     return reply(sock, chatId, message, banner('💤 AFK', [`You are now AFK: ${reason.slice(0, 200)}`, '_Send any message to come back._']));
 };
 
@@ -399,7 +448,7 @@ commands.poll = async (sock, chatId, message) => {
 commands.tagadmins = async (sock, chatId, message) => {
     if (!chatId.endsWith('@g.us')) return reply(sock, chatId, message, banner('⚠️ GROUP ONLY', ['Use this in a group.']));
     const meta = await getGroupMeta(sock, chatId);
-    const admins = meta.participants.filter((p) => p.admin);
+    const admins = (meta?.participants || []).filter((p) => p.admin);
     const text = getRest(message) || 'Admins, your attention please!';
     const lines = admins.map((p) => `• @${normJid(p.phoneNumber || p.id)}`);
     return sock.sendMessage(chatId, { text: `📣 *${text}*\n\n${lines.join('\n')}`, mentions: admins.map((p) => p.id) }, { quoted: message });
