@@ -353,6 +353,7 @@ const setProfilePicture = require('./commands/setpp');
 const { setGroupDescription, setGroupName, setGroupPhoto } = require('./commands/groupmanage');
 const instagramCommand = require('./commands/instagram');
 const facebookCommand = require('./commands/facebook');
+const pinterestCommand = require('./commands/pinterest');
 const spotifyCommand = require('./commands/spotify');
 const playCommand = require('./commands/play');
 const tiktokCommand = require('./commands/tiktok');
@@ -1812,6 +1813,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await facebookCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
+            case userMessage === '.pin' || userMessage.startsWith('.pin ') || userMessage === '.pinterest' || userMessage.startsWith('.pinterest '): {
+                const pinArgs = rawText.replace(/^\.(?:pin|pinterest)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await pinterestCommand(sock, chatId, message, pinArgs);
+                commandExecuted = true;
+                break;
+            }
             case userMessage.startsWith('.music'):
                 await playCommand(sock, chatId, message);
                 commandExecuted = true;
