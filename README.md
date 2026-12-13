@@ -1,4 +1,4 @@
-<img src="assets/garland.svg" alt="Christmas lights" width="100%" />
+<img src="assests/garland.svg" alt="Christmas lights" width="100%" />
 
 <div align="center">
 
@@ -35,7 +35,7 @@
 
 </div>
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 ## 👁️ What is TRESFOR-XD?
 
@@ -50,7 +50,7 @@
 </tr>
 </table>
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 ## 👀 See it in action
 
@@ -64,7 +64,7 @@
 .wordle                    start a word game
 ```
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 <a name="features"></a>
 
@@ -83,7 +83,7 @@
 | 🤖 **Mini-bot** | Pair additional numbers from a running bot |
 | 🔄 **Updates** | `.checkupdate` and `.update` from chat |
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 <a name="deploy"></a>
 
@@ -109,7 +109,7 @@ TRESFOR-XD is deployed on **Katabump**. No commands to type on your own computer
 
 > Audio effects and AI photo styles need `ffmpeg` on the server.
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 ## ⚙️ Configuration
 
@@ -127,181 +127,7 @@ Optional environment variables:
 
 > Never commit session files, API keys or `.env` to a public repo.
 
-<img src="assets/divider.svg" alt="" width="100%" />
-
-## 📖 Command catalogue
-
-Open a section to see its commands. In chat, use `.menu`, `.sections` or `.section <name>`.
-
-<details>
-<summary><b>🤖 AI CHAT</b> (13)</summary>
-<br/>
-
-`.allam <question>` · `.attp <text>` · `.bananagen <prompt>` · `.diffusion <prompt>` · `.flux <prompt>` · `.gemini <question>` · `.gpt <question>` · `.imagine <prompt>` · `.lyrics <song>` · `.qwen <question>` · `.sora <prompt>` · `.tts <text>` · `.txt2video <prompt>`
-
-</details>
-
-<details>
-<summary><b>✨ AI PHOTO STYLES</b> (13)</summary>
-<br/>
-
-`.editai <change>` · `.ghibli` · `.imageedit <change>` · `.toanime` · `.tobald` · `.tocartoon` · `.tochibi` · `.todisney` · `.tofigure` · `.tomanga` · `.topixar` · `.topolaroid` · `.toroblox`
-
-</details>
-
-<details>
-<summary><b>🎌 ANIME ANICADE</b> (6)</summary>
-<br/>
-
-`.anicade` · `.anime <title>` · `.animeani <title>` · `.animerec` · `.animesite` · `.index <A-Z|#>`
-
-</details>
-
-<details>
-<summary><b>⛩️ ANIME REACTIONS</b> (10)</summary>
-<br/>
-
-`.cry` · `.facepalm` · `.hug` · `.kiss` · `.loli` · `.nom` · `.pat` · `.poke` · `.quote` · `.wink`
-
-</details>
-
-<details>
-<summary><b>🎮 ARCADE GAMES</b> (21)</summary>
-<br/>
-
-`.answer <answer>` · `.aviator <stake> <mult>` · `c1-c7` · `.c4 @user` · `.connect4 @user` · `.crash <stake> <mult>` · `.dare` · `.dice` · `.guess <letter|answer>` · `.guessflag` · `.hangman` · `.hint` · `.riddle` · `.rps <rock|paper|scissors>` · `.scramble` · `.slots` · `.tictactoe @user` · `.trivia` · `.truth` · `.wordle` · `.wyr`
-
-</details>
-
-<details>
-<summary><b>🎚️ AUDIO EFFECTS</b> (21)</summary>
-<br/>
-
-`.8d` · `.alien` · `.areverse` · `.audiofx` · `.bass` · `.blown` · `.deep` · `.earrape` · `.echo` · `.fast` · `.fat` · `.nightcore` · `.radio` · `.reverb` · `.robot` · `.slow` · `.squirrel` · `.tempo <0.25-4>` · `.tremolo` · `.vibrato` · `.volume <0.1-10>`
-
-</details>
-
-<details>
-<summary><b>🧩 CARDS EFFECTS</b> (19)</summary>
-<br/>
-
-`.circle` · `.comrade` · `.gay` · `.glass` · `.heart` · `.horny` · `.its-so-stupid` · `.jail` · `.lgbt` · `.lolice` · `.namecard` · `.oogway` · `.oogway2` · `.passed` · `.simpcard` · `.tonikawa` · `.triggered` · `.tweet` · `.ytcomment`
-
-</details>
-
-<details>
-<summary><b>🌐 CORE INFO</b> (20)</summary>
-<br/>
-
-`.admins` · `.alive` · `.cmdreqs [clear]` · `.getpp <@user/reply>` · `.groupinfo` · `.help` · `.info` · `.jid` · `.menu` · `.newcmds` · `.owner` · `.pacecmds` · `.ping` · `.progresscmds` · `.reqcmd <idea>` · `.section <name|#>` · `.sections` · `.staff` · `.url` · `.vv`
-
-</details>
-
-<details>
-<summary><b>🌏 GALLERY PIES</b> (8)</summary>
-<br/>
-
-`.china` · `.india` · `.indonesia` · `.japan` · `.korea` · `.malaysia` · `.pies <country>` · `.thailand`
-
-</details>
-
-<details>
-<summary><b>👮 GROUP ADMIN</b> (38)</summary>
-<br/>
-
-`.add <number/@user>` · `.antibadword` · `.antigroupmention <on/off/kick>` · `.antilink` · `.antitag <on/off>` · `.ban @user` · `.chatbot` · `.clear` · `.contact <@user/reply>` · `.del` · `.delete` · `.demote @user` · `.goodbye <on/off>` · `.hidetag <message>` · `.history <on/off>` · `.kick @user` · `.mute <mins>` · `.promote @user` · `.resetlink` · `.save [phone/@user/latest/list]` · `.savestatus [phone/@user/latest/list]` · `.setgdesc <description>` · `.setgname <new name>` · `.setgpp` · `.tag <message>` · `.tagall` · `.tagnotadmin` · `.timeout <@user/reply> [mins]` · `.timeouts` · `.unban @user` · `.unmute` · `.untimeout <@user/reply>` · `.vcf` · `.vcf delete` · `.vcf preview` · `.warn @user` · `.warnings @user` · `.welcome <on/off>`
-
-</details>
-
-<details>
-<summary><b>🛡️ GROUP PROTECTION</b> (17)</summary>
-<br/>
-
-`.acceptall` · `.afk [reason]` · `.antibot <on/off>` · `.antichannelfwd <on/off>` · `.antifakenumber <on/off>` · `.antispam <on/off>` · `.cancellock` · `.cancelunlock` · `.kickall` · `.listrequest` · `.lockat <HH:MM>` · `.poll <q|a|b>` · `.rejectall` · `.rules [set/clear]` · `.slowmode <secs/off>` · `.tagadmins` · `.unlockat <HH:MM>`
-
-</details>
-
-<details>
-<summary><b>📥 MEDIA DOWNLOADS</b> (11)</summary>
-<br/>
-
-`.apk <app name>` · `.facebook <link>` · `.instagram <link>` · `.movie <title>` · `.play <song name>` · `.song <song name>` · `.spotify <query>` · `.tiktok <link>` · `.toaudio (reply video)` · `.video <song name>` · `.ytmp4 <link>`
-
-</details>
-
-<details>
-<summary><b>🎨 MEDIA EDITOR</b> (14)</summary>
-<br/>
-
-`.asticker (reply audio)` · `.audiosticker (reply audio)` · `.blur` · `.crop` · `.emojimix <emj1>+<emj2>` · `.igs <insta link>` · `.igsc <insta link>` · `.remini` · `.removebg` · `.s` · `.simage` · `.sticker` · `.take <packname>` · `.tgsticker <link>`
-
-</details>
-
-<details>
-<summary><b>🤖 MINI BOT</b> (8)</summary>
-<br/>
-
-`.mb <subcmd>` · `.minibot disconnect [number]` · `.minibot pair <number>` · `.minibot panel` · `.minibot refresh [number]` · `.minibot status` · `.pair <number>` · `.relink [number]`
-
-</details>
-
-<details>
-<summary><b>🔐 OWNER CONTROLS</b> (23)</summary>
-<br/>
-
-`.anticall <on/off>` · `.antidelete` · `.autoreact <on/off>` · `.autoread <on/off>` · `.autostatus <on/off>` · `.autostatus react <on/off>` · `.autotyping <on/off>` · `.bc [scope] <message>` · `.broadcast [scope] <message>` · `.checkupdate` · `.clearsession` · `.cleartmp` · `.mention <on/off>` · `.mode <public/private>` · `.pmblocker <on/off/status>` · `.pmblocker setmsg <text>` · `.setmention` · `.setpp` · `.settings` · `.sitescan <domain> [deep]` · `.sudo` · `.tostatus [text/media]` · `.update`
-
-</details>
-
-<details>
-<summary><b>💻 REPO SOURCE</b> (5)</summary>
-<br/>
-
-`.git` · `.github` · `.repo` · `.sc` · `.script`
-
-</details>
-
-<details>
-<summary><b>🎉 SOCIAL FUN</b> (19)</summary>
-<br/>
-
-`.8ball <question>` · `.character @user` · `.coin` · `.compliment @user` · `.fact` · `.flip` · `.flirt` · `.goodnight` · `.insult @user` · `.joke` · `.meme` · `.quote` · `.roast @user` · `.roseday` · `.shayari` · `.ship @user` · `.simp @user` · `.stupid @user [text]` · `.wasted @user`
-
-</details>
-
-<details>
-<summary><b>🔤 TEXT STUDIO</b> (18)</summary>
-<br/>
-
-`.1917 <text>` · `.arena <text>` · `.blackpink <text>` · `.devil <text>` · `.fire <text>` · `.glitch <text>` · `.hacker <text>` · `.ice <text>` · `.impressive <text>` · `.leaves <text>` · `.light <text>` · `.matrix <text>` · `.metallic <text>` · `.neon <text>` · `.purple <text>` · `.sand <text>` · `.snow <text>` · `.thunder <text>`
-
-</details>
-
-<details>
-<summary><b>🎓 UNIVERSITY</b> (19)</summary>
-<br/>
-
-`.antonym <word>` · `.arxiv <topic>` · `.cite <auth|yr|title|src>` · `.define <word>` · `.docfind <topic> [pdf|doc|md]` · `.essayplan <question>` · `.evidence <statement>` · `.gdrive <link> [pdf]` · `.gpa <grade:credits ...>` · `.grammar <text>` · `.outline <topic>` · `.refs [style]` · `.remind <when> <message>` · `.reminders` · `.scholar <question>` · `.synonym <word>` · `.unremind <id|all>` · `.wiki <topic>` · `.wordcount (reply)`
-
-</details>
-
-<details>
-<summary><b>🛠️ USEFUL TOOLS</b> (18)</summary>
-<br/>
-
-`.age <YYYY-MM-DD>` · `.ascii <text>` · `.base64 <text>` · `.binary <text>` · `.calc <expression>` · `.crypto <coin>` · `.currency <amt> <from> <to>` · `.earthquake` · `.gitstalk <user>` · `.hash <text>` · `.news` · `.npm <package>` · `.qr <text>` · `.short <link>` · `.shorten <link>` · `.ss <link>` · `.trt <text> <lang>` · `.weather <city>`
-
-</details>
-
-<details>
-<summary><b>🌸 WAIFU RANKS</b> (10)</summary>
-<br/>
-
-`claim` · `.harem` · `.roll` · `.waifu` · `.waifu daily` · `.waifu gift @user <id>` · `.waifu pay @user <amount>` · `.waifu sell <id>` · `.waifu view <id>` · `.wallet`
-
-</details>
-
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 <a name="anime"></a>
 
@@ -320,7 +146,7 @@ Type a title and get its ANICADE page.
 .anime 52299      or a MyAnimeList ID
 ```
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 <a name="help"></a>
 
@@ -334,7 +160,7 @@ Type a title and get its ANICADE page.
 | Bot ignores other people | Send `.mode public` |
 | Pairing fails | Check the number format, then restart for a new code |
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 ## 🔒 Privacy and responsible use
 
@@ -343,7 +169,7 @@ Type a title and get its ANICADE page.
 - Run `.sitescan ... deep` only on sites you own.
 - TRESFOR-XD is not affiliated with WhatsApp. Automation can get a number restricted, so follow WhatsApp's Terms of Service and avoid spam.
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 <a name="contact"></a>
 
@@ -357,7 +183,7 @@ Type a title and get its ANICADE page.
 
 > 💡 Suggest a command in chat with `.reqcmd <idea>`
 
-<img src="assets/divider.svg" alt="" width="100%" />
+<img src="assests/divider.svg" alt="" width="100%" />
 
 ## 📜 License
 
@@ -373,6 +199,6 @@ Released under the MIT License.
 
 </div>
 
-<img src="assets/footer.svg" alt="Merry Christmas" width="100%" />
+<img src="assests/footer.svg" alt="Merry Christmas" width="100%" />
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0a1a5c&height=140&section=footer" alt="" width="100%" />
