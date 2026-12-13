@@ -164,6 +164,73 @@ const { formatCard, formatError } = require('./lib/uiFormat');
 const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
 
 // ============================================================================
+// NEWSLETTER & GLOBAL BOT METADATA
+// ============================================================================
+const DEFAULT_NEWSLETTER_JID = '120363421318325497@newsletter';
+const DEFAULT_NEWSLETTER_NAME = 'TRESFOR-XD • ANICADE™ TECH';
+const DEFAULT_NEWSLETTER_MSG_ID = 101;
+
+const TRESFOR_BOT_INFO = {
+    bot: '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
+    powered: 'ANICADE™ TECH',
+    version: '2.0',
+    owner: 'Tresfor Wrld',
+    youtube: 'N/A',
+    active: '⚡ 336 Commands',
+    status: '🟢 Online 24/7'
+};
+
+global.tresforBotInfo = TRESFOR_BOT_INFO;
+global.newsletterJid = String(settings.newsletterJid || process.env.NEWSLETTER_JID || DEFAULT_NEWSLETTER_JID).trim();
+global.newsletterName = String(settings.newsletterName || process.env.NEWSLETTER_NAME || DEFAULT_NEWSLETTER_NAME).trim();
+global.newsletterServerMessageId = Number(settings.newsletterServerMessageId || process.env.NEWSLETTER_MSG_ID || DEFAULT_NEWSLETTER_MSG_ID);
+
+function getActiveNewsletterInfo() {
+    return {
+        newsletterJid: String(settings.newsletterJid || process.env.NEWSLETTER_JID || global.newsletterJid || DEFAULT_NEWSLETTER_JID).trim(),
+        newsletterName: String(settings.newsletterName || process.env.NEWSLETTER_NAME || global.newsletterName || DEFAULT_NEWSLETTER_NAME).trim(),
+        serverMessageId: Number(settings.newsletterServerMessageId || process.env.NEWSLETTER_MSG_ID || global.newsletterServerMessageId || DEFAULT_NEWSLETTER_MSG_ID)
+    };
+}
+
+const channelInfo = {
+    contextInfo: {
+        forwardingScore: 999,
+        isForwarded: true,
+        forwardedNewsletterMessageInfo: getActiveNewsletterInfo()
+    }
+};
+
+const wrappedSockets = new WeakSet();
+
+function attachGlobalNewsletterToSocket(sock) {
+    if (!sock || typeof sock.sendMessage !== 'function' || wrappedSockets.has(sock)) return;
+    wrappedSockets.add(sock);
+
+    const origSendMessage = sock.sendMessage.bind(sock);
+    sock.sendMessage = async (jid, content, options = {}) => {
+        if (content && typeof content === 'object' && !content.react && !content.delete) {
+            const nl = getActiveNewsletterInfo();
+            if (nl.newsletterJid) {
+                const existingCtx = content.contextInfo && typeof content.contextInfo === 'object'
+                    ? content.contextInfo
+                    : {};
+                content = {
+                    ...content,
+                    contextInfo: {
+                        forwardingScore: existingCtx.forwardingScore || 999,
+                        isForwarded: existingCtx.isForwarded ?? true,
+                        ...existingCtx,
+                        forwardedNewsletterMessageInfo: existingCtx.forwardedNewsletterMessageInfo || nl
+                    }
+                };
+            }
+        }
+        return await origSendMessage(jid, content, options);
+    };
+}
+
+// ============================================================================
 // CHANNEL / NEWSLETTER AUTO-FOLLOW HELPER
 // ============================================================================
 const followedSockets = new WeakSet();
@@ -184,11 +251,7 @@ async function followChannelSafely(sock, newsletterJid) {
 function triggerAutoFollowForSocket(sock) {
     if (!sock || followedSockets.has(sock)) return;
     followedSockets.add(sock);
-    const newsletterJid = String(
-        settings.newsletterJid ||
-        process.env.NEWSLETTER_JID ||
-        ''
-    ).trim();
+    const newsletterJid = getActiveNewsletterInfo().newsletterJid;
     if (!newsletterJid) return;
     followChannelSafely(sock, newsletterJid).catch(() => {});
 }
@@ -300,7 +363,8 @@ function unavailableCommand(name) {
             await sock.sendMessage(chatId, {
                 text: formatError(
                     'FEATURE UNAVAILABLE',
-                    `*${name}* could not load on the server. Re-upload the university, assignment and reminders command files, then restart. Check the console for [LOAD] errors.`
+                    `*${name}* could not load on the server. Re-upload the university, assignment and reminders command files, then restart. Check the console for [LOAD] errors.`,
+                    { info: TRESFOR_BOT_INFO }
                 )
             }, { quoted: message });
         } catch (_) {}
@@ -496,7 +560,7 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
                 text: formatCard('MUTE STRIKE REMOVAL', [
                     `${userTag} reached *${MAX_MUTED_STRIKES}/${MAX_MUTED_STRIKES}* deleted messages while muted.`,
                     'Removed from the group automatically.'
-                ]),
+                ], { info: TRESFOR_BOT_INFO }),
                 mentions: [mentionJid]
             });
         } catch (kickErr) {
@@ -510,7 +574,7 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
             `${userTag}, you are muted/on timeout.`,
             'Message deleted to keep chat clean.',
             `Strikes : *${nextCount}/${MAX_MUTED_STRIKES}* (Removal at *${MAX_MUTED_STRIKES}*)`
-        ]),
+        ], { info: TRESFOR_BOT_INFO }),
         mentions: [mentionJid]
     });
     return true;
@@ -524,25 +588,13 @@ global.author = settings.author;
 global.channelLink = "";
 global.ytch = "";
 
-const channelInfo = {
-    contextInfo: {
-        forwardingScore: 1,
-        isForwarded: true,
-        forwardedNewsletterMessageInfo: {
-            newsletterJid: '',
-            newsletterName: '',
-            serverMessageId: -1
-        }
-    }
-};
-
 // Helper for .jid command
 async function groupJidCommand(sock, chatId, message) {
     const groupJid = message.key.remoteJid;
 
     if (!groupJid.endsWith('@g.us')) {
         return await sock.sendMessage(chatId, {
-            text: formatError('GROUP ONLY', 'This command can only be used in a group.')
+            text: formatError('GROUP ONLY', 'This command can only be used in a group.', { info: TRESFOR_BOT_INFO })
         }, {
             quoted: message
         });
@@ -551,7 +603,7 @@ async function groupJidCommand(sock, chatId, message) {
     await sock.sendMessage(chatId, {
         text: formatCard('GROUP JID', [
             `JID : ${groupJid}`
-        ])
+        ], { info: TRESFOR_BOT_INFO })
     }, {
         quoted: message
     });
@@ -597,6 +649,7 @@ function extractCommandText(message) {
 
 // Entry point: tracks which bot messages belong to which user, then runs the real handler.
 async function handleMessages(sock, messageUpdate, printLog) {
+    attachGlobalNewsletterToSocket(sock);
     try { installSendTracker(sock); } catch (_) {}
 
     triggerAutoFollowForSocket(sock);
@@ -703,8 +756,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             if (buttonId === 'channel') {
                 await sock.sendMessage(chatId, {
                     text: formatCard('OFFICIAL CHANNEL', [
-                        'Join our channel for updates.'
-                    ])
+                        'Join our channel for updates.',
+                        `Newsletter : ${DEFAULT_NEWSLETTER_JID}`
+                    ], { info: TRESFOR_BOT_INFO }),
+                    ...channelInfo
                 }, { quoted: message });
                 return;
             } else if (buttonId === 'owner') {
@@ -714,7 +769,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await sock.sendMessage(chatId, {
                     text: formatCard('SUPPORT GROUP', [
                         'https://chat.whatsapp.com/GA4WrOFythU6g3BFVubYM7?mode=wwt'
-                    ])
+                    ], { info: TRESFOR_BOT_INFO }),
+                    ...channelInfo
                 }, { quoted: message });
                 return;
             }
@@ -753,7 +809,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             if (isBanned(senderId) && !userMessage.startsWith('.unban')) {
                 if (Math.random() < 0.1) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('BANNED', 'You are banned from using the bot. Contact an admin to get unbanned.'),
+                        text: formatError('BANNED', 'You are banned from using the bot. Contact an admin to get unbanned.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     });
                 }
@@ -890,7 +946,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const pmState = readPmBlockerState();
                 if (pmState.enabled) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('PM BLOCKED', pmState.message || 'Private messages are blocked. Please contact the owner in groups only.')
+                        text: formatError('PM BLOCKED', pmState.message || 'Private messages are blocked. Please contact the owner in groups only.', { info: TRESFOR_BOT_INFO }),
+                        ...channelInfo
                     });
                     await new Promise(r => setTimeout(r, 1500));
                     try { await sock.updateBlockStatus(chatId, 'block'); } catch (e) { }
@@ -936,7 +993,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
             if (!isBotAdmin) {
                 await sock.sendMessage(chatId, {
-                    text: formatError('ADMIN REQUIRED', 'Please make the bot an admin to use admin commands.'),
+                    text: formatError('ADMIN REQUIRED', 'Please make the bot an admin to use admin commands.', { info: TRESFOR_BOT_INFO }),
                     ...channelInfo
                 }, { quoted: message });
                 return;
@@ -957,7 +1014,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             ) {
                 if (!isSenderAdmin && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.'),
+                        text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -968,7 +1025,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         if (isOwnerCommand) {
             if (!message.key.fromMe && !senderIsOwnerOrSudo) {
                 await sock.sendMessage(chatId, {
-                    text: formatError('OWNER ONLY', 'This command is only available for the owner or sudo!')
+                    text: formatError('OWNER ONLY', 'This command is only available for the owner or sudo!', { info: TRESFOR_BOT_INFO }),
+                    ...channelInfo
                 }, { quoted: message });
                 return;
             }
@@ -1060,7 +1118,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await simageCommand(sock, quotedMessage, chatId);
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('STICKER REQUIRED', 'Please reply to a sticker with *.simage* to convert it.'),
+                        text: formatError('STICKER REQUIRED', 'Please reply to a sticker with *.simage* to convert it.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1327,7 +1385,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const muteDuration = muteArg !== undefined ? parseInt(muteArg, 10) : undefined;
                 if (muteArg !== undefined && (isNaN(muteDuration) || muteDuration <= 0)) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('INVALID MINUTES', 'Please provide a valid number of minutes or use *.mute* with no number.'),
+                        text: formatError('INVALID MINUTES', 'Please provide a valid number of minutes or use *.mute* with no number.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                 } else {
@@ -1343,7 +1401,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.ban'):
                 if (!isGroup && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('OWNER ONLY', 'Only owner/sudo can use *.ban* in private chat.')
+                        text: formatError('OWNER ONLY', 'Only owner/sudo can use *.ban* in private chat.', { info: TRESFOR_BOT_INFO }),
+                        ...channelInfo
                     }, { quoted: message });
                     break;
                 }
@@ -1353,7 +1412,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.unban'):
                 if (!isGroup && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('OWNER ONLY', 'Only owner/sudo can use *.unban* in private chat.')
+                        text: formatError('OWNER ONLY', 'Only owner/sudo can use *.unban* in private chat.', { info: TRESFOR_BOT_INFO }),
+                        ...channelInfo
                     }, { quoted: message });
                     break;
                 }
@@ -1401,14 +1461,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.antilink'):
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
                 }
                 if (!isBotAdmin) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('ADMIN REQUIRED', 'Please make the bot an admin first.'),
+                        text: formatError('ADMIN REQUIRED', 'Please make the bot an admin first.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1419,14 +1479,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.antitag'):
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
                 }
                 if (!isBotAdmin) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('ADMIN REQUIRED', 'Please make the bot an admin first.'),
+                        text: formatError('ADMIN REQUIRED', 'Please make the bot an admin first.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1457,13 +1517,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                         await welcomeCommand(sock, chatId, message);
                     } else {
                         await sock.sendMessage(chatId, {
-                            text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.'),
+                            text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.', { info: TRESFOR_BOT_INFO }),
                             ...channelInfo
                         }, { quoted: message });
                     }
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1476,13 +1536,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                         await goodbyeCommand(sock, chatId, message);
                     } else {
                         await sock.sendMessage(chatId, {
-                            text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.'),
+                            text: formatError('ADMIN ONLY', 'Sorry, only group admins can use this command.', { info: TRESFOR_BOT_INFO }),
                             ...channelInfo
                         }, { quoted: message });
                     }
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1491,7 +1551,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.antibadword'): {
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1499,7 +1559,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const adminStatus = await getCachedGroupAdminStatus();
                 if (!adminStatus.isBotAdmin) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('ADMIN REQUIRED', 'Bot must be admin to use this feature.'),
+                        text: formatError('ADMIN REQUIRED', 'Bot must be admin to use this feature.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1511,7 +1571,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.chatbot'): {
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups.'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1519,7 +1579,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const chatbotAdminStatus = await getCachedGroupAdminStatus();
                 if (!chatbotAdminStatus.isSenderAdmin && !message.key.fromMe && !senderIsSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('ADMIN ONLY', 'Only admins or bot owner can use this command.'),
+                        text: formatError('ADMIN ONLY', 'Only admins or bot owner can use this command.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1532,7 +1592,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage === '.groupinfo' || userMessage === '.infogp' || userMessage === '.infogrupo':
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups!'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups!', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1543,7 +1603,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage === '.resetlink' || userMessage === '.revoke' || userMessage === '.anularlink':
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups!'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups!', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1554,7 +1614,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage === '.staff' || userMessage === '.admins' || userMessage === '.listadmin':
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups!'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups!', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1621,7 +1681,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.mode'): {
                 if (!message.key.fromMe && !senderIsOwnerOrSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('OWNER ONLY', 'Only bot owner can use this command!'),
+                        text: formatError('OWNER ONLY', 'Only bot owner can use this command!', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1636,7 +1696,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                             'Usage        : *.mode public/private*',
                             'Public       : Allow everyone to use bot',
                             'Private      : Restrict to owner only'
-                        ]),
+                        ], { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     commandExecuted = true;
@@ -1645,7 +1705,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                 if (action !== 'public' && action !== 'private') {
                     await sock.sendMessage(chatId, {
-                        text: formatError('INVALID MODE', 'Use *.mode public* or *.mode private*.'),
+                        text: formatError('INVALID MODE', 'Use *.mode public* or *.mode private*.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -1656,13 +1716,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await sock.sendMessage(chatId, {
                         text: formatCard('MODE UPDATED', [
                             `Bot is now in *${action}* mode.`
-                        ]),
+                        ], { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     });
                 } catch (error) {
                     console.error('Error updating access mode:', error);
                     await sock.sendMessage(chatId, {
-                        text: formatError('MODE ERROR', 'Failed to update bot access mode.'),
+                        text: formatError('MODE ERROR', 'Failed to update bot access mode.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     });
                 }
@@ -1672,7 +1732,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage.startsWith('.anticall'): {
                 if (!message.key.fromMe && !senderIsOwnerOrSudo) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('OWNER ONLY', 'Only owner/sudo can use anticall.')
+                        text: formatError('OWNER ONLY', 'Only owner/sudo can use anticall.', { info: TRESFOR_BOT_INFO }),
+                        ...channelInfo
                     }, { quoted: message });
                     break;
                 }
@@ -1921,7 +1982,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await weatherCommand(sock, chatId, message, city);
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('CITY REQUIRED', 'Please specify a city, e.g., *.weather London*.'),
+                        text: formatError('CITY REQUIRED', 'Please specify a city, e.g., *.weather London*.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1942,7 +2003,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const position = parseInt(userMessage.split(' ')[1], 10);
                 if (isNaN(position)) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('INVALID MOVE', 'Please provide a valid position number for Tic-Tac-Toe move.'),
+                        text: formatError('INVALID MOVE', 'Please provide a valid position number for Tic-Tac-Toe move.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                 } else {
@@ -1969,7 +2030,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await guessLetter(sock, chatId, guessedLetter);
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('LETTER REQUIRED', 'Please guess a letter using *.guess <letter>*.'),
+                        text: formatError('LETTER REQUIRED', 'Please guess a letter using *.guess <letter>*.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -1986,7 +2047,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await answerTrivia(sock, chatId, answer);
                 } else {
                     await sock.sendMessage(chatId, {
-                        text: formatError('ANSWER REQUIRED', 'Please provide an answer using *.answer <answer>*.'),
+                        text: formatError('ANSWER REQUIRED', 'Please provide an answer using *.answer <answer>*.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                 }
@@ -2045,7 +2106,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             case userMessage === '.ship':
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('GROUP ONLY', 'This command can only be used in groups!'),
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups!', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -2295,7 +2356,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                             `Command not recognized : *${unknownCmd}*`,
                             'Type *.help* or *.menu* to see the list of commands.',
                             'Want a new command? Use *.reqcmd <idea>*.'
-                        ], { includeFooterEmoji: false }),
+                        ], { includeFooterEmoji: false, info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     commandExecuted = false;
@@ -2330,7 +2391,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             try {
                 const detail = String(error?.message || 'Unknown error').slice(0, 120);
                 await sock.sendMessage(chatId, {
-                    text: formatError('COMMAND ERROR', `Failed to process command!\nReason: ${detail}`),
+                    text: formatError('COMMAND ERROR', `Failed to process command!\nReason: ${detail}`, { info: TRESFOR_BOT_INFO }),
                     ...channelInfo
                 });
             } catch (_) {}
@@ -2343,6 +2404,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 // ============================================================================
 async function handleGroupParticipantUpdate(sock, update) {
     try {
+        attachGlobalNewsletterToSocket(sock);
         const { id, participants, action, author } = update;
 
         if (!id?.endsWith('@g.us')) return;
@@ -2385,6 +2447,7 @@ module.exports = {
     handleMessages,
     handleGroupParticipantUpdate,
     handleStatus: async (sock, status) => {
+        attachGlobalNewsletterToSocket(sock);
         await handleStatusUpdate(sock, status);
     },
     sendTresforLinkedNotice,
