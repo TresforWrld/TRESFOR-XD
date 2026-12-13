@@ -357,8 +357,6 @@ async function fetchJobAudioProvider(name, baseUrl, apiKey, youtubeUrl) {
 	throw new Error(`${name} timed out waiting for job ${jobId}`);
 }
 
-// Turns an Emmy provider's { downloadUrl, title } into the { buffer, title } shape
-// used by the other sources, and validates the downloaded audio.
 async function fetchEmmySource(fn, video) {
 	const r = await fn({ youtubeUrl: video.url, title: video.title });
 	const dl = await downloadBuffer(r.downloadUrl, 90000);
@@ -453,7 +451,6 @@ function cleanupTempAudioFiles() {
 	}
 }
 
-// --- Fetch & Convert Playable Audio for Selected Mode ---
 async function resolveSongAudio(video, targetMode = 'mp3') {
 	const sources = [
 		{ name: 'Primary', run: () => getKnightBotAudio(video.url) },
@@ -549,30 +546,27 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 					throw new Error('OGG conversion did not produce a valid OGG stream');
 				}
 			} catch (convErr) {
-				console.warn('[SONG] OGG voice note conversion unavailable, sending playable audio instead:', convErr?.message || convErr);
-				if (initialInfo.fileExtension !== 'mp3') {
-					try {
-						const mp3Buf = await toAudio(audioResult.buffer, 'mp3');
-						if (Buffer.isBuffer(mp3Buf) && mp3Buf.length >= MIN_VALID_AUDIO_BYTES) {
-							finalBuffer = mp3Buf;
-							finalMimetype = 'audio/mpeg';
-							finalExtension = 'mp3';
-						}
-					} catch (_) {}
-				}
+				console.warn('[SONG] OGG voice note conversion unavailable, falling back to audio:', convErr?.message || convErr);
 				isVoiceNote = false;
 			}
 		}
-	} else if (initialInfo.fileExtension !== 'mp3') {
-		try {
-			const mp3Buf = await toAudio(audioResult.buffer, 'mp3');
-			if (Buffer.isBuffer(mp3Buf) && mp3Buf.length >= MIN_VALID_AUDIO_BYTES) {
-				finalBuffer = mp3Buf;
-				finalMimetype = 'audio/mpeg';
-				finalExtension = 'mp3';
+	} else {
+		isVoiceNote = false;
+		if (initialInfo.fileExtension !== 'mp3') {
+			try {
+				const mp3Buf = await toAudio(audioResult.buffer, 'mp3');
+				const mp3Check = detectAudioFormat(mp3Buf);
+				if (Buffer.isBuffer(mp3Buf) && mp3Buf.length >= MIN_VALID_AUDIO_BYTES) {
+					finalBuffer = mp3Buf;
+					finalMimetype = 'audio/mpeg';
+					finalExtension = mp3Check.fileExtension === 'mp3' ? 'mp3' : 'mp3';
+				}
+			} catch (convErr) {
+				console.warn(`[SONG] MP3 conversion warning (${initialInfo.detectedFormat}), keeping original format:`, convErr?.message || convErr);
 			}
-		} catch (convErr) {
-			console.warn(`[SONG] MP3 conversion warning (${initialInfo.detectedFormat}), keeping original format:`, convErr?.message || convErr);
+		} else {
+			finalMimetype = 'audio/mpeg';
+			finalExtension = 'mp3';
 		}
 	}
 
@@ -623,7 +617,7 @@ function findMatchingSelection(chatId, senderId, quotedStanzaId) {
 	let latestEntry = null;
 	for (const [entryKey, entryVal] of pendingSongSelections.entries()) {
 		if (entryKey.startsWith(`${chatId}::`)) {
-			if (!latestEntry || entryVal.createdAt > latestEntry.entryVal.createdAt) {
+			if (!latestEntry || entryVal.createdAt > latestEntry.createdAt) {
 				latestEntry = { entryKey, entryVal };
 			}
 		}
@@ -636,7 +630,6 @@ function findMatchingSelection(chatId, senderId, quotedStanzaId) {
 	return null;
 }
 
-// --- Handle 1 / 2 / 3 Selection Replies ---
 async function handleSongReply(sock, chatId, message) {
 	pruneExpiredSelections();
 
@@ -692,8 +685,8 @@ async function handleSongReply(sock, chatId, message) {
 
 			await sock.sendMessage(chatId, {
 				audio: audioInfo.buffer,
-				mimetype: audioInfo.mimetype,
-				fileName: audioInfo.fileName,
+				mimetype: 'audio/mpeg',
+				fileName: `${sanitizeFileName(audioInfo.title, 'song')}.mp3`,
 				ptt: false
 			}, { quoted: message });
 
@@ -768,7 +761,6 @@ async function handleSongReply(sock, chatId, message) {
 	return false;
 }
 
-// --- Main Song Command Handler ---
 async function songCommand(sock, chatId, message) {
 	try {
 		if (!sock || !chatId || !message) return;
