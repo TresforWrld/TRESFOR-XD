@@ -69,3 +69,43 @@ Type a title, get the link. The bot finds the anime and replies with its page on
 .anime jujutsu kaisen season 2
 .anime jjk                    ← abbreviations work too
 .anime 52299                  ← or a MyAnimeList ID
+Plus the animu pack: nom poke cry kiss pat hug wink face-palm quote as stickers and quotes.
+
+🚀 Deploy in 3 steps
+1️⃣ Fork
+Grab your own copy.
+
+2️⃣ Host
+Run it on Katabump, a panel (like Bot-Hosting), a VPS or your local machine.
+
+3️⃣ Pair
+Enter your WhatsApp number in international format, then link the code shown in the terminal.
+
+WhatsApp → Linked Devices → Link with phone number
+
+No external pairing site needed.
+
+Host TRESFOR-XD v2.0 on Katabump, your panel, VPS or local environment.
+
+Enter your WhatsApp number in international format when prompted.
+
+Copy the pairing code shown in the terminal.
+
+In WhatsApp open Linked Devices → Link with phone number and enter the code.
+
+Wait for the connection message. You're live. 🎉
+
+🛠 Hosting & Help
+Stuck? Watch the walkthrough or join the channel.
+
+⚠️ Reminder
+Use it responsibly. TRESFOR-XD is built for multi-device WhatsApp automation. Always follow WhatsApp's Terms of Service and avoid spam or excessive automated messaging in groups.
+
+📡 Join the Wrld
+📜 License
+Released under the MIT License. See the 📄 LICENSE file for details.
+
+💎 Special Thanks & Respect 💎
+Tresfor Wrld for leading TRESFOR-XD v2.0 with fresh vision, clean architecture and signature style.
+
+⭐ Star the repo if you enjoy it. It keeps the project alive. ⭐
