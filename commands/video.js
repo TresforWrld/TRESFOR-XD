@@ -3,10 +3,9 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/video.js  (patched)
  * Description : Searches YouTube (including full song & lyrics videos) and
- *               downloads MP4 video using a multi-provider fallback. Validates
- *               and normalizes video streams with ffmpeg so WhatsApp plays them
- *               reliably instead of showing a playback error, with thumbnail
- *               support on found videos.
+ *               downloads MP4 video using a fast multi-provider fallback.
+ *               Only remuxes/transcodes when needed so MP4s send quickly,
+ *               with thumbnail support on found videos.
  *
  * Optional env vars (set in the Katabump panel):
  *   COBALT_API_URL      - your own / a keyed Cobalt instance (default: api.cobalt.tools)
@@ -114,9 +113,9 @@ async function fetchThumbnailBuffer(thumbUrl) {
     try {
         const res = await axios.get(thumbUrl, {
             responseType: 'arraybuffer',
-            timeout: 15000,
-            maxContentLength: 8 * 1024 * 1024,
-            maxBodyLength: 8 * 1024 * 1024,
+            timeout: 8000,
+            maxContentLength: 5 * 1024 * 1024,
+            maxBodyLength: 5 * 1024 * 1024,
             headers: { 'User-Agent': UA },
             validateStatus: (s) => s >= 200 && s < 300
         });
@@ -222,32 +221,28 @@ function scoreVideoCandidate(video, query) {
 }
 
 async function searchYouTubeVideo(query) {
-    const candidateQueries = [query];
-    if (!/\b(lyrics?|full song|full video|official)\b/i.test(query)) {
-        candidateQueries.push(`${query} lyrics`, `${query} full song`);
-    }
+    try {
+        const primarySearch = await yts(query);
+        const primaryVids = Array.isArray(primarySearch?.videos) ? primarySearch.videos : [];
+        if (primaryVids.length) {
+            const top = [...primaryVids.slice(0, 8)].sort(
+                (a, b) => scoreVideoCandidate(b, query) - scoreVideoCandidate(a, query)
+            );
+            return top[0];
+        }
+    } catch (_) {}
 
-    const seenUrls = new Set();
-    const candidates = [];
+    const fallbackQuery = /\blyrics?\b/i.test(query) ? query : `${query} lyrics`;
+    try {
+        const fallbackSearch = await yts(fallbackQuery);
+        const vids = Array.isArray(fallbackSearch?.videos) ? fallbackSearch.videos : [];
+        if (vids.length) {
+            vids.sort((a, b) => scoreVideoCandidate(b, query) - scoreVideoCandidate(a, query));
+            return vids[0];
+        }
+    } catch (_) {}
 
-    for (const q of candidateQueries) {
-        try {
-            const search = await yts(q);
-            const vids = Array.isArray(search?.videos) ? search.videos : [];
-            for (const v of vids.slice(0, 8)) {
-                if (v?.url && !seenUrls.has(v.url)) {
-                    seenUrls.add(v.url);
-                    candidates.push(v);
-                }
-            }
-        } catch (_) {}
-        if (candidates.length >= 6 && q === query) break;
-    }
-
-    if (!candidates.length) return null;
-
-    candidates.sort((a, b) => scoreVideoCandidate(b, query) - scoreVideoCandidate(a, query));
-    return candidates[0];
+    return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -256,7 +251,7 @@ async function searchYouTubeVideo(query) {
 async function downloadBuffer(url) {
     const res = await axios.get(url, {
         responseType: 'arraybuffer',
-        timeout: 120000,
+        timeout: 60000,
         maxContentLength: MAX_DOWNLOAD_BYTES,
         maxBodyLength: MAX_DOWNLOAD_BYTES,
         headers: { 'User-Agent': UA },
@@ -275,12 +270,36 @@ async function downloadBuffer(url) {
     return buffer;
 }
 
+function execFfmpeg(args, timeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+        execFile(FFMPEG_PATH, args, { timeout: timeoutMs }, (err, _stdout, stderr) => {
+            if (err) {
+                if (err.code === 'ENOENT') {
+                    ffmpegMissing = true;
+                }
+                reject(new Error(stderr || err.message || 'ffmpeg failed'));
+                return;
+            }
+            resolve();
+        });
+    });
+}
+
 // ---------------------------------------------------------------------------
-// Normalize video container/codecs so WhatsApp plays it reliably
+// Fast container check & lightweight remux/normalize only when needed
 // ---------------------------------------------------------------------------
 async function normalizeWhatsAppMp4(inputBuffer) {
-    if (ffmpegMissing || !Buffer.isBuffer(inputBuffer) || inputBuffer.length < MIN_VALID_BYTES) {
+    if (!Buffer.isBuffer(inputBuffer) || inputBuffer.length < MIN_VALID_BYTES) {
         return { buffer: inputBuffer, forceDocument: false };
+    }
+
+    // Already an ISO MP4 container: send directly without slow CPU re-encoding
+    if (isIsoMp4Buffer(inputBuffer)) {
+        return { buffer: inputBuffer, forceDocument: false };
+    }
+
+    if (ffmpegMissing) {
+        return { buffer: inputBuffer, forceDocument: true };
     }
 
     const tmpDir = path.join(os.tmpdir(), 'tresfor_video');
@@ -293,38 +312,43 @@ async function normalizeWhatsAppMp4(inputBuffer) {
     try {
         fs.writeFileSync(inPath, inputBuffer);
 
-        await new Promise((resolve, reject) => {
-            execFile(
-                FFMPEG_PATH,
-                [
-                    '-y',
-                    '-i', inPath,
-                    '-c:v', 'libx264',
-                    '-preset', 'veryfast',
-                    '-crf', '24',
-                    '-pix_fmt', 'yuv420p',
-                    '-c:a', 'aac',
-                    '-b:a', '128k',
-                    '-movflags', '+faststart',
-                    outPath
-                ],
-                { timeout: 180000 },
-                (err, _stdout, stderr) => {
-                    if (err) {
-                        if (err.code === 'ENOENT') {
-                            ffmpegMissing = true;
-                        }
-                        reject(new Error(stderr || err.message || 'ffmpeg normalization failed'));
-                        return;
-                    }
-                    resolve();
-                }
-            );
-        });
+        // 1) Fast remux (copies video stream when already H.264, transcodes audio to AAC)
+        try {
+            await execFfmpeg([
+                '-y',
+                '-i', inPath,
+                '-c:v', 'copy',
+                '-c:a', 'aac',
+                '-b:a', '128k',
+                '-movflags', '+faststart',
+                outPath
+            ], 45000);
+            const remuxed = fs.readFileSync(outPath);
+            if (Buffer.isBuffer(remuxed) && remuxed.length >= MIN_VALID_BYTES && isIsoMp4Buffer(remuxed)) {
+                console.log(`[VIDEO] fast-remuxed via ffmpeg (${remuxed.length} bytes)`);
+                return { buffer: remuxed, forceDocument: false };
+            }
+        } catch (_) {
+            // Fall through to full transcode if stream copy isn't compatible
+        }
+
+        // 2) Full H.264 + AAC transcode for WebM/VP9/AV1 containers
+        await execFfmpeg([
+            '-y',
+            '-i', inPath,
+            '-c:v', 'libx264',
+            '-preset', 'ultrafast',
+            '-crf', '26',
+            '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac',
+            '-b:a', '128k',
+            '-movflags', '+faststart',
+            outPath
+        ], 90000);
 
         const normalized = fs.readFileSync(outPath);
         if (Buffer.isBuffer(normalized) && normalized.length >= MIN_VALID_BYTES && isIsoMp4Buffer(normalized)) {
-            console.log(`[VIDEO] normalized via ffmpeg (${normalized.length} bytes)`);
+            console.log(`[VIDEO] transcoded via ffmpeg (${normalized.length} bytes)`);
             return { buffer: normalized, forceDocument: false };
         }
     } catch (err) {
@@ -336,78 +360,13 @@ async function normalizeWhatsAppMp4(inputBuffer) {
 
     return {
         buffer: inputBuffer,
-        forceDocument: !isIsoMp4Buffer(inputBuffer)
+        forceDocument: true
     };
 }
 
 // ---------------------------------------------------------------------------
 // Providers. Each returns { buffer } or { url }.
 // ---------------------------------------------------------------------------
-async function providerYtDlp(youtubeUrl) {
-    if (ytdlpMissing) throw new Error('yt-dlp not installed (skipped)');
-
-    const tmpDir = path.join(process.cwd(), 'temp');
-    try { fs.mkdirSync(tmpDir, { recursive: true }); } catch (_) {}
-    const outPath = path.join(tmpDir, `video_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.mp4`);
-
-    const args = [
-        '-f', 'bestvideo[ext=mp4][vcodec^=avc1][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best[height<=720]/best',
-        '--no-playlist',
-        '--max-filesize', '80M',
-        '--no-warnings',
-        '-o', outPath,
-        youtubeUrl
-    ];
-
-    await new Promise((resolve, reject) => {
-        execFile(YTDLP_PATH, args, { timeout: 150000 }, (err, _stdout, stderr) => {
-            if (err) {
-                if (err.code === 'ENOENT') {
-                    ytdlpMissing = true;
-                    return reject(new Error('yt-dlp not installed (skipped)'));
-                }
-                const last = String(stderr || err.message).split('\n').filter(Boolean).pop();
-                return reject(new Error(last || 'yt-dlp failed'));
-            }
-            resolve();
-        });
-    });
-
-    try {
-        const buffer = fs.readFileSync(outPath);
-        if (buffer.length < MIN_VALID_BYTES) throw new Error('yt-dlp produced an empty file');
-        return { buffer };
-    } finally {
-        try { fs.unlinkSync(outPath); } catch (_) {}
-    }
-}
-
-async function providerCobalt(youtubeUrl) {
-    const headers = {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-        'User-Agent': UA
-    };
-    if (COBALT_API_KEY) headers['Authorization'] = `Api-Key ${COBALT_API_KEY}`;
-
-    const res = await axios.post(
-        COBALT_API_URL,
-        { url: youtubeUrl, videoQuality: '720' },
-        { timeout: 20000, headers }
-    );
-
-    const data = res?.data || {};
-    if (data.status === 'error') {
-        throw new Error(`cobalt error: ${data.error?.code || 'unknown'}`);
-    }
-    if (data.status === 'picker') {
-        const pick = (data.picker || []).find((p) => p.type === 'video');
-        if (pick?.url) return { url: pick.url };
-    }
-    if (data.url) return { url: data.url };
-    throw new Error('cobalt returned no url');
-}
-
 async function providerKnightBot(youtubeUrl) {
     const cleanBase = String(KNIGHTBOT_API_BASE || '').replace(/\/+$/, '');
     const endpoints = [
@@ -425,7 +384,7 @@ async function providerKnightBot(youtubeUrl) {
                     type: 'mp4',
                     url: youtubeUrl
                 },
-                timeout: 25000,
+                timeout: 15000,
                 headers: { 'User-Agent': UA }
             });
             const dlUrl = extractDownloadUrlFromPayload(res?.data);
@@ -438,6 +397,54 @@ async function providerKnightBot(youtubeUrl) {
         }
     }
     throw lastErr || new Error('knightbot failed');
+}
+
+async function providerCobalt(youtubeUrl) {
+    const headers = {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'User-Agent': UA
+    };
+    if (COBALT_API_KEY) headers['Authorization'] = `Api-Key ${COBALT_API_KEY}`;
+
+    const res = await axios.post(
+        COBALT_API_URL,
+        { url: youtubeUrl, videoQuality: '720' },
+        { timeout: 15000, headers }
+    );
+
+    const data = res?.data || {};
+    if (data.status === 'error') {
+        throw new Error(`cobalt error: ${data.error?.code || 'unknown'}`);
+    }
+    if (data.status === 'picker') {
+        const pick = (data.picker || []).find((p) => p.type === 'video');
+        if (pick?.url) return { url: pick.url };
+    }
+    if (data.url) return { url: data.url };
+    throw new Error('cobalt returned no url');
+}
+
+async function providerEmmyAio(youtubeUrl) {
+    const endpoint = String(EMMY_AIO_API_URL || '').trim();
+    if (!endpoint) {
+        throw new Error('Emmy AIO API URL not configured (skipped)');
+    }
+
+    const res = await axios.get(endpoint, {
+        params: { url: youtubeUrl },
+        timeout: 15000,
+        headers: {
+            'Accept': 'application/json, text/plain, */*',
+            'User-Agent': UA
+        }
+    });
+
+    const dlUrl = extractAioVideoUrl(res?.data);
+    if (dlUrl && /^https?:\/\//i.test(dlUrl)) {
+        return { url: dlUrl };
+    }
+    throw new Error('Emmy AIO returned no video download url');
 }
 
 async function providerHuntApi(youtubeUrl) {
@@ -459,7 +466,7 @@ async function providerHuntApi(youtubeUrl) {
             audio_quality: 'best'
         },
         headers,
-        timeout: 25000
+        timeout: 15000
     });
 
     const initData = initRes?.data || {};
@@ -473,11 +480,11 @@ async function providerHuntApi(youtubeUrl) {
         throw new Error('HuntAPI returned no download url or job_id');
     }
 
-    for (let i = 0; i < 20; i += 1) {
-        await new Promise((r) => setTimeout(r, 2500));
+    for (let i = 0; i < 10; i += 1) {
+        await new Promise((r) => setTimeout(r, 2000));
         const jobRes = await axios.get(`${cleanBase}/jobs/${jobId}`, {
             headers,
-            timeout: 25000
+            timeout: 15000
         });
         const jobData = jobRes?.data || {};
         const status = jobData?.status;
@@ -509,7 +516,7 @@ async function providerZylaApi(youtubeUrl) {
             'Authorization': `Bearer ${ZYLA_AUDIO_API_KEY}`,
             'User-Agent': UA
         },
-        timeout: 25000
+        timeout: 15000
     });
 
     const dlUrl = extractDownloadUrlFromPayload(res?.data);
@@ -519,32 +526,49 @@ async function providerZylaApi(youtubeUrl) {
     throw new Error('Zyla API returned no download url');
 }
 
-async function providerEmmyAio(youtubeUrl) {
-    const endpoint = String(EMMY_AIO_API_URL || '').trim();
-    if (!endpoint) {
-        throw new Error('Emmy AIO API URL not configured (skipped)');
-    }
+async function providerYtDlp(youtubeUrl) {
+    if (ytdlpMissing) throw new Error('yt-dlp not installed (skipped)');
 
-    const res = await axios.get(endpoint, {
-        params: { url: youtubeUrl },
-        timeout: 25000,
-        headers: {
-            'Accept': 'application/json, text/plain, */*',
-            'User-Agent': UA
-        }
+    const tmpDir = path.join(process.cwd(), 'temp');
+    try { fs.mkdirSync(tmpDir, { recursive: true }); } catch (_) {}
+    const outPath = path.join(tmpDir, `video_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.mp4`);
+
+    const args = [
+        '-f', 'best[ext=mp4][height<=720]/best[height<=720]/best',
+        '--no-playlist',
+        '--max-filesize', '80M',
+        '--no-warnings',
+        '-o', outPath,
+        youtubeUrl
+    ];
+
+    await new Promise((resolve, reject) => {
+        execFile(YTDLP_PATH, args, { timeout: 75000 }, (err, _stdout, stderr) => {
+            if (err) {
+                if (err.code === 'ENOENT') {
+                    ytdlpMissing = true;
+                    return reject(new Error('yt-dlp not installed (skipped)'));
+                }
+                const last = String(stderr || err.message).split('\n').filter(Boolean).pop();
+                return reject(new Error(last || 'yt-dlp failed'));
+            }
+            resolve();
+        });
     });
 
-    const dlUrl = extractAioVideoUrl(res?.data);
-    if (dlUrl && /^https?:\/\//i.test(dlUrl)) {
-        return { url: dlUrl };
+    try {
+        const buffer = fs.readFileSync(outPath);
+        if (buffer.length < MIN_VALID_BYTES) throw new Error('yt-dlp produced an empty file');
+        return { buffer };
+    } finally {
+        try { fs.unlinkSync(outPath); } catch (_) {}
     }
-    throw new Error('Emmy AIO returned no video download url');
 }
 
 function makePublicProvider(endpointBuilder) {
     return async (youtubeUrl) => {
         const res = await axios.get(endpointBuilder(encodeURIComponent(youtubeUrl)), {
-            timeout: 20000,
+            timeout: 15000,
             headers: { 'User-Agent': UA }
         });
         const dlUrl = extractDownloadUrlFromPayload(res?.data);
@@ -553,16 +577,16 @@ function makePublicProvider(endpointBuilder) {
     };
 }
 
-// Add / remove providers here. They are tried in order.
+// Fast direct APIs first, slower pollers/binaries after.
 const PROVIDERS = [
-    { name: 'yt-dlp', run: providerYtDlp },
     { name: 'knightbot', run: providerKnightBot },
     { name: 'cobalt', run: providerCobalt },
     { name: 'emmy-aio', run: providerEmmyAio },
+    { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
+    { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) },
     { name: 'huntapi', run: providerHuntApi },
     { name: 'zyla', run: providerZylaApi },
-    { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
-    { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) }
+    { name: 'yt-dlp', run: providerYtDlp }
 ];
 
 async function fetchVideoBuffer(youtubeUrl) {
