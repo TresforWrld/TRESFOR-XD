@@ -164,30 +164,50 @@ const { formatCard, formatError } = require('./lib/uiFormat');
 const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
 
 // ============================================================================
-// NEWSLETTER & GLOBAL BOT METADATA
+// NEWSLETTER, UNIVERSAL UNICODE OVERRIDE & GLOBAL BOT METADATA
 // ============================================================================
-const DEFAULT_NEWSLETTER_JID = '120363421318325497@newsletter';
+const DEFAULT_NEWSLETTER_JID = '120363426535495815@newsletter';
 const DEFAULT_NEWSLETTER_NAME = 'TRESFOR-XD • ANICADE™ TECH';
 const DEFAULT_NEWSLETTER_MSG_ID = 101;
 
+const SMALL_CAPS_MAP = {
+    a: 'ᴀ', b: 'ʙ', c: 'ᴄ', d: 'ᴅ', e: 'ᴇ', f: 'ꜰ', g: 'ɢ', h: 'ʜ', i: 'ɪ',
+    j: 'ᴊ', k: 'ᴋ', l: 'ʟ', m: 'ᴍ', n: 'ɴ', o: 'ᴏ', p: 'ᴘ', q: 'ǫ', r: 'ʀ',
+    s: 'ꜱ', t: 'ᴛ', u: 'ᴜ', v: 'ᴠ', w: 'ᴡ', x: 'x', y: 'ʏ', z: 'ᴢ',
+    A: 'ᴀ', B: 'ʙ', C: 'ᴄ', D: 'ᴅ', E: 'ᴇ', F: 'ꜰ', G: 'ɢ', H: 'ʜ', I: 'ɪ',
+    J: 'ᴊ', K: 'ᴋ', L: 'ʟ', M: 'ᴍ', N: 'ɴ', O: 'ᴏ', P: 'ᴘ', Q: 'ǫ', R: 'ʀ',
+    S: 'ꜱ', T: 'ᴛ', U: 'ᴜ', V: 'ᴠ', W: 'ᴡ', X: 'x', Y: 'ʏ', Z: 'ᴢ'
+};
+
+function toTinyCaps(text = '') {
+    return String(text)
+        .split('')
+        .map((ch) => SMALL_CAPS_MAP[ch] || ch)
+        .join('');
+}
+
+function buildTinyCapsFooter(brandName = 'TRESFOR-XD') {
+    return `> *© ${toTinyCaps(`powered by ${brandName}`)}*`;
+}
+
 const TRESFOR_BOT_INFO = {
-    bot: '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
+    bot: 'TRESFOR-XD',
     powered: 'ANICADE™ TECH',
-    version: '2.0',
-    owner: 'Tresfor Wrld',
+    version: settings.version || '2.0',
+    owner: settings.botOwner || 'Tresfor Wrld',
     youtube: 'N/A',
     active: '⚡ 336 Commands',
     status: '🟢 Online 24/7'
 };
 
 global.tresforBotInfo = TRESFOR_BOT_INFO;
-global.newsletterJid = String(settings.newsletterJid || process.env.NEWSLETTER_JID || DEFAULT_NEWSLETTER_JID).trim();
+global.newsletterJid = DEFAULT_NEWSLETTER_JID;
 global.newsletterName = String(settings.newsletterName || process.env.NEWSLETTER_NAME || DEFAULT_NEWSLETTER_NAME).trim();
 global.newsletterServerMessageId = Number(settings.newsletterServerMessageId || process.env.NEWSLETTER_MSG_ID || DEFAULT_NEWSLETTER_MSG_ID);
 
 function getActiveNewsletterInfo() {
     return {
-        newsletterJid: String(settings.newsletterJid || process.env.NEWSLETTER_JID || global.newsletterJid || DEFAULT_NEWSLETTER_JID).trim(),
+        newsletterJid: DEFAULT_NEWSLETTER_JID,
         newsletterName: String(settings.newsletterName || process.env.NEWSLETTER_NAME || global.newsletterName || DEFAULT_NEWSLETTER_NAME).trim(),
         serverMessageId: Number(settings.newsletterServerMessageId || process.env.NEWSLETTER_MSG_ID || global.newsletterServerMessageId || DEFAULT_NEWSLETTER_MSG_ID)
     };
@@ -201,30 +221,101 @@ const channelInfo = {
     }
 };
 
+function stripOldUnicodeDecorations(str = '') {
+    return String(str)
+        .replace(/┏━+❥+/g, '')
+        .replace(/┗━+❥+/g, '')
+        .replace(/━{4,}/g, '')
+        .replace(/❄️🌹[^\n]*🌹❄️/g, '')
+        .replace(/🚗\s*❄️🌹[^\n]*🌹❄️/g, '')
+        .replace(/🚘\s*❄️🌹[^\n]*🌹❄️/g, '')
+        .replace(/✩\s*Brought to you by ANICADE Tech/gi, '')
+        .replace(/^┃\s?/gm, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+function applyNewUnicodeOverride(rawText = '', meta = {}) {
+    const text = String(rawText ?? '').trim();
+    if (!text) return text;
+
+    const botName = (settings.botName || 'TRESFOR-XD').normalize('NFKC').toUpperCase();
+    const userDisplay = meta.userDisplay || '@User';
+    const prefix = meta.prefix || settings.prefix || '.';
+    const mode = meta.mode || (readBotAccessMode().isPublic ? 'Public' : 'Private');
+    const footer = buildTinyCapsFooter(botName);
+
+    const hasNewFrame = text.includes('╭┅┅┅『') && text.includes('┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷');
+    if (hasNewFrame) {
+        if (!text.includes('> *©')) {
+            return `${text}\n\n${footer}`;
+        }
+        return text;
+    }
+
+    const cleaned = stripOldUnicodeDecorations(text);
+    const bodyLines = cleaned.split('\n').map((line) => `┃ ${line}`);
+
+    return [
+        `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
+        `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${userDisplay}`,
+        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
+        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`,
+        `┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
+        ...bodyLines,
+        `┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
+        ``,
+        footer
+    ].join('\n');
+}
+
 const wrappedSockets = new WeakSet();
 
-function attachGlobalNewsletterToSocket(sock) {
-    if (!sock || typeof sock.sendMessage !== 'function' || wrappedSockets.has(sock)) return;
+function attachGlobalNewsletterToSocket(sock, meta = {}) {
+    if (!sock || typeof sock.sendMessage !== 'function') return;
+    if (meta && Object.keys(meta).length > 0) {
+        sock.__tresforStyleMeta = { ...(sock.__tresforStyleMeta || {}), ...meta };
+    }
+    if (wrappedSockets.has(sock)) return;
     wrappedSockets.add(sock);
 
     const origSendMessage = sock.sendMessage.bind(sock);
     sock.sendMessage = async (jid, content, options = {}) => {
+        const isNewsletterTarget = typeof jid === 'string' && jid.endsWith('@newsletter');
         if (content && typeof content === 'object' && !content.react && !content.delete) {
-            const nl = getActiveNewsletterInfo();
-            if (nl.newsletterJid) {
-                const existingCtx = content.contextInfo && typeof content.contextInfo === 'object'
-                    ? content.contextInfo
-                    : {};
-                content = {
-                    ...content,
-                    contextInfo: {
-                        forwardingScore: existingCtx.forwardingScore || 999,
-                        isForwarded: existingCtx.isForwarded ?? true,
-                        ...existingCtx,
-                        forwardedNewsletterMessageInfo: existingCtx.forwardedNewsletterMessageInfo || nl
-                    }
-                };
+            const activeMeta = sock.__tresforStyleMeta || {};
+            let updated = { ...content };
+
+            if (!isNewsletterTarget) {
+                if (typeof updated.text === 'string' && updated.text.trim()) {
+                    updated.text = applyNewUnicodeOverride(updated.text, activeMeta);
+                }
+                if (typeof updated.caption === 'string' && updated.caption.trim()) {
+                    updated.caption = applyNewUnicodeOverride(updated.caption, activeMeta);
+                }
             }
+
+            const nl = getActiveNewsletterInfo();
+            const existingCtx = updated.contextInfo && typeof updated.contextInfo === 'object'
+                ? updated.contextInfo
+                : {};
+
+            updated = {
+                ...updated,
+                contextInfo: {
+                    ...existingCtx,
+                    forwardingScore: existingCtx.forwardingScore || 999,
+                    isForwarded: existingCtx.isForwarded ?? true,
+                    forwardedNewsletterMessageInfo: {
+                        ...(existingCtx.forwardedNewsletterMessageInfo || {}),
+                        newsletterJid: nl.newsletterJid,
+                        newsletterName: nl.newsletterName,
+                        serverMessageId: nl.serverMessageId
+                    }
+                }
+            };
+
+            content = updated;
         }
         return await origSendMessage(jid, content, options);
     };
@@ -236,11 +327,12 @@ function attachGlobalNewsletterToSocket(sock) {
 const followedSockets = new WeakSet();
 
 async function followChannelSafely(sock, newsletterJid) {
-    if (!sock || !newsletterJid || typeof sock.newsletterFollow !== 'function') {
+    const targetJid = DEFAULT_NEWSLETTER_JID || newsletterJid;
+    if (!sock || !targetJid || typeof sock.newsletterFollow !== 'function') {
         return false;
     }
     try {
-        await sock.newsletterFollow(newsletterJid);
+        await sock.newsletterFollow(targetJid);
         return true;
     } catch (err) {
         console.warn('[NEWSLETTER] Auto-follow skipped:', err?.message || err);
@@ -649,7 +741,22 @@ function extractCommandText(message) {
 
 // Entry point: tracks which bot messages belong to which user, then runs the real handler.
 async function handleMessages(sock, messageUpdate, printLog) {
-    attachGlobalNewsletterToSocket(sock);
+    const isSingle = Boolean(messageUpdate && messageUpdate.key && messageUpdate.message);
+    const batch = isSingle
+        ? [messageUpdate]
+        : (Array.isArray(messageUpdate?.messages) ? messageUpdate.messages : []);
+
+    const first = batch[0];
+    const senderJid = first?.key?.participant || first?.key?.remoteJid || '';
+    const senderTag = normalizeJidUser(senderJid);
+    const modeLabel = readBotAccessMode().isPublic ? 'Public' : 'Private';
+
+    attachGlobalNewsletterToSocket(sock, {
+        userDisplay: senderTag ? `@${senderTag}` : '@User',
+        prefix: settings.prefix || '.',
+        mode: modeLabel
+    });
+
     try { installSendTracker(sock); } catch (_) {}
 
     triggerAutoFollowForSocket(sock);
@@ -662,11 +769,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
         startAutoUpdate(sock, `${normalizeJidUser(sock?.user?.id)}@s.whatsapp.net`);
     } catch (_) {}
 
-    const isSingle = Boolean(messageUpdate && messageUpdate.key && messageUpdate.message);
-    const batch = isSingle
-        ? [messageUpdate]
-        : (Array.isArray(messageUpdate?.messages) ? messageUpdate.messages : []);
-
     for (const m of batch) {
         if (!m?.message) continue;
         cacheViewOnce(m, sock).catch((err) => {
@@ -674,7 +776,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
         });
     }
 
-    const first = batch[0];
     const text = extractCommandText(first);
     const gateCtx = {
         chatId: first?.key?.remoteJid || null,
@@ -709,6 +810,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         chatId = message.key.remoteJid;
         if (!chatId) return;
 
+        const senderId = message.key.participant || message.key.remoteJid;
+        const senderTag = normalizeJidUser(senderId);
+        attachGlobalNewsletterToSocket(sock, {
+            userDisplay: senderTag ? `@${senderTag}` : '@User',
+            prefix: settings.prefix || '.',
+            mode: readBotAccessMode().isPublic ? 'Public' : 'Private'
+        });
+
         try { recordIncomingDm(message); } catch (_) {}
 
         if (chatId === 'status@broadcast') {
@@ -733,7 +842,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             return;
         }
 
-        const senderId = message.key.participant || message.key.remoteJid;
         const isGroup = chatId.endsWith('@g.us');
 
         let senderIsSudo = false;
@@ -1713,6 +1821,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                 try {
                     writeBotAccessMode(action === 'public');
+                    attachGlobalNewsletterToSocket(sock, { mode: action === 'public' ? 'Public' : 'Private' });
                     await sock.sendMessage(chatId, {
                         text: formatCard('MODE UPDATED', [
                             `Bot is now in *${action}* mode.`
