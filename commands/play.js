@@ -5,7 +5,7 @@
  * Description : Searches YouTube tracks, renders a bold 🎶 NOW QUEUED card
  *               with song details and music emojis, downloads/validates
  *               audio with multi-source fallback, sends the download-complete
- *               banner, and delivers playable audio/voice notes below it.
+ *               banner, and delivers playable MP3 audio below it.
  * ============================================================================ */
 
 const yts = require('yt-search');
@@ -72,7 +72,7 @@ function formatQueuedSongCard(video, fallbackTitle) {
 🎤 *${artist}* 🎵
 ⏱ *${duration}* 🎼
 
-🎧 *𝐀𝐮𝐭𝐨-𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨...* 🎶
+🎧 *𝐀𝐮𝐭𝐨-𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠 𝐌𝐏𝟑 𝐚𝐮𝐝𝐢𝐨...* 🎶
 🎵 *𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠* 𝐭𝐨 𝐩𝐢𝐜𝐤 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭* 🎼
 
 🚘 ❄️🌹${brand}🌹❄️
@@ -154,6 +154,12 @@ function isValidAudioBuffer(buf) {
         return false;
     }
     return true;
+}
+
+function isMp3Buffer(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
+    if (buf.toString('ascii', 0, 3) === 'ID3') return true;
+    return buf[0] === 0xFF && (buf[1] & 0xE0) === 0xE0;
 }
 
 async function fetchFromKnightbot(videoUrl, fallbackTitle) {
@@ -352,7 +358,7 @@ async function downloadVerifiedAudioBuffer(downloadUrl) {
 
 function runFfmpeg(args) {
     return new Promise((resolve, reject) => {
-        execFile('ffmpeg', args, { timeout: 30000 }, (err, _stdout, stderr) => {
+        execFile('ffmpeg', args, { timeout: 45000 }, (err, _stdout, stderr) => {
             if (err) {
                 reject(new Error(stderr || err.message || 'FFmpeg conversion failed'));
                 return;
@@ -362,17 +368,26 @@ function runFfmpeg(args) {
     });
 }
 
-// --- Transcode Audio to Playable WhatsApp Voice Note (OGG/Opus) With MP3 Fallback ---
+// --- Transcode Audio to Playable MP3 (ptt: false) With Safe Fallback ---
 async function preparePlayableAudio(audioBuffer, contentType, safeTitle) {
+    if (isMp3Buffer(audioBuffer)) {
+        return {
+            audio: audioBuffer,
+            mimetype: 'audio/mpeg',
+            ptt: false,
+            fileName: `${safeTitle}.mp3`
+        };
+    }
+
     const tmpDir = path.join(os.tmpdir(), 'tresfor_play');
     if (!fs.existsSync(tmpDir)) {
         fs.mkdirSync(tmpDir, { recursive: true });
     }
 
     const stamp = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const inExt = contentType.includes('ogg') ? 'ogg' : contentType.includes('m4a') ? 'm4a' : 'mp3';
+    const inExt = contentType.includes('ogg') ? 'ogg' : contentType.includes('m4a') ? 'm4a' : 'bin';
     const inputPath = path.join(tmpDir, `in_${stamp}.${inExt}`);
-    const outputOggPath = path.join(tmpDir, `out_${stamp}.ogg`);
+    const outputMp3Path = path.join(tmpDir, `out_${stamp}.mp3`);
 
     try {
         fs.writeFileSync(inputPath, audioBuffer);
@@ -380,28 +395,27 @@ async function preparePlayableAudio(audioBuffer, contentType, safeTitle) {
             '-y',
             '-i', inputPath,
             '-vn',
-            '-c:a', 'libopus',
-            '-b:a', '48k',
-            '-vbr', 'on',
-            '-application', 'voip',
-            outputOggPath
+            '-ar', '44100',
+            '-ac', '2',
+            '-c:a', 'libmp3lame',
+            '-b:a', '192k',
+            outputMp3Path
         ]);
 
-        const oggBuffer = fs.readFileSync(outputOggPath);
-        const isOggContainer = oggBuffer && oggBuffer.length >= 512 && oggBuffer.toString('ascii', 0, 4) === 'OggS';
-        if (isOggContainer) {
+        const mp3Buffer = fs.readFileSync(outputMp3Path);
+        if (isValidAudioBuffer(mp3Buffer) && isMp3Buffer(mp3Buffer)) {
             return {
-                audio: oggBuffer,
-                mimetype: 'audio/ogg; codecs=opus',
-                ptt: true,
-                fileName: `${safeTitle}.ogg`
+                audio: mp3Buffer,
+                mimetype: 'audio/mpeg',
+                ptt: false,
+                fileName: `${safeTitle}.mp3`
             };
         }
     } catch (_) {
-        // Fallback to direct audio buffer if ffmpeg/libopus is unavailable
+        // Fallback to direct MP3/audio buffer if ffmpeg/libmp3lame is unavailable
     } finally {
         try { fs.unlinkSync(inputPath); } catch (_) {}
-        try { fs.unlinkSync(outputOggPath); } catch (_) {}
+        try { fs.unlinkSync(outputMp3Path); } catch (_) {}
     }
 
     const fallbackMime = contentType.includes('audio/')
@@ -412,7 +426,7 @@ async function preparePlayableAudio(audioBuffer, contentType, safeTitle) {
         audio: audioBuffer,
         mimetype: fallbackMime,
         ptt: false,
-        fileName: `${safeTitle}.${fallbackMime.includes('ogg') ? 'ogg' : 'mp3'}`
+        fileName: `${safeTitle}.mp3`
     };
 }
 
@@ -458,7 +472,7 @@ async function playCommand(sock, chatId, message) {
             text: formatQueuedSongCard(video, videoTitle)
         }, { quoted: message });
 
-        // --- Step 4: Fetch, Download & Prepare Playable Audio (with Backup Fallback) ---
+        // --- Step 4: Fetch, Download & Prepare Playable MP3 Audio (with Backup Fallback) ---
         let track;
         try {
             const found = await fetchAudioWithFallback(video.url, videoTitle);
@@ -471,13 +485,13 @@ async function playCommand(sock, chatId, message) {
         const { buf: rawAudioBuffer, contentType, title, provider } = track;
         const playable = await preparePlayableAudio(rawAudioBuffer, contentType, title);
 
-        // --- Step 5: Send Final Download Complete Message, Then Playable Audio Right Below It ---
+        // --- Step 5: Send Final Download Complete Message, Then Playable MP3 Audio Right Below It ---
         await sock.sendMessage(chatId, {
             text: formatPlayBanner([
                 '✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
                 `🎼 𝐓𝐢𝐭𝐥𝐞   : ${title}`,
                 `🔌 𝐒𝐨𝐮𝐫𝐜𝐞 : ${provider}`,
-                playable.ptt ? '🎙️ 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐯𝐨𝐢𝐜𝐞 𝐧𝐨𝐭𝐞 𝐛𝐞𝐥𝐨𝐰... 🎵' : '🎧 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨 𝐛𝐞𝐥𝐨𝐰... 🎵',
+                '🎧 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐌𝐏𝟑 𝐚𝐮𝐝𝐢𝐨 𝐛𝐞𝐥𝐨𝐰... 🎵',
                 '𝐅𝐨𝐫𝐦𝐚𝐭 𝐂𝐡𝐨𝐢𝐜𝐞 : 𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠* 𝐢𝐟 𝐲𝐨𝐮 𝐰𝐚𝐧𝐭 𝐭𝐨 𝐩𝐢𝐜𝐤 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭.',
                 `𝐁𝐲      : ${botName}`
             ], '✅ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄')
