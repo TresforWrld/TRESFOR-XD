@@ -4,8 +4,8 @@
  * File        : commands/video.js  (patched)
  * Description : Searches YouTube (including full song & lyrics videos) and
  *               downloads MP4 video using a multi-provider fallback. Every
- *               provider failure is logged, downloaded to a buffer, and
- *               validated before sending.
+ *               provider failure is now logged, the file is downloaded to a
+ *               buffer, and validated before sending.
  *
  * Optional env vars (set in the Katabump panel):
  *   COBALT_API_URL      - your own / a keyed Cobalt instance (default: api.cobalt.tools)
@@ -17,6 +17,7 @@
  *   HUNTAPI_KEY         - HuntAPI key (or settings.huntApiKey)
  *   ZYLA_AUDIO_API_URL  - Zyla API endpoint URL
  *   ZYLA_AUDIO_API_KEY  - Zyla API key (or settings.zylaAudioApiKey)
+ *   EMMY_AIO_API_URL    - Emmy AIO downloader endpoint (default: https://apis.emmyhenztech.name.ng/api/aio-rapidapi)
  * ============================================================================ */
 
 const axios = require('axios');
@@ -64,6 +65,11 @@ const ZYLA_AUDIO_API_KEY =
     process.env.ZYLA_AUDIO_API_KEY ||
     settings?.zylaAudioApiKey ||
     '';
+
+const EMMY_AIO_API_URL =
+    process.env.EMMY_AIO_API_URL ||
+    settings?.emmyAioApiUrl ||
+    'https://apis.emmyhenztech.name.ng/api/aio-rapidapi';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
@@ -115,6 +121,37 @@ function extractDownloadUrlFromPayload(payload) {
         payload.mp4 ||
         '';
     return typeof dl === 'string' ? dl.trim() : '';
+}
+
+function extractAioVideoUrl(payload) {
+    const direct = extractDownloadUrlFromPayload(payload);
+    if (direct && /^https?:\/\//i.test(direct)) return direct;
+
+    const containers = [
+        payload,
+        payload?.data,
+        payload?.result,
+        payload?.data?.result,
+        payload?.result?.data
+    ].filter((x) => x && typeof x === 'object');
+
+    for (const box of containers) {
+        const lists = [box.medias, box.formats, box.links, box.videos, box.items, box.download].filter(Array.isArray);
+        for (const list of lists) {
+            const videoItem = list.find((item) => {
+                if (!item || typeof item !== 'object') return false;
+                const candidateUrl = item.url || item.downloadUrl || item.download_url || item.link || '';
+                if (!/^https?:\/\//i.test(String(candidateUrl))) return false;
+                const typeOrExt = String(item.type || item.ext || item.extension || item.mimeType || item.quality || '').toLowerCase();
+                return !typeOrExt.includes('audio') || typeOrExt.includes('mp4') || typeOrExt.includes('video');
+            });
+            if (videoItem) {
+                return String(videoItem.url || videoItem.downloadUrl || videoItem.download_url || videoItem.link).trim();
+            }
+        }
+    }
+
+    return '';
 }
 
 function scoreVideoCandidate(video, query) {
@@ -373,6 +410,28 @@ async function providerZylaApi(youtubeUrl) {
     throw new Error('Zyla API returned no download url');
 }
 
+async function providerEmmyAio(youtubeUrl) {
+    const endpoint = String(EMMY_AIO_API_URL || '').trim();
+    if (!endpoint) {
+        throw new Error('Emmy AIO API URL not configured (skipped)');
+    }
+
+    const res = await axios.get(endpoint, {
+        params: { url: youtubeUrl },
+        timeout: 25000,
+        headers: {
+            'Accept': 'application/json, text/plain, */*',
+            'User-Agent': UA
+        }
+    });
+
+    const dlUrl = extractAioVideoUrl(res?.data);
+    if (dlUrl && /^https?:\/\//i.test(dlUrl)) {
+        return { url: dlUrl };
+    }
+    throw new Error('Emmy AIO returned no video download url');
+}
+
 function makePublicProvider(endpointBuilder) {
     return async (youtubeUrl) => {
         const res = await axios.get(endpointBuilder(encodeURIComponent(youtubeUrl)), {
@@ -390,6 +449,7 @@ const PROVIDERS = [
     { name: 'yt-dlp', run: providerYtDlp },
     { name: 'knightbot', run: providerKnightBot },
     { name: 'cobalt', run: providerCobalt },
+    { name: 'emmy-aio', run: providerEmmyAio },
     { name: 'huntapi', run: providerHuntApi },
     { name: 'zyla', run: providerZylaApi },
     { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
