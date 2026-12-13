@@ -7,9 +7,9 @@
  * ============================================================================ */
 
 const settings = {
-  packname: 'TRESFOR-XD',
+  packname: '𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗',
   author: '‎',
-  botName: "TRESFOR-XD",
+  botName: "𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗",
   botOwner: 'Tresfor Wrld', // Your name
   ownerNumber: '260955078098', // Set your number here without + symbol, just add country code & number without any space
   timezone: 'Africa/Lusaka', // Central Africa Time (CAT, UTC+2)
