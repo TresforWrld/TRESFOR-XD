@@ -3,8 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/antilink.js
  * Description : Manages group antilink settings, detects and autodeletes
- *               links (delete / warn / kick / mute), and formats output in
- *               TRESFOR-XD banner style.
+ *               links (delete / warn / kick / mute), allows group admins as
+ *               exemptions, and formats output in TRESFOR-XD banner style.
  * ============================================================================ */
 
 const { setAntilink, getAntilink, removeAntilink } = require('../lib/index');
@@ -65,6 +65,45 @@ function normalizeJid(jid) {
     const [userPart, domainPart] = trimmed.split('@');
     const cleanUser = userPart.includes(':') ? userPart.split(':')[0] : userPart;
     return `${cleanUser}@${domainPart}`;
+}
+
+function extractBareId(jid) {
+    if (!jid || typeof jid !== 'string') return '';
+    return jid.trim().split('@')[0].split(':')[0];
+}
+
+async function isGroupAdminSender(sock, chatId, candidateJid, explicitAdmin = false) {
+    if (explicitAdmin) return true;
+    if (!String(chatId).endsWith('@g.us')) return false;
+
+    const target = normalizeJid(candidateJid);
+    const targetBare = extractBareId(target);
+
+    if (target) {
+        try {
+            const adminCheck = await isAdmin(sock, chatId, target);
+            if (adminCheck?.isSenderAdmin) return true;
+        } catch (_) {}
+    }
+
+    if (targetBare && typeof sock?.groupMetadata === 'function') {
+        try {
+            const meta = await sock.groupMetadata(chatId);
+            const participants = Array.isArray(meta?.participants) ? meta.participants : [];
+            for (const p of participants) {
+                const isAdminRole =
+                    p?.admin === 'admin' ||
+                    p?.admin === 'superadmin' ||
+                    Boolean(p?.admin);
+                if (!isAdminRole) continue;
+
+                const ids = [p?.id, p?.jid, p?.lid].map(extractBareId).filter(Boolean);
+                if (ids.includes(targetBare)) return true;
+            }
+        } catch (_) {}
+    }
+
+    return false;
 }
 
 async function resolveAntilinkConfig(chatId) {
@@ -172,13 +211,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
         const effectiveSender = normalizeJid(
             senderId || message?.key?.participant || message?.participant || ''
         );
-        let senderAdmin = Boolean(isSenderAdmin);
-        if (!senderAdmin && String(chatId).endsWith('@g.us') && effectiveSender) {
-            try {
-                const adminCheck = await isAdmin(sock, chatId, effectiveSender);
-                senderAdmin = Boolean(adminCheck?.isSenderAdmin);
-            } catch (_) {}
-        }
+        const senderAdmin = await isGroupAdminSender(sock, chatId, effectiveSender, Boolean(isSenderAdmin));
 
         if (!senderAdmin) {
             await sock.sendMessage(
@@ -364,7 +397,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
 }
 
 // --- Group Link Detection & Enforcement ---
-async function handleLinkDetection(sock, chatId, message, userMessage, senderId) {
+async function handleLinkDetection(sock, chatId, message, userMessage, senderId, isSenderAdmin = false) {
     try {
         if (!sock || !chatId || !message?.key) return;
         if (message.key.fromMe || message.message?.protocolMessage) return;
@@ -382,12 +415,8 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId)
             senderId || message?.key?.participant || message?.participant || ''
         );
 
-        if (String(chatId).endsWith('@g.us') && effectiveSender) {
-            try {
-                const adminCheck = await isAdmin(sock, chatId, effectiveSender);
-                if (adminCheck?.isSenderAdmin) return;
-            } catch (_) {}
-        }
+        const adminExempt = await isGroupAdminSender(sock, chatId, effectiveSender, Boolean(isSenderAdmin));
+        if (adminExempt) return;
 
         // Always autodelete the offending link message first
         const deleted = await autoDeleteLink(sock, chatId, message, textToCheck);
