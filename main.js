@@ -6,7 +6,8 @@
  *               handler, status updater, status saver, broadcast, silent join
  *               history, muted strike removal, anime wallpaper, anime index,
  *               random anime rec, command hourglass auto-react, mini-bot
- *               dispatch, and temp guard.
+ *               dispatch, temp guard, always-on moderation guards, sudo
+ *               antidelete reports, and .cmdguide command.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -169,6 +170,8 @@ const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager
 const DEFAULT_NEWSLETTER_JID = '120363426535495815@newsletter';
 const DEFAULT_NEWSLETTER_NAME = 'TRESFOR-XD • ANICADE™ TECH';
 const DEFAULT_NEWSLETTER_MSG_ID = 101;
+const MAX_BOX_LINE_WIDTH = 36;
+const FLOWER_EMOJI_REGEX = /[🌸🌹🌺🌻🌷💐🌼🪷🏵️]/gu;
 
 const SMALL_CAPS_MAP = {
     a: 'ᴀ', b: 'ʙ', c: 'ᴄ', d: 'ᴅ', e: 'ᴇ', f: 'ꜰ', g: 'ɢ', h: 'ʜ', i: 'ɪ',
@@ -190,13 +193,25 @@ function buildTinyCapsFooter(brandName = 'TRESFOR-XD') {
     return `> *© ${toTinyCaps(`powered by ${brandName}`)}*`;
 }
 
+function normalizeJidUser(jid) {
+    return String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '') || String(jid || '').split('@')[0].split(':')[0];
+}
+
+function resolveMentionJid(rawJidOrPhone = '') {
+    const str = String(rawJidOrPhone || '').trim();
+    if (!str) return null;
+    if (str.includes('@')) return str;
+    const digits = str.replace(/\D/g, '');
+    return digits ? `${digits}@s.whatsapp.net` : null;
+}
+
 const TRESFOR_BOT_INFO = {
     bot: 'TRESFOR-XD',
     powered: 'ANICADE™ TECH',
     version: settings.version || '2.0',
     owner: settings.botOwner || 'Tresfor Wrld',
     youtube: 'N/A',
-    active: '⚡ 336 Commands',
+    active: '⚡ 336+ Commands',
     status: '🟢 Online 24/7'
 };
 
@@ -221,6 +236,15 @@ const channelInfo = {
     }
 };
 
+function isAnimeCommandContext(meta = {}, text = '') {
+    if (meta.isAnime) return true;
+    const cmd = String(meta.command || '').toLowerCase();
+    if (/(anime|anicade|animerec|animeani|animesite|animu|waifu|roll|harem|manga|ghibli|chibi|nom|poke|cry|kiss|pat|hug|wink|facepalm|loli|wallpaper|animewall|awall)/.test(cmd)) {
+        return true;
+    }
+    return /\b(anime|manga|episode|episodes|anicade|waifu|harem|anilist|myanimelist)\b/i.test(text);
+}
+
 function stripOldUnicodeDecorations(str = '') {
     return String(str)
         .replace(/┏━+❥+/g, '')
@@ -231,8 +255,71 @@ function stripOldUnicodeDecorations(str = '') {
         .replace(/🚘\s*❄️🌹[^\n]*🌹❄️/g, '')
         .replace(/✩\s*Brought to you by ANICADE Tech/gi, '')
         .replace(/^┃\s?/gm, '')
-        .replace(/\n{3,}/g, '\n\n')
         .trim();
+}
+
+function wrapBoxLine(line = '', maxWidth = MAX_BOX_LINE_WIDTH) {
+    const clean = String(line ?? '').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    if (clean.length <= maxWidth) return [clean];
+
+    const words = clean.split(' ');
+    const lines = [];
+    let current = '';
+
+    for (const word of words) {
+        if (word.length > maxWidth) {
+            if (current) {
+                lines.push(current);
+                current = '';
+            }
+            for (let i = 0; i < word.length; i += maxWidth) {
+                lines.push(word.slice(i, i + maxWidth));
+            }
+            continue;
+        }
+        const candidate = current ? `${current} ${word}` : word;
+        if (candidate.length <= maxWidth) {
+            current = candidate;
+        } else {
+            if (current) lines.push(current);
+            current = word;
+        }
+    }
+    if (current) lines.push(current);
+    return lines;
+}
+
+function buildWrappedBody(cleaned, isAnime) {
+    let normalized = String(cleaned).replace(/\r\n/g, '\n');
+    if (isAnime) {
+        normalized = normalized.replace(FLOWER_EMOJI_REGEX, '⛩').replace(/\n{2,}/g, '\n');
+    } else {
+        normalized = normalized.replace(/\n{3,}/g, '\n\n');
+    }
+
+    const lines = [];
+    for (const rawLine of normalized.split('\n')) {
+        const trimmed = rawLine.trim();
+        if (!trimmed) {
+            if (!isAnime && lines.length > 0 && lines[lines.length - 1] !== '┃') {
+                lines.push('┃');
+            }
+            continue;
+        }
+        const bulletMatch = trimmed.match(/^(?:[-*•✩]|┣\s*❏)\s+(.*)$/);
+        const prefix = bulletMatch ? '┣ ❏ ' : '';
+        const indent = bulletMatch ? '     ' : '';
+        const wrapped = wrapBoxLine(bulletMatch ? bulletMatch[1] : trimmed, Math.max(20, MAX_BOX_LINE_WIDTH - prefix.length));
+        wrapped.forEach((seg, idx) => {
+            lines.push(`┃ ${idx === 0 ? prefix : indent}${seg}`.trimEnd());
+        });
+    }
+
+    while (lines.length > 0 && lines[lines.length - 1] === '┃') {
+        lines.pop();
+    }
+    return lines;
 }
 
 function applyNewUnicodeOverride(rawText = '', meta = {}) {
@@ -240,21 +327,25 @@ function applyNewUnicodeOverride(rawText = '', meta = {}) {
     if (!text) return text;
 
     const botName = (settings.botName || 'TRESFOR-XD').normalize('NFKC').toUpperCase();
-    const userDisplay = meta.userDisplay || '@User';
+    const senderJid = meta.senderJid || resolveMentionJid(meta.senderTag) || '';
+    const senderNum = normalizeJidUser(senderJid || meta.senderTag || '');
+    const userDisplay = senderNum ? `@${senderNum}` : (meta.userDisplay || '@User');
     const prefix = meta.prefix || settings.prefix || '.';
     const mode = meta.mode || (readBotAccessMode().isPublic ? 'Public' : 'Private');
     const footer = buildTinyCapsFooter(botName);
+    const animeMode = isAnimeCommandContext(meta, text);
 
     const hasNewFrame = text.includes('╭┅┅┅『') && text.includes('┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷');
     if (hasNewFrame) {
-        if (!text.includes('> *©')) {
-            return `${text}\n\n${footer}`;
+        const processedExisting = animeMode ? text.replace(FLOWER_EMOJI_REGEX, '⛩') : text;
+        if (!processedExisting.includes('> *©')) {
+            return `${processedExisting}\n\n${footer}`;
         }
-        return text;
+        return processedExisting;
     }
 
     const cleaned = stripOldUnicodeDecorations(text);
-    const bodyLines = cleaned.split('\n').map((line) => `┃ ${line}`);
+    const bodyLines = buildWrappedBody(cleaned, animeMode);
 
     return [
         `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
@@ -286,6 +377,10 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
             const activeMeta = sock.__tresforStyleMeta || {};
             let updated = { ...content };
 
+            const mentionJid = resolveMentionJid(activeMeta.senderJid || activeMeta.senderTag);
+            const existingMentions = Array.isArray(updated.mentions) ? updated.mentions : [];
+            const combinedMentions = [...new Set([...existingMentions, ...(mentionJid ? [mentionJid] : [])])];
+
             if (!isNewsletterTarget) {
                 if (typeof updated.text === 'string' && updated.text.trim()) {
                     updated.text = applyNewUnicodeOverride(updated.text, activeMeta);
@@ -295,10 +390,16 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                 }
             }
 
+            if (combinedMentions.length > 0 && !isNewsletterTarget) {
+                updated.mentions = combinedMentions;
+            }
+
             const nl = getActiveNewsletterInfo();
             const existingCtx = updated.contextInfo && typeof updated.contextInfo === 'object'
                 ? updated.contextInfo
                 : {};
+            const ctxMentions = Array.isArray(existingCtx.mentionedJid) ? existingCtx.mentionedJid : [];
+            const mergedCtxMentions = [...new Set([...ctxMentions, ...combinedMentions])];
 
             updated = {
                 ...updated,
@@ -306,6 +407,7 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                     ...existingCtx,
                     forwardingScore: existingCtx.forwardingScore || 999,
                     isForwarded: existingCtx.isForwarded ?? true,
+                    ...(mergedCtxMentions.length > 0 ? { mentionedJid: mergedCtxMentions } : {}),
                     forwardedNewsletterMessageInfo: {
                         ...(existingCtx.forwardedNewsletterMessageInfo || {}),
                         newsletterJid: nl.newsletterJid,
@@ -571,6 +673,196 @@ delete extraCommands.dalle;
 const utilitiesCommand = typeof utilitiesModule === 'function' ? utilitiesModule : unavailableCommand('Utilities');
 
 // ============================================================================
+// ALWAYS-ON ANTICHANNEL FORWARD, ANTILINK & SUDO ANTIDELETE HELPERS
+// ============================================================================
+const ALWAYS_ON_STATE_PATH = path.join(process.cwd(), 'data', 'alwaysOnGuards.json');
+
+function readAlwaysOnOverrides() {
+    try {
+        if (fs.existsSync(ALWAYS_ON_STATE_PATH)) {
+            return JSON.parse(fs.readFileSync(ALWAYS_ON_STATE_PATH, 'utf8')) || {};
+        }
+    } catch (_) {}
+    return {};
+}
+
+function writeAlwaysOnOverride(key, value) {
+    try {
+        const dir = path.dirname(ALWAYS_ON_STATE_PATH);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const current = readAlwaysOnOverrides();
+        current[key] = value;
+        fs.writeFileSync(ALWAYS_ON_STATE_PATH, JSON.stringify(current, null, 2));
+    } catch (_) {}
+}
+
+function isAlwaysOnAntilinkEnabled(chatId) {
+    const overrides = readAlwaysOnOverrides();
+    if (overrides[chatId]?.antilink === false) return false;
+    return true; // Always ON by default
+}
+
+function isAlwaysOnAntiChannelForwardEnabled(chatId) {
+    const overrides = readAlwaysOnOverrides();
+    if (overrides[chatId]?.antichannel === false) return false;
+    return true; // Always ON by default
+}
+
+function isForwardedFromChannel(message) {
+    const m = message?.message || {};
+    const candidates = [
+        m.extendedTextMessage?.contextInfo,
+        m.imageMessage?.contextInfo,
+        m.videoMessage?.contextInfo,
+        m.audioMessage?.contextInfo,
+        m.documentMessage?.contextInfo,
+        m.stickerMessage?.contextInfo,
+        m.conversation ? null : null
+    ].filter(Boolean);
+
+    for (const ctx of candidates) {
+        if (ctx.forwardedNewsletterMessageInfo?.newsletterJid) return true;
+        if (String(ctx.remoteJid || '').endsWith('@newsletter')) return true;
+        if (ctx.isForwarded && ctx.forwardingScore >= 1 && /newsletter|channel/i.test(JSON.stringify(ctx))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+async function handleAntiChannelForward(sock, chatId, message, senderId, isSenderAdmin, isBotAdmin) {
+    if (!chatId?.endsWith('@g.us') || !message?.key || message.key.fromMe) return false;
+    if (!isAlwaysOnAntiChannelForwardEnabled(chatId)) return false;
+    if (!isForwardedFromChannel(message)) return false;
+    if (isSenderAdmin) return false;
+
+    try {
+        if (message.key) {
+            await sock.sendMessage(chatId, { delete: message.key });
+        }
+    } catch (_) {}
+
+    const mentionJid = resolveMentionJid(senderId);
+    const tag = mentionJid ? `@${normalizeJidUser(mentionJid)}` : '@user';
+
+    await sock.sendMessage(chatId, {
+        text: formatCard('ANTI-CHANNEL FORWARD', [
+            `${tag}, forwarding channel messages is blocked by default in this group.`,
+            isBotAdmin ? 'Message removed.' : 'Grant bot admin to auto-delete forwarded channel posts.'
+        ], { info: TRESFOR_BOT_INFO }),
+        ...(mentionJid ? { mentions: [mentionJid] } : {})
+    });
+    return true;
+}
+
+function getSudoRecipients() {
+    const recipients = new Set();
+    const addTarget = (val) => {
+        if (!val) return;
+        const jid = resolveMentionJid(val);
+        if (jid && jid.endsWith('@s.whatsapp.net')) {
+            recipients.add(jid);
+        }
+    };
+
+    if (Array.isArray(settings.sudo)) settings.sudo.forEach(addTarget);
+    if (typeof settings.sudo === 'string') settings.sudo.split(',').forEach(addTarget);
+    if (process.env.SUDO) process.env.SUDO.split(',').forEach(addTarget);
+    if (settings.ownerNumber) {
+        String(settings.ownerNumber).split(',').forEach(addTarget);
+    }
+
+    try {
+        const sudoPath = path.join(process.cwd(), 'data', 'sudo.json');
+        if (fs.existsSync(sudoPath)) {
+            const parsed = JSON.parse(fs.readFileSync(sudoPath, 'utf8'));
+            if (Array.isArray(parsed)) parsed.forEach(addTarget);
+            else if (Array.isArray(parsed?.sudo)) parsed.sudo.forEach(addTarget);
+        }
+    } catch (_) {}
+
+    return [...recipients];
+}
+
+async function reportDeletionToSudo(sock, chatId, message) {
+    const sudoList = getSudoRecipients();
+    if (sudoList.length === 0) return;
+
+    const protocolMsg = message?.message?.protocolMessage || {};
+    const deletedKey = protocolMsg.key || message?.key || {};
+    const actorJid = message?.key?.participant || message?.key?.remoteJid || deletedKey.participant || '';
+    const actorTag = normalizeJidUser(actorJid);
+    const mentionJid = resolveMentionJid(actorJid);
+
+    const preview = (
+        deletedKey.id ? `Msg ID : ${deletedKey.id}` : 'Msg ID : unknown'
+    );
+    const chatLabel = chatId?.endsWith('@g.us') ? `Group (${chatId})` : `DM (${chatId})`;
+
+    const reportText = formatCard('ANTIDELETE SUDO REPORT', [
+        `Chat   : ${chatLabel}`,
+        `User   : ${actorTag ? `@${actorTag}` : 'Unknown'}`,
+        preview
+    ], { info: TRESFOR_BOT_INFO });
+
+    for (const targetJid of sudoList) {
+        try {
+            await sock.sendMessage(targetJid, {
+                text: reportText,
+                ...(mentionJid ? { mentions: [mentionJid] } : {})
+            });
+        } catch (_) {}
+    }
+}
+
+// ============================================================================
+// NEW COMMAND: .cmdguide (COMMAND LIST + BRIEF EXPLANATIONS)
+// ============================================================================
+async function cmdGuideCommand(sock, chatId, message, filterArg = '') {
+    const prefix = settings.prefix || '.';
+    const guideItems = [
+        ['help / menu', 'Shows main bot menu, sections, and command counts'],
+        ['cmdguide', 'Lists key commands with brief explanations of what they do'],
+        ['pin <query/url>', 'Fetches and sends a Pinterest image from query or pin link'],
+        ['play / song', 'Searches and downloads audio tracks or MP3s'],
+        ['video / ytmp4', 'Downloads videos from supported links/queries'],
+        ['tiktok / fb / ig', 'Downloads media from TikTok, Facebook, or Instagram'],
+        ['gpt / gemini', 'Asks the AI assistant a question or prompt'],
+        ['imagine / flux', 'Generates AI images from a text prompt'],
+        ['sticker / s', 'Converts an image or short video into a WhatsApp sticker'],
+        ['simage', 'Converts a replied sticker back into an image'],
+        ['vv', 'Retrieves/resends cached view-once media'],
+        ['anime / animerec', 'Searches anime info or gives a random anime recommendation'],
+        ['index', 'Opens the interactive anime index'],
+        ['ban / kick / warn', 'Moderates group members (warn, mute/timeout, kick, ban)'],
+        ['antilink', 'Always-on by default in groups; blocks unwanted links'],
+        ['antigroupmention', 'Always-on by default in groups; blocks mass group mentions'],
+        ['antidelete', 'Tracks deleted messages and reports deletions to sudo'],
+        ['scholar / cite / gpa', 'Academic & study helpers for research, citations, and GPA'],
+        ['remind / reminders', 'Sets and manages personal/group reminders']
+    ];
+
+    const q = String(filterArg || '').trim().toLowerCase();
+    const matched = q
+        ? guideItems.filter(([cmd, desc]) => cmd.toLowerCase().includes(q) || desc.toLowerCase().includes(q))
+        : guideItems;
+
+    const lines = matched.length > 0
+        ? matched.map(([cmd, desc]) => `┣ ❏ *${prefix}${cmd}* — ${desc}`)
+        : [`┣ ❏ No matching command guide for "${q}".`];
+
+    await sock.sendMessage(chatId, {
+        text: [
+            'COMMAND GUIDE',
+            `┣ ❏ Filter : ${q || 'All core commands'}`,
+            ...lines,
+            `┣ ❏ Tip    : Use *${prefix}cmdguide <keyword>* to filter.`
+        ].join('\n'),
+        ...channelInfo
+    }, { quoted: message });
+}
+
+// ============================================================================
 // ACCESS MODE CACHE (AVOIDS REPEATED SYNC DISK READS PER MESSAGE)
 // ============================================================================
 const ACCESS_MODE_PATH = path.join(process.cwd(), 'data', 'messageCount.json');
@@ -618,7 +910,7 @@ const MAX_MUTED_STRIKES = 5;
 const mutedStrikeCounts = new Map();
 
 function getMutedStrikeKey(groupId, userId) {
-    const cleanUser = String(userId || '').split('@')[0].split(':')[0];
+    const cleanUser = normalizeJidUser(userId);
     return `${groupId}::${cleanUser}`;
 }
 
@@ -641,19 +933,21 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
     const nextCount = (mutedStrikeCounts.get(key) || 0) + 1;
     mutedStrikeCounts.set(key, nextCount);
 
-    const mentionJid = String(senderId).includes('@') ? senderId : `${senderId}@s.whatsapp.net`;
-    const userTag = `@${String(senderId).split('@')[0].split(':')[0]}`;
+    const mentionJid = resolveMentionJid(senderId);
+    const userTag = mentionJid ? `@${normalizeJidUser(mentionJid)}` : `@${normalizeJidUser(senderId)}`;
 
     if (nextCount >= MAX_MUTED_STRIKES) {
         mutedStrikeCounts.delete(key);
         try {
-            await sock.groupParticipantsUpdate(chatId, [mentionJid], 'remove');
+            if (mentionJid) {
+                await sock.groupParticipantsUpdate(chatId, [mentionJid], 'remove');
+            }
             await sock.sendMessage(chatId, {
                 text: formatCard('MUTE STRIKE REMOVAL', [
                     `${userTag} reached *${MAX_MUTED_STRIKES}/${MAX_MUTED_STRIKES}* deleted messages while muted.`,
                     'Removed from the group automatically.'
                 ], { info: TRESFOR_BOT_INFO }),
-                mentions: [mentionJid]
+                ...(mentionJid ? { mentions: [mentionJid] } : {})
             });
         } catch (kickErr) {
             console.warn('[TIMEOUT-STRIKE] Failed to remove user:', kickErr?.message || kickErr);
@@ -667,7 +961,7 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
             'Message deleted to keep chat clean.',
             `Strikes : *${nextCount}/${MAX_MUTED_STRIKES}* (Removal at *${MAX_MUTED_STRIKES}*)`
         ], { info: TRESFOR_BOT_INFO }),
-        mentions: [mentionJid]
+        ...(mentionJid ? { mentions: [mentionJid] } : {})
     });
     return true;
 }
@@ -710,10 +1004,6 @@ const REPLY_FAMILIES = {
     waifu: ['.character', '.char', '.waifu', '.roll', '.harem', '.wallet']
 };
 
-function normalizeJidUser(jid) {
-    return String(jid || '').split('@')[0].split(':')[0];
-}
-
 function isReplyToBotMessage(sock, message) {
     const ctx = message?.message?.extendedTextMessage?.contextInfo;
     if (!ctx?.quotedMessage || !ctx?.participant) return false;
@@ -739,6 +1029,20 @@ function extractCommandText(message) {
     ).trim().toLowerCase().replace(/\.\s+/g, '.').trim();
 }
 
+function syncSocketSenderMeta(sock, senderJid, commandName = '', modeLabel = null) {
+    const resolvedJid = resolveMentionJid(senderJid);
+    const senderNum = normalizeJidUser(resolvedJid || senderJid);
+    const activeMode = modeLabel || (readBotAccessMode().isPublic ? 'Public' : 'Private');
+    attachGlobalNewsletterToSocket(sock, {
+        senderJid: resolvedJid || '',
+        senderTag: senderNum || '',
+        userDisplay: senderNum ? `@${senderNum}` : '@User',
+        prefix: settings.prefix || '.',
+        mode: activeMode,
+        command: commandName || ''
+    });
+}
+
 // Entry point: tracks which bot messages belong to which user, then runs the real handler.
 async function handleMessages(sock, messageUpdate, printLog) {
     const isSingle = Boolean(messageUpdate && messageUpdate.key && messageUpdate.message);
@@ -748,14 +1052,11 @@ async function handleMessages(sock, messageUpdate, printLog) {
 
     const first = batch[0];
     const senderJid = first?.key?.participant || first?.key?.remoteJid || '';
-    const senderTag = normalizeJidUser(senderJid);
     const modeLabel = readBotAccessMode().isPublic ? 'Public' : 'Private';
+    const text = extractCommandText(first);
+    const cmdName = text.startsWith('.') ? text.split(/\s+/)[0] : '';
 
-    attachGlobalNewsletterToSocket(sock, {
-        userDisplay: senderTag ? `@${senderTag}` : '@User',
-        prefix: settings.prefix || '.',
-        mode: modeLabel
-    });
+    syncSocketSenderMeta(sock, senderJid, cmdName, modeLabel);
 
     try { installSendTracker(sock); } catch (_) {}
 
@@ -776,11 +1077,10 @@ async function handleMessages(sock, messageUpdate, printLog) {
         });
     }
 
-    const text = extractCommandText(first);
     const gateCtx = {
         chatId: first?.key?.remoteJid || null,
         owners: first ? senderIds(sock, first) : new Set(),
-        command: text.startsWith('.') ? text.split(/\s+/)[0] : '',
+        command: cmdName,
         register: text.startsWith('.')
     };
 
@@ -811,12 +1111,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         if (!chatId) return;
 
         const senderId = message.key.participant || message.key.remoteJid;
-        const senderTag = normalizeJidUser(senderId);
-        attachGlobalNewsletterToSocket(sock, {
-            userDisplay: senderTag ? `@${senderTag}` : '@User',
-            prefix: settings.prefix || '.',
-            mode: readBotAccessMode().isPublic ? 'Public' : 'Private'
-        });
+        const earlyCmd = extractCommandText(message);
+        syncSocketSenderMeta(
+            sock,
+            senderId,
+            earlyCmd.startsWith('.') ? earlyCmd.split(/\s+/)[0] : '',
+            readBotAccessMode().isPublic ? 'Public' : 'Private'
+        );
 
         try { recordIncomingDm(message); } catch (_) {}
 
@@ -838,6 +1139,9 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         if (message.message?.protocolMessage?.type === 0) {
             try { await handleMessageRevocation(sock, message); } catch (revErr) {
                 console.warn('[ANTIDELETE] Revocation error:', revErr?.message || revErr);
+            }
+            try { await reportDeletionToSudo(sock, chatId, message); } catch (sudoErr) {
+                console.warn('[ANTIDELETE-SUDO] Report error:', sudoErr?.message || sudoErr);
             }
             return;
         }
@@ -1030,6 +1334,19 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             } catch (_) {}
 
             try {
+                const guardAdminStatus = await getCachedGroupAdminStatus();
+                const blockedChannelForward = await handleAntiChannelForward(
+                    sock,
+                    chatId,
+                    message,
+                    senderId,
+                    guardAdminStatus.isSenderAdmin,
+                    guardAdminStatus.isBotAdmin
+                );
+                if (blockedChannelForward) return;
+            } catch (_) {}
+
+            try {
                 const mentionAdminStatus = await getCachedGroupAdminStatus();
                 const blockedGroupMention = await handleAntiGroupMention(
                     sock,
@@ -1040,6 +1357,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     mentionAdminStatus.isBotAdmin
                 );
                 if (blockedGroupMention) return;
+            } catch (_) {}
+
+            try {
+                if (isAlwaysOnAntilinkEnabled(chatId)) {
+                    const linkAdminStatus = await getCachedGroupAdminStatus();
+                    await handleLinkDetection(sock, chatId, message, rawText || userMessage, senderId, linkAdminStatus.isSenderAdmin, linkAdminStatus.isBotAdmin);
+                }
             } catch (_) {}
 
             try {
@@ -1153,6 +1477,11 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         const is = (...names) => names.includes(userMessage.split(/\s+/)[0]);
 
         switch (true) {
+            case is('.cmdguide', '.cmdinfo', '.whatcmds'): {
+                await cmdGuideCommand(sock, chatId, message, argText);
+                commandExecuted = true;
+                break;
+            }
             case is('.wordle', '.scramble', '.riddle', '.guessflag', '.hint', '.rps', '.dice', '.slots', '.wyr'):
             case is('.guess') && Boolean(gamesModule.isActive?.(chatId)):
                 await gamesCommand(sock, chatId, message, userMessage.split(/\s+/)[0].slice(1), argText);
@@ -1355,6 +1684,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
             case userMessage.startsWith('.antigroupmention') || userMessage.startsWith('.antimention'): {
                 const mentionArgs = rawText.replace(/^\.(?:antigroupmention|antimention)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                const subCmd = mentionArgs[0]?.toLowerCase();
+                if (subCmd === 'off' || subCmd === 'disable') {
+                    writeAlwaysOnOverride(chatId, { antichannel: false });
+                } else if (subCmd === 'on' || subCmd === 'enable') {
+                    writeAlwaysOnOverride(chatId, { antichannel: true });
+                }
                 await antiGroupMentionCommand(sock, chatId, message, mentionArgs, { isGroup, isSenderAdmin, isBotAdmin });
                 commandExecuted = true;
                 break;
@@ -1580,6 +1915,11 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                         ...channelInfo
                     }, { quoted: message });
                     return;
+                }
+                if (/\b(off|disable)\b/i.test(userMessage)) {
+                    writeAlwaysOnOverride(chatId, { antilink: false });
+                } else if (/\b(on|enable)\b/i.test(userMessage)) {
+                    writeAlwaysOnOverride(chatId, { antilink: true });
                 }
                 await handleAntilinkCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message);
                 commandExecuted = true;
@@ -1821,7 +2161,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                 try {
                     writeBotAccessMode(action === 'public');
-                    attachGlobalNewsletterToSocket(sock, { mode: action === 'public' ? 'Public' : 'Private' });
+                    syncSocketSenderMeta(sock, senderId, '.mode', action === 'public' ? 'Public' : 'Private');
                     await sock.sendMessage(chatId, {
                         text: formatCard('MODE UPDATED', [
                             `Bot is now in *${action}* mode.`
