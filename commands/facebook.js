@@ -3,8 +3,9 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/facebook.js
  * Description : Downloads Facebook videos and reels using primary and
- *               fallback endpoints, validates real video data, sends to
- *               WhatsApp cleanly, and formats output in TRESFOR-XD banner style.
+ *               fallback endpoints (including All-in-One downloader),
+ *               validates real video data, sends to WhatsApp cleanly, and
+ *               formats output in TRESFOR-XD banner style.
  * ============================================================================ */
 
 const axios = require("axios");
@@ -14,6 +15,11 @@ const os = require("os");
 const settings = require("../settings");
 
 const SERVICE_BASE_URL = (settings?.knightApiBase || "https://knightbotapi.stream").replace(/\/+$/, "");
+const EMMY_AIO_API_URL = (
+    process.env.EMMY_AIO_API_URL ||
+    settings?.emmyAioApiUrl ||
+    "https://apis.emmyhenztech.name.ng/api/aio-rapidapi"
+).replace(/\/+$/, "");
 const API_TIMEOUT_MS = 25000;
 const VIDEO_TIMEOUT_MS = 45000;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -157,6 +163,37 @@ function extractDownloadUrl(data, depth = 0) {
     return null;
 }
 
+function extractAioMediaUrl(payload) {
+    const direct = extractDownloadUrl(payload);
+    if (direct) return direct;
+
+    const containers = [
+        payload,
+        payload?.data,
+        payload?.result,
+        payload?.data?.result,
+        payload?.result?.data
+    ].filter((x) => x && typeof x === "object");
+
+    for (const box of containers) {
+        const lists = [box.medias, box.formats, box.links, box.videos, box.items, box.download].filter(Array.isArray);
+        for (const list of lists) {
+            const videoItem = list.find((item) => {
+                if (!item || typeof item !== "object") return false;
+                const candidate = item.url || item.downloadUrl || item.download_url || item.link || "";
+                if (!/^https?:\/\//i.test(String(candidate)) || isLikelyFacebookPageUrl(candidate)) return false;
+                const meta = String(item.type || item.ext || item.extension || item.mimeType || item.quality || "").toLowerCase();
+                return !meta.includes("audio") || meta.includes("mp4") || meta.includes("video");
+            });
+            if (videoItem) {
+                return extractDownloadUrl(videoItem);
+            }
+        }
+    }
+
+    return null;
+}
+
 function buildRequestEndpoints(facebookUrl) {
     const encUrl = encodeURIComponent(facebookUrl);
     const apiKey = getServiceApiKey();
@@ -164,6 +201,7 @@ function buildRequestEndpoints(facebookUrl) {
 
     return [
         `https://apis.emmyhenztech.name.ng/api/fbdown?url=${encUrl}`,
+        `${EMMY_AIO_API_URL}?url=${encUrl}`,
         `${SERVICE_BASE_URL}/api/download/facebook?${keyParam}url=${encUrl}`,
         `${SERVICE_BASE_URL}/api/download?${keyParam}type=mp4&url=${encUrl}`,
         `https://api.siputzx.my.id/api/d/fbdl?url=${encUrl}`,
@@ -226,7 +264,7 @@ async function requestFacebookMedia(facebookUrl) {
                 }
 
                 const resultPayload = parsed?.result ?? parsed?.data ?? parsed;
-                const extractedUrl = extractDownloadUrl(resultPayload);
+                const extractedUrl = extractAioMediaUrl(parsed) || extractDownloadUrl(resultPayload);
 
                 if (extractedUrl) {
                     return { directBuffer: null, downloadUrl: extractedUrl };
