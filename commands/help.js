@@ -5,8 +5,8 @@
  * Description : Displays the TRESFOR-XD command menu with live active command
  *               count, alphabetically sorted sections and commands per section,
  *               a section list command, a single-section filter command, and a
- *               1-month New Commands section. Section names use the same plain
- *               font as the commands, in ALL CAPS.
+ *               1-month New Commands section using the TRESFOR-XD Unicode frame,
+ *               tiny-caps footer, and newsletter context.
  * ============================================================================ */
 
 const settings = require('../settings');
@@ -18,6 +18,92 @@ const TODAY_ADDED_AT = '2026-12-11T00:00:00Z';
 const UPDATE_ADDED_AT = '2026-12-12T00:00:00Z';
 const UNI_ADDED_AT = '2026-12-12T00:00:00Z';
 const EXTRA_ADDED_AT = '2026-12-12T21:00:00Z';
+
+const DEFAULT_NEWSLETTER_JID = '120363421318325497@newsletter';
+const DEFAULT_NEWSLETTER_NAME = 'TRESFOR-XD • ANICADE™ TECH';
+const DEFAULT_NEWSLETTER_MSG_ID = 101;
+
+const SMALL_CAPS_MAP = {
+    a: 'ᴀ', b: 'ʙ', c: 'ᴄ', d: 'ᴅ', e: 'ᴇ', f: 'ꜰ', g: 'ɢ', h: 'ʜ', i: 'ɪ',
+    j: 'ᴊ', k: 'ᴋ', l: 'ʟ', m: 'ᴍ', n: 'ɴ', o: 'ᴏ', p: 'ᴘ', q: 'ǫ', r: 'ʀ',
+    s: 'ꜱ', t: 'ᴛ', u: 'ᴜ', v: 'ᴠ', w: 'ᴡ', x: 'x', y: 'ʏ', z: 'ᴢ',
+    A: 'ᴀ', B: 'ʙ', C: 'ᴄ', D: 'ᴅ', E: 'ᴇ', F: 'ꜰ', G: 'ɢ', H: 'ʜ', I: 'ɪ',
+    J: 'ᴊ', K: 'ᴋ', L: 'ʟ', M: 'ᴍ', N: 'ɴ', O: 'ᴏ', P: 'ᴘ', Q: 'ǫ', R: 'ʀ',
+    S: 'ꜱ', T: 'ᴛ', U: 'ᴜ', V: 'ᴠ', W: 'ᴡ', X: 'x', Y: 'ʏ', Z: 'ᴢ'
+};
+
+function toTinyCaps(text = '') {
+    return String(text)
+        .split('')
+        .map((ch) => SMALL_CAPS_MAP[ch] || ch)
+        .join('');
+}
+
+function buildTinyCapsFooter(brandName = 'TRESFOR-XD') {
+    return `> *© ${toTinyCaps(`powered by ${brandName}`)}*`;
+}
+
+function getNewsletterContext(mentions = []) {
+    const newsletterJid = String(
+        settings.newsletterJid ||
+        process.env.NEWSLETTER_JID ||
+        global.newsletterJid ||
+        DEFAULT_NEWSLETTER_JID
+    ).trim();
+
+    const newsletterName = String(
+        settings.newsletterName ||
+        process.env.NEWSLETTER_NAME ||
+        global.newsletterName ||
+        DEFAULT_NEWSLETTER_NAME
+    ).trim();
+
+    const serverMessageId = Number(
+        settings.newsletterServerMessageId ||
+        process.env.NEWSLETTER_MSG_ID ||
+        global.newsletterServerMessageId ||
+        DEFAULT_NEWSLETTER_MSG_ID
+    );
+
+    return {
+        contextInfo: {
+            forwardingScore: 999,
+            isForwarded: true,
+            ...(Array.isArray(mentions) && mentions.length > 0 ? { mentionedJid: mentions } : {}),
+            ...(newsletterJid
+                ? {
+                      forwardedNewsletterMessageInfo: {
+                          newsletterJid,
+                          newsletterName,
+                          serverMessageId: Number.isFinite(serverMessageId) ? serverMessageId : DEFAULT_NEWSLETTER_MSG_ID
+                      }
+                  }
+                : {})
+        }
+    };
+}
+
+function resolveSenderInfo(message) {
+    const senderJid = message?.key?.participant || message?.key?.remoteJid || '';
+    const senderTag = String(senderJid).split('@')[0].split(':')[0];
+    return {
+        userDisplay: senderTag ? `@${senderTag}` : '@User',
+        mentions: senderJid && senderJid.includes('@') ? [senderJid] : []
+    };
+}
+
+function resolveModeLabel() {
+    try {
+        const modePath = path.join(process.cwd(), 'data', 'messageCount.json');
+        if (fs.existsSync(modePath)) {
+            const parsed = JSON.parse(fs.readFileSync(modePath, 'utf8'));
+            if (typeof parsed.isPublic === 'boolean') {
+                return parsed.isPublic ? 'Public' : 'Private';
+            }
+        }
+    } catch (_) {}
+    return 'Public';
+}
 
 function getRawMenuSections(prefix) {
     return [
@@ -471,8 +557,6 @@ function stripLeadingDecoration(text) {
         .trim();
 }
 
-// Section names: same plain font as the commands (fancy/bold unicode letters are
-// folded to plain ASCII) and ALL CAPS. Emoji are untouched.
 function formatSectionTitle(title) {
     return String(title || '').normalize('NFKC').toUpperCase();
 }
@@ -535,30 +619,75 @@ function getLatestAddedLabel(allCommands) {
     return new Date(latestMs).toUTCString();
 }
 
-function buildNewCommandsBlock(allCommands, nowMs = Date.now()) {
+function buildNewCommandsSection(allCommands, nowMs = Date.now()) {
     const recentCommands = allCommands
         .filter((item) => isWithinOneMonth(item.addedAt, nowMs))
         .map((item) => item.cmd);
 
     if (recentCommands.length) {
-        return renderSectionBlock('🆕 NEW COMMANDS', recentCommands);
+        return {
+            title: formatSectionTitle('🆕 NEW COMMANDS'),
+            items: recentCommands
+        };
     }
 
     const lastAddedText = getLatestAddedLabel(allCommands);
-    return renderSectionBlock('🆕 NEW COMMANDS', [
-        'No new commands in the past 1 month',
-        `Last new command added: ${lastAddedText}`
-    ]);
+    return {
+        title: formatSectionTitle('🆕 NEW COMMANDS'),
+        items: [
+            'No new commands in the past 1 month',
+            `Last new command added: ${lastAddedText}`
+        ]
+    };
 }
 
-function renderSectionBlock(title, commandStrings) {
-    const lines = commandStrings.map((c) => `✩ ${c}`).join('\n');
-    return `
-┏━━━━━━━━━━━━━❥❥❥
-┃ ${formatSectionTitle(title)}
-┗━━━━━━━━━━━━━❥❥❥
-${lines}
-`.trim();
+function renderSectionLines(title, items = []) {
+    const cleanTitle = formatSectionTitle(title);
+    const out = [
+        `┃`,
+        `┣┅╭┅『 ${cleanTitle} 』┅┈⊷`
+    ];
+    for (const item of items) {
+        out.push(`┃ ┣ ❏ ${item}`);
+    }
+    out.push(`┃ ╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
+    return out;
+}
+
+function buildUnicodeFrame({
+    botName = '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
+    userDisplay = '@User',
+    prefix = '.',
+    mode = 'Public',
+    infoLines = [],
+    sections = []
+}) {
+    const lines = [
+        `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
+        `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${userDisplay}`,
+        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
+        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`
+    ];
+
+    if (Array.isArray(infoLines) && infoLines.length > 0) {
+        lines.push(`┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
+        for (const infoLine of infoLines) {
+            lines.push(`┃ ${infoLine}`);
+        }
+    }
+
+    lines.push(`┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
+
+    for (const sec of sections) {
+        if (!sec || !sec.title) continue;
+        lines.push(...renderSectionLines(sec.title, sec.items || []));
+    }
+
+    lines.push(`┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
+    lines.push(``);
+    lines.push(buildTinyCapsFooter(settings.botName || 'TRESFOR-XD'));
+
+    return lines.join('\n').trim();
 }
 
 function extractQuotedText(message) {
@@ -605,110 +734,117 @@ function findMatchingSection(sections, queryText) {
     );
 }
 
-async function getSectionsMenuText(prefix = settings.prefix || '.') {
+async function getSectionsMenuText(prefix = settings.prefix || '.', message = null) {
     const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
     const sections = getMenuSections(prefix);
     const totalCommands = sections.reduce((sum, sec) => sum + sec.commands.length, 0);
-    const sectionLines = sections.map(
-        (sec, idx) => `✩ ${idx + 1}. ${sec.title} (${sec.commands.length})`
-    );
+    const { userDisplay } = resolveSenderInfo(message);
+    const mode = resolveModeLabel();
 
-    return [
-        '┏━━━━━━━━━━━━━❥❥❥',
-        `┃ ❄️🌹${botName}🌹❄️`,
-        '┗━━━━━━━━━━━━━❥❥❥',
-        '',
-        '┏━━━━━━━━━━━━━❥❥❥',
-        `┃ 📂 COMMAND SECTIONS (${sections.length})`,
-        '┗━━━━━━━━━━━━━❥❥❥',
-        `✩ Total Commands : ${totalCommands}`,
-        ...sectionLines,
-        '',
-        '━━━━━━━━━━━━━━━━━━━━',
-        '',
-        '✩ Brought to you by ANICADE Tech',
-        '',
-        `🚘 ❄️🌹${botName}🌹❄️`
-    ].join('\n').trim();
+    return buildUnicodeFrame({
+        botName,
+        userDisplay,
+        prefix,
+        mode,
+        infoLines: [
+            `✩ 𝐁𝐨𝐭     : ${botName}`,
+            `✩ 𝐏𝐨𝐰𝐞𝐫𝐞𝐝 : ANICADE™ TECH`,
+            `✩ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧  : ${settings.version || '2.0'}`,
+            `✩ 𝐎𝐰𝐧𝐞𝐫    : ${settings.botOwner || 'Tresfor Wrld'}`,
+            `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${global.ytch || 'N/A'}`,
+            `✩ 𝐀𝐜𝐭𝐢𝐯𝐞   : ⚡ ${totalCommands} Commands`,
+            `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`
+        ],
+        sections: [
+            {
+                title: `📂 COMMAND SECTIONS (${sections.length})`,
+                items: sections.map(
+                    (sec, idx) => `${idx + 1}. ${sec.title} (${sec.commands.length})`
+                )
+            }
+        ]
+    });
 }
 
 async function sectionsCommand(sock, chatId, message) {
     try {
         if (!sock || !chatId || !message?.key) return;
         const prefix = settings.prefix || '.';
-        const text = await getSectionsMenuText(prefix);
-        await sock.sendMessage(chatId, { text }, { quoted: message });
+        const text = await getSectionsMenuText(prefix, message);
+        const { mentions } = resolveSenderInfo(message);
+        await sock.sendMessage(chatId, { text, ...getNewsletterContext(mentions) }, { quoted: message });
     } catch (error) {
         console.error('[HELP] Error in sections list:', error?.message || error);
         try {
-            await sock.sendMessage(chatId, { text: '❌ Failed to load command sections.' }, { quoted: message });
+            await sock.sendMessage(
+                chatId,
+                { text: '❌ Failed to load command sections.', ...getNewsletterContext() },
+                { quoted: message }
+            );
         } catch (_) {}
     }
 }
 
-async function getSectionMenuText(prefix = settings.prefix || '.', sectionQuery = '') {
+async function getSectionMenuText(prefix = settings.prefix || '.', sectionQuery = '', message = null) {
     const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
     const sections = getMenuSections(prefix);
     const trimmedQuery = String(sectionQuery || '').trim();
+    const { userDisplay } = resolveSenderInfo(message);
+    const mode = resolveModeLabel();
 
     if (!trimmedQuery) {
         const available = sections.map((sec, idx) => `${idx + 1}. ${stripLeadingDecoration(sec.title)}`);
-        return [
-            '┏━━━━━━━━━━━━━❥❥❥',
-            `┃ ❄️🌹${botName}🌹❄️`,
-            '┗━━━━━━━━━━━━━❥❥❥',
-            '',
-            'Specify a section name or number:',
-            `✩ ${prefix}section <name or #>`,
-            `✩ Example: ${prefix}section university`,
-            `✩ Example: ${prefix}section 1`,
-            '',
-            `Available: ${available.join(', ')}`,
-            '',
-            '━━━━━━━━━━━━━━━━━━━━',
-            '',
-            '✩ Brought to you by ANICADE Tech',
-            '',
-            `🚘 ❄️🌹${botName}🌹❄️`
-        ].join('\n').trim();
+        return buildUnicodeFrame({
+            botName,
+            userDisplay,
+            prefix,
+            mode,
+            showInfo: false,
+            sections: [
+                {
+                    title: 'SECTION USAGE',
+                    items: [
+                        `Usage   : ${prefix}section <name or #>`,
+                        `Example : ${prefix}section university`,
+                        `Example : ${prefix}section 1`,
+                        `Sections: ${available.join(', ')}`
+                    ]
+                }
+            ]
+        });
     }
 
     const matchedSection = findMatchingSection(sections, trimmedQuery);
     if (!matchedSection) {
-        return [
-            '┏━━━━━━━━━━━━━❥❥❥',
-            `┃ ❄️🌹${botName}🌹❄️`,
-            '┗━━━━━━━━━━━━━❥❥❥',
-            '',
-            `❌ Section not found: *${trimmedQuery}*`,
-            `Use *${prefix}sections* to see all section names and numbers.`,
-            '',
-            '━━━━━━━━━━━━━━━━━━━━',
-            '',
-            '✩ Brought to you by ANICADE Tech',
-            '',
-            `🚘 ❄️🌹${botName}🌹❄️`
-        ].join('\n').trim();
+        return buildUnicodeFrame({
+            botName,
+            userDisplay,
+            prefix,
+            mode,
+            sections: [
+                {
+                    title: 'SECTION NOT FOUND',
+                    items: [
+                        `No match for : ${trimmedQuery}`,
+                        `Use ${prefix}sections to view all sections.`
+                    ]
+                }
+            ]
+        });
     }
 
-    const sectionBlock = renderSectionBlock(
-        `${matchedSection.title} (${matchedSection.commands.length})`,
-        matchedSection.commands.map((c) => c.cmd)
-    );
-
-    return [
-        '┏━━━━━━━━━━━━━❥❥❥',
-        `┃ ❄️🌹${botName}🌹❄️`,
-        '┗━━━━━━━━━━━━━❥❥❥',
-        '',
-        sectionBlock,
-        '',
-        '━━━━━━━━━━━━━━━━━━━━',
-        '',
-        '✩ Brought to you by ANICADE Tech',
-        '',
-        `🚘 ❄️🌹${botName}🌹❄️`
-    ].join('\n').trim();
+    return buildUnicodeFrame({
+        botName,
+        userDisplay,
+        prefix,
+        mode,
+        sections: [
+            {
+                title: `${matchedSection.title} (${matchedSection.commands.length})`,
+                items: matchedSection.commands.map((c) => c.cmd)
+            }
+        ]
+    });
 }
 
 async function sectionCommand(sock, chatId, message, sectionQuery = '') {
@@ -724,47 +860,53 @@ async function sectionCommand(sock, chatId, message, sectionQuery = '') {
             }
         }
 
-        const text = await getSectionMenuText(prefix, resolvedQuery);
-        await sock.sendMessage(chatId, { text }, { quoted: message });
+        const text = await getSectionMenuText(prefix, resolvedQuery, message);
+        const { mentions } = resolveSenderInfo(message);
+        await sock.sendMessage(chatId, { text, ...getNewsletterContext(mentions) }, { quoted: message });
     } catch (error) {
         console.error('[HELP] Error in single section menu:', error?.message || error);
         try {
-            await sock.sendMessage(chatId, { text: '❌ Failed to load section commands.' }, { quoted: message });
+            await sock.sendMessage(
+                chatId,
+                { text: '❌ Failed to load section commands.', ...getNewsletterContext() },
+                { quoted: message }
+            );
         } catch (_) {}
     }
 }
 
-async function getNewCommandsMenuText(prefix = settings.prefix || '.') {
+async function getNewCommandsMenuText(prefix = settings.prefix || '.', message = null) {
     const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
     const sections = getMenuSections(prefix);
     const allCommands = sections.flatMap((s) => s.commands);
-    const newBlock = buildNewCommandsBlock(allCommands, Date.now());
+    const newSection = buildNewCommandsSection(allCommands, Date.now());
+    const { userDisplay } = resolveSenderInfo(message);
+    const mode = resolveModeLabel();
 
-    return [
-        '┏━━━━━━━━━━━━━❥❥❥',
-        `┃ ❄️🌹${botName}🌹❄️`,
-        '┗━━━━━━━━━━━━━❥❥❥',
-        '',
-        newBlock,
-        '',
-        '━━━━━━━━━━━━━━━━━━━━',
-        '',
-        '✩ Brought to you by ANICADE Tech',
-        '',
-        `🚘 ❄️🌹${botName}🌹❄️`
-    ].join('\n').trim();
+    return buildUnicodeFrame({
+        botName,
+        userDisplay,
+        prefix,
+        mode,
+        sections: [newSection]
+    });
 }
 
 async function newCommandsCommand(sock, chatId, message) {
     try {
         if (!sock || !chatId || !message?.key) return;
         const prefix = settings.prefix || '.';
-        const text = await getNewCommandsMenuText(prefix);
-        await sock.sendMessage(chatId, { text }, { quoted: message });
+        const text = await getNewCommandsMenuText(prefix, message);
+        const { mentions } = resolveSenderInfo(message);
+        await sock.sendMessage(chatId, { text, ...getNewsletterContext(mentions) }, { quoted: message });
     } catch (error) {
         console.error('[HELP] Error in new commands menu:', error?.message || error);
         try {
-            await sock.sendMessage(chatId, { text: '❌ Failed to load new commands menu.' }, { quoted: message });
+            await sock.sendMessage(
+                chatId,
+                { text: '❌ Failed to load new commands menu.', ...getNewsletterContext() },
+                { quoted: message }
+            );
         } catch (_) {}
     }
 }
@@ -777,9 +919,11 @@ async function helpCommand(sock, chatId, message) {
 
         const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
         const version = settings.version || '2.0';
-        const owner = settings.botOwner || '𝐓𝐫𝐞𝐬𝐟𝐨𝐫𝐖𝐫𝐥𝐝';
+        const owner = settings.botOwner || 'Tresfor Wrld';
         const ytChannel = global.ytch || 'N/A';
         const prefix = settings.prefix || '.';
+        const { userDisplay, mentions } = resolveSenderInfo(message);
+        const mode = resolveModeLabel();
 
         const sections = getMenuSections(prefix);
         const nowMs = Date.now();
@@ -787,33 +931,32 @@ async function helpCommand(sock, chatId, message) {
         const activeCommands = sections.flatMap((s) => s.commands);
         const activeCount = activeCommands.length;
 
-        const categoryBlocks = sections.map((sec) =>
-            renderSectionBlock(sec.title, sec.commands.map((c) => c.cmd))
-        );
+        const categorySections = sections.map((sec) => ({
+            title: sec.title,
+            items: sec.commands.map((c) => c.cmd)
+        }));
 
-        const bottomNewSectionBlock = buildNewCommandsBlock(activeCommands, nowMs);
+        const bottomNewSection = buildNewCommandsSection(activeCommands, nowMs);
 
-        const headerBlock = `
-┏━━━━━━━━━━━━━❥❥❥
-┃ ❄️🌹${botName}🌹❄️
-┗━━━━━━━━━━━━━❥❥❥
-
-✩ Bot      : ${botName}
-✩ Powered  : ANICADE™ TECH
-✩ Version   : ${version}
-✩ Owner     : ${owner}
-✩ YouTube   : ${ytChannel}
-✩ Active    : ⚡ ${activeCount} Commands
-✩ Status    : 🟢 Online 24/7
-`.trim();
-
-        const allBlocks = [
-            headerBlock,
-            ...categoryBlocks,
-            bottomNewSectionBlock
-        ];
-
-        helpMessage = `${allBlocks.join('\n\n━━━━━━━━━━━━━━━━━━━━\n\n')}\n\n━━━━━━━━━━━━━━━━━━━━\n\n✩ Brought to you by ANICADE Tech\n\n🚘 ❄️🌹${botName}🌹❄️`.trim();
+        helpMessage = buildUnicodeFrame({
+            botName,
+            userDisplay,
+            prefix,
+            mode,
+            infoLines: [
+                `✩ 𝐁𝐨𝐭     : ${botName}`,
+                `✩ 𝐏𝐨𝐰𝐞𝐫𝐞𝐝 : ANICADE™ TECH`,
+                `✩ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧  : ${version}`,
+                `✩ 𝐎𝐰𝐧𝐞𝐫    : ${owner}`,
+                `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${ytChannel}`,
+                `✩ 𝐀𝐜𝐭𝐢𝐯𝐞   : ⚡ ${activeCount} Commands`,
+                `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`
+            ],
+            sections: [
+                ...categorySections,
+                bottomNewSection
+            ]
+        });
 
         const candidatePaths = [
             path.join(__dirname, '../assests/bot_image.jpg'),
@@ -827,7 +970,8 @@ async function helpCommand(sock, chatId, message) {
                 chatId,
                 {
                     image: imageBuffer,
-                    caption: helpMessage
+                    caption: helpMessage,
+                    ...getNewsletterContext(mentions)
                 },
                 { quoted: message }
             );
@@ -835,7 +979,10 @@ async function helpCommand(sock, chatId, message) {
             console.error('[HELP] Bot image not found in:', candidatePaths);
             await sock.sendMessage(
                 chatId,
-                { text: helpMessage },
+                {
+                    text: helpMessage,
+                    ...getNewsletterContext(mentions)
+                },
                 { quoted: message }
             );
         }
@@ -845,7 +992,11 @@ async function helpCommand(sock, chatId, message) {
             const fallbackMenu = typeof helpMessage === 'string' && helpMessage.length
                 ? helpMessage
                 : '❌ Failed to display help menu.';
-            await sock.sendMessage(chatId, { text: fallbackMenu }, { quoted: message });
+            await sock.sendMessage(
+                chatId,
+                { text: fallbackMenu, ...getNewsletterContext() },
+                { quoted: message }
+            );
         } catch (sendErr) {
             console.error('[HELP] Error reply failed:', sendErr?.message || sendErr);
         }
