@@ -2,14 +2,21 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/video.js  (patched)
- * Description : Searches YouTube and downloads MP4 video using a multi-provider
- *               fallback. Every provider failure is now logged, the file is
- *               downloaded to a buffer and validated before sending.
+ * Description : Searches YouTube (including full song & lyrics videos) and
+ *               downloads MP4 video using a multi-provider fallback. Every
+ *               provider failure is logged, downloaded to a buffer, and
+ *               validated before sending.
  *
  * Optional env vars (set in the Katabump panel):
- *   COBALT_API_URL  - your own / a keyed Cobalt instance (default: api.cobalt.tools)
- *   COBALT_API_KEY  - API key for that instance, if it needs one
- *   YTDLP_PATH      - path to a yt-dlp binary (default: "yt-dlp" from PATH)
+ *   COBALT_API_URL      - your own / a keyed Cobalt instance (default: api.cobalt.tools)
+ *   COBALT_API_KEY      - API key for that instance, if it needs one
+ *   YTDLP_PATH          - path to a yt-dlp binary (default: "yt-dlp" from PATH)
+ *   KNIGHTBOT_API_URL   - KnightBot API base URL (default: https://knightbotapi.stream)
+ *   KNIGHTBOT_API_KEY   - KnightBot API key (or settings.knightApiKey / settings.knightbotApiKey)
+ *   HUNTAPI_BASE_URL    - HuntAPI base URL (default: https://api.huntapi.com/v1)
+ *   HUNTAPI_KEY         - HuntAPI key (or settings.huntApiKey)
+ *   ZYLA_AUDIO_API_URL  - Zyla API endpoint URL
+ *   ZYLA_AUDIO_API_KEY  - Zyla API key (or settings.zylaAudioApiKey)
  * ============================================================================ */
 
 const axios = require('axios');
@@ -18,6 +25,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const settings = require('../settings');
 const { formatCard, formatError } = require('../lib/uiFormat');
 
 const MAX_DOWNLOAD_BYTES = 80 * 1024 * 1024; // refuse anything bigger
@@ -28,6 +36,35 @@ const MAX_MINUTES = 20;
 const COBALT_API_URL = process.env.COBALT_API_URL || 'https://api.cobalt.tools/';
 const COBALT_API_KEY = process.env.COBALT_API_KEY || '';
 const YTDLP_PATH = process.env.YTDLP_PATH || 'yt-dlp';
+
+const KNIGHTBOT_API_BASE =
+    process.env.KNIGHTBOT_API_URL ||
+    settings?.knightbotApiUrl ||
+    'https://knightbotapi.stream';
+const KNIGHTBOT_API_KEY =
+    process.env.KNIGHTBOT_API_KEY ||
+    settings?.knightbotApiKey ||
+    settings?.knightApiKey ||
+    'knight';
+
+const HUNTAPI_BASE_URL =
+    process.env.HUNTAPI_BASE_URL ||
+    settings?.huntApiBaseUrl ||
+    'https://api.huntapi.com/v1';
+const HUNTAPI_KEY =
+    process.env.HUNTAPI_KEY ||
+    settings?.huntApiKey ||
+    '';
+
+const ZYLA_AUDIO_API_URL =
+    process.env.ZYLA_AUDIO_API_URL ||
+    settings?.zylaAudioApiUrl ||
+    'https://zylalabs.com/api/381/youtube-to-audio-api/22174/download-audio';
+const ZYLA_AUDIO_API_KEY =
+    process.env.ZYLA_AUDIO_API_KEY ||
+    settings?.zylaAudioApiKey ||
+    '';
+
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
 let ytdlpMissing = false;
@@ -48,6 +85,88 @@ function describeError(err) {
 function extractVideoId(url) {
     const m = String(url).match(/(?:youtu\.be\/|v=|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{11})/);
     return m ? m[1] : null;
+}
+
+function extractDownloadUrlFromPayload(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    const d = payload.data && typeof payload.data === 'object' ? payload.data : {};
+    const r = payload.result && typeof payload.result === 'object' ? payload.result : {};
+    const dl =
+        r.response ||
+        r.download?.url ||
+        r.download ||
+        r.downloadUrl ||
+        r.download_url ||
+        r.url ||
+        r.video ||
+        r.mp4 ||
+        d.dl ||
+        d.download ||
+        d.downloadUrl ||
+        d.download_url ||
+        d.url ||
+        d.video ||
+        d.mp4 ||
+        payload.downloadUrl ||
+        payload.download_url ||
+        payload.download ||
+        payload.url ||
+        payload.video ||
+        payload.mp4 ||
+        '';
+    return typeof dl === 'string' ? dl.trim() : '';
+}
+
+function scoreVideoCandidate(video, query) {
+    const title = String(video?.title || '').toLowerCase();
+    const qLower = String(query || '').toLowerCase();
+    const wantsLyrics = /\blyrics?\b/i.test(query);
+    const wantsFull = /\bfull\b/i.test(query);
+    const wantsCompilation = /\b(compilation|mix|hour|playlist|loop|extended)\b/i.test(query);
+
+    let score = 0;
+    const tokens = qLower.split(/\s+/).filter(Boolean);
+    for (const token of tokens) {
+        if (title.includes(token)) score += 3;
+    }
+
+    if (wantsLyrics && /\blyrics?\b/i.test(title)) score += 6;
+    if (wantsFull && /\b(full|official|audio|video)\b/i.test(title)) score += 4;
+    if (!wantsCompilation && /\b(10 hour|1 hour|mix|compilation)\b/i.test(title)) score -= 8;
+    if (typeof video?.seconds === 'number' && video.seconds > 0 && video.seconds <= MAX_MINUTES * 60) {
+        score += 2;
+    }
+
+    return score;
+}
+
+async function searchYouTubeVideo(query) {
+    const candidateQueries = [query];
+    if (!/\b(lyrics?|full song|full video|official)\b/i.test(query)) {
+        candidateQueries.push(`${query} lyrics`, `${query} full song`);
+    }
+
+    const seenUrls = new Set();
+    const candidates = [];
+
+    for (const q of candidateQueries) {
+        try {
+            const search = await yts(q);
+            const vids = Array.isArray(search?.videos) ? search.videos : [];
+            for (const v of vids.slice(0, 8)) {
+                if (v?.url && !seenUrls.has(v.url)) {
+                    seenUrls.add(v.url);
+                    candidates.push(v);
+                }
+            }
+        } catch (_) {}
+        if (candidates.length >= 6 && q === query) break;
+    }
+
+    if (!candidates.length) return null;
+
+    candidates.sort((a, b) => scoreVideoCandidate(b, query) - scoreVideoCandidate(a, query));
+    return candidates[0];
 }
 
 // ---------------------------------------------------------------------------
@@ -143,22 +262,125 @@ async function providerCobalt(youtubeUrl) {
     throw new Error('cobalt returned no url');
 }
 
+async function providerKnightBot(youtubeUrl) {
+    const cleanBase = String(KNIGHTBOT_API_BASE || '').replace(/\/+$/, '');
+    const endpoints = [
+        `${cleanBase}/api/download`,
+        `${cleanBase}/api/ytmp4`,
+        `${cleanBase}/api/download/ytmp4`
+    ];
+
+    let lastErr = null;
+    for (const endpoint of endpoints) {
+        try {
+            const res = await axios.get(endpoint, {
+                params: {
+                    apikey: KNIGHTBOT_API_KEY,
+                    type: 'mp4',
+                    url: youtubeUrl
+                },
+                timeout: 25000,
+                headers: { 'User-Agent': UA }
+            });
+            const dlUrl = extractDownloadUrlFromPayload(res?.data);
+            if (dlUrl && /^https?:\/\//i.test(dlUrl)) {
+                return { url: dlUrl };
+            }
+            lastErr = new Error('knightbot returned no download url');
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    throw lastErr || new Error('knightbot failed');
+}
+
+async function providerHuntApi(youtubeUrl) {
+    if (!HUNTAPI_BASE_URL || !HUNTAPI_KEY) {
+        throw new Error('HuntAPI not configured (skipped)');
+    }
+
+    const cleanBase = String(HUNTAPI_BASE_URL).replace(/\/+$/, '');
+    const headers = {
+        'User-Agent': UA,
+        'x-api-key': HUNTAPI_KEY
+    };
+
+    const initRes = await axios.get(`${cleanBase}/audio/download`, {
+        params: {
+            query: youtubeUrl,
+            download_type: 'video',
+            audio_format: 'mp4',
+            audio_quality: 'best'
+        },
+        headers,
+        timeout: 25000
+    });
+
+    const initData = initRes?.data || {};
+    const immediateUrl = extractDownloadUrlFromPayload(initData);
+    if (immediateUrl && /^https?:\/\//i.test(immediateUrl)) {
+        return { url: immediateUrl };
+    }
+
+    const jobId = initData?.job_id || initData?.result?.job_id;
+    if (!jobId) {
+        throw new Error('HuntAPI returned no download url or job_id');
+    }
+
+    for (let i = 0; i < 20; i += 1) {
+        await new Promise((r) => setTimeout(r, 2500));
+        const jobRes = await axios.get(`${cleanBase}/jobs/${jobId}`, {
+            headers,
+            timeout: 25000
+        });
+        const jobData = jobRes?.data || {};
+        const status = jobData?.status;
+
+        if (status === 'CompletedJob' || status === 'completed' || status === 'done') {
+            const dlUrl = extractDownloadUrlFromPayload(jobData);
+            if (dlUrl && /^https?:\/\//i.test(dlUrl)) {
+                return { url: dlUrl };
+            }
+            throw new Error('HuntAPI job completed without url');
+        }
+
+        if (status === 'Error' || status === 'NotFound' || status === 'BadRequest' || status === 'failed') {
+            throw new Error(`HuntAPI job failed: ${status}`);
+        }
+    }
+
+    throw new Error('HuntAPI timed out waiting for job');
+}
+
+async function providerZylaApi(youtubeUrl) {
+    if (!ZYLA_AUDIO_API_URL || !ZYLA_AUDIO_API_KEY) {
+        throw new Error('Zyla API not configured (skipped)');
+    }
+
+    const res = await axios.get(ZYLA_AUDIO_API_URL, {
+        params: { url: youtubeUrl },
+        headers: {
+            'Authorization': `Bearer ${ZYLA_AUDIO_API_KEY}`,
+            'User-Agent': UA
+        },
+        timeout: 25000
+    });
+
+    const dlUrl = extractDownloadUrlFromPayload(res?.data);
+    if (dlUrl && /^https?:\/\//i.test(dlUrl)) {
+        return { url: dlUrl };
+    }
+    throw new Error('Zyla API returned no download url');
+}
+
 function makePublicProvider(endpointBuilder) {
     return async (youtubeUrl) => {
         const res = await axios.get(endpointBuilder(encodeURIComponent(youtubeUrl)), {
             timeout: 20000,
             headers: { 'User-Agent': UA }
         });
-        const d = res?.data;
-        const dlUrl =
-            d?.data?.dl ||
-            d?.data?.download ||
-            d?.data?.url ||
-            d?.result?.download?.url ||
-            d?.result?.download ||
-            d?.result?.url ||
-            d?.url;
-        if (dlUrl && typeof dlUrl === 'string') return { url: dlUrl };
+        const dlUrl = extractDownloadUrlFromPayload(res?.data);
+        if (dlUrl && /^https?:\/\//i.test(dlUrl)) return { url: dlUrl };
         throw new Error('no download url in response');
     };
 }
@@ -166,7 +388,10 @@ function makePublicProvider(endpointBuilder) {
 // Add / remove providers here. They are tried in order.
 const PROVIDERS = [
     { name: 'yt-dlp', run: providerYtDlp },
+    { name: 'knightbot', run: providerKnightBot },
     { name: 'cobalt', run: providerCobalt },
+    { name: 'huntapi', run: providerHuntApi },
+    { name: 'zyla', run: providerZylaApi },
     { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
     { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) }
 ];
@@ -214,7 +439,8 @@ async function videoCommand(sock, chatId, message) {
                 {
                     text: formatCard('🎥 𝐕𝐈𝐃𝐄𝐎 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑', [
                         'Usage   : *.video <title or YouTube link>*',
-                        'Example : *.video Suzume trailer*'
+                        'Example : *.video Suzume trailer*',
+                        'Tip     : Searches full songs & lyrics videos too'
                     ], { includeFooterEmoji: false })
                 },
                 { quoted: message }
@@ -226,9 +452,8 @@ async function videoCommand(sock, chatId, message) {
         let videoMeta = null;
 
         if (!/^https?:\/\//i.test(query)) {
-            const search = await yts(query);
-            const first = search?.videos?.[0];
-            if (!first) {
+            const bestMatch = await searchYouTubeVideo(query);
+            if (!bestMatch) {
                 await sock.sendMessage(
                     chatId,
                     { text: formatError('🔍 𝐍𝐎 𝐕𝐈𝐃𝐄𝐎 𝐅𝐎𝐔𝐍𝐃', `No YouTube results for "${query}".`) },
@@ -236,10 +461,9 @@ async function videoCommand(sock, chatId, message) {
                 );
                 return;
             }
-            targetUrl = first.url;
-            videoMeta = first;
+            targetUrl = bestMatch.url;
+            videoMeta = bestMatch;
         } else {
-            // Direct link: look up the title/duration if we can
             const id = extractVideoId(query);
             if (id) {
                 try { videoMeta = await yts({ videoId: id }); } catch (_) {}
@@ -289,7 +513,6 @@ async function videoCommand(sock, chatId, message) {
         const caption = `🎬 *${title}*`;
 
         if (buffer.length > MAX_VIDEO_BYTES) {
-            // Too large to play inline reliably: send as a document
             await sock.sendMessage(
                 chatId,
                 { document: buffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption },
