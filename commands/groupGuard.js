@@ -15,7 +15,8 @@
  * ========================================================================== */
 const { createStore } = require('../lib/store');
 const {
-    banner, getArgs, getRest, getContextInfo, getGroupContext, getGroupMeta, isOwnerOrSudo, getSenderId,
+    banner, getArgs, getRest, getContextInfo, getGroupContext, getGroupMeta,
+    isOwnerOrSudo, getSenderId, getSenderCandidates, participantMatches,
     normJid, reply, react, sleep, tzNow, parseHHMM
 } = require('../lib/botKit');
 
@@ -32,15 +33,69 @@ function bareNum(jid) {
     return String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '') || normJid(jid);
 }
 
+function isAdmRole(p) {
+    return Boolean(p && (p.admin === 'admin' || p.admin === 'superadmin'));
+}
+
+async function checkIsGroupAdmin(sock, chatId, message, gc = null) {
+    if (gc?.isAdmin || gc?.isCreator) return true;
+    const candidates = getSenderCandidates(message);
+    if (!candidates.length || !String(chatId || '').endsWith('@g.us')) return false;
+
+    try {
+        const meta = gc?.meta || (await getGroupMeta(sock, chatId));
+        const participants = Array.isArray(meta?.participants) ? meta.participants : [];
+        if (participants.some((p) => isAdmRole(p) && candidates.some((c) => participantMatches(p, c)))) {
+            return true;
+        }
+    } catch (_) {}
+
+    return false;
+}
+
 async function isPrivilegedSender(sock, chatId, message) {
     if (message?.key?.fromMe) return true;
-    const sender = getSenderId(message);
-    if (!sender) return false;
-    try {
-        return Boolean(await isOwnerOrSudo(sender, sock, chatId));
-    } catch (_) {
-        return false;
+    const candidates = getSenderCandidates(message);
+    for (const sender of candidates) {
+        try {
+            if (await isOwnerOrSudo(sender, sock, chatId)) return true;
+        } catch (_) {}
     }
+    return false;
+}
+
+function resolveUserDisplayAndMention(message, gc = null) {
+    const sp = gc?.senderParticipant;
+    const candidates = [
+        sp?.phoneNumber,
+        sp?.phone_number,
+        sp?.jid,
+        sp?.id,
+        sp?.lid,
+        ...(gc?.senderCandidates || []),
+        ...getSenderCandidates(message)
+    ].filter(Boolean);
+
+    const bestJid =
+        candidates.find((j) => String(j).endsWith('@s.whatsapp.net')) ||
+        candidates.find((j) => String(j).includes('@')) ||
+        '';
+
+    const cleanNum =
+        (sp?.phoneNumber && bareNum(sp.phoneNumber)) ||
+        (sp?.phone_number && bareNum(sp.phone_number)) ||
+        (bestJid && bareNum(bestJid)) ||
+        (candidates[0] && normJid(candidates[0])) ||
+        '';
+
+    const mentionJid =
+        bestJid ||
+        (cleanNum ? `${cleanNum}@s.whatsapp.net` : '');
+
+    return {
+        label: cleanNum ? `@${cleanNum}` : '@member',
+        mentionJid
+    };
 }
 
 // ---------------------------------------------------------------- gates
@@ -50,8 +105,9 @@ async function adminGate(sock, chatId, message, { needBot = false } = {}) {
         return null;
     }
     const gc = await getGroupContext(sock, chatId, message);
+    const isAdm = await checkIsGroupAdmin(sock, chatId, message, gc);
     const privileged = await isPrivilegedSender(sock, chatId, message);
-    if (!gc.isAdmin && !privileged) {
+    if (!isAdm && !privileged) {
         await reply(sock, chatId, message, banner('🔒 ADMINS ONLY', ['Only group admins can use this command.']));
         return null;
     }
@@ -59,7 +115,7 @@ async function adminGate(sock, chatId, message, { needBot = false } = {}) {
         await reply(sock, chatId, message, banner('⚠️ BOT NOT ADMIN', ['Please make the bot a group admin first.']));
         return null;
     }
-    return gc;
+    return { ...gc, isAdmin: isAdm };
 }
 
 const onOff = (v) => ({ on: true, off: false }[String(v || '').toLowerCase()]);
@@ -76,22 +132,20 @@ function isChannelForward(message) {
     return Boolean(ci?.forwardedNewsletterMessageInfo);
 }
 
-async function punish(sock, chatId, message, action, reason) {
-    const sender = getSenderId(message);
-    const senderKey = bareNum(sender) || normJid(sender);
-    const mentionJid = sender && sender.includes('@') ? sender : (senderKey ? `${senderKey}@s.whatsapp.net` : '');
+async function punish(sock, chatId, message, action, reason, gc = null) {
+    const { label, mentionJid } = resolveUserDisplayAndMention(message, gc);
 
     try { await sock.sendMessage(chatId, { delete: message.key }); } catch (_) {}
     if (action === 'kick' && mentionJid) {
         try { await sock.groupParticipantsUpdate(chatId, [mentionJid], 'remove'); } catch (_) {}
         await sock.sendMessage(chatId, {
-            text: `🚫 @${senderKey} was removed. ${reason}`,
-            mentions: [mentionJid]
+            text: `🚫 ${label} was removed. ${reason}`,
+            ...(mentionJid ? { mentions: [mentionJid] } : {})
         });
     } else if (mentionJid) {
         await sock.sendMessage(chatId, {
-            text: `⚠️ @${senderKey} ${reason}`,
-            mentions: [mentionJid]
+            text: `⚠️ ${label} ${reason}`,
+            ...(mentionJid ? { mentions: [mentionJid] } : {})
         });
     } else {
         await sock.sendMessage(chatId, { text: `⚠️ ${reason}` });
@@ -143,13 +197,14 @@ async function runGuards(sock, message) {
         await afkHook(sock, chatId, message);
 
         const gc = await getGroupContext(sock, chatId, message);
+        const isAdm = await checkIsGroupAdmin(sock, chatId, message, gc);
         const privileged = await isPrivilegedSender(sock, chatId, message);
-        if (gc.isAdmin || privileged) return false;
+        if (isAdm || privileged) return false;
 
         const g = store.data.groups[chatId];
         if (!g) return false;
 
-        const sender = getSenderId(message);
+        const sender = gc.sender || getSenderId(message);
         const k = `${chatId}:${bareNum(sender) || normJid(sender)}`;
         const now = Date.now();
         let violation = null;
@@ -186,7 +241,7 @@ async function runGuards(sock, message) {
         if (violation.action === 'silent') {
             try { await sock.sendMessage(chatId, { delete: message.key }); } catch (_) {}
         } else {
-            await punish(sock, chatId, message, violation.action, violation.reason);
+            await punish(sock, chatId, message, violation.action, violation.reason, gc);
         }
         return true;
     } catch (err) {
@@ -210,8 +265,8 @@ async function onParticipantsUpdate(sock, update) {
             if (!jid) continue;
             let phone = normJid(jid);
             if (String(jid).endsWith('@lid')) {
-                const p = (meta?.participants || []).find((x) => x.id === jid || x.lid === jid);
-                phone = normJid(p?.phoneNumber || p?.jid || '');
+                const p = (meta?.participants || []).find((x) => participantMatches(x, jid));
+                phone = normJid(p?.phoneNumber || p?.phone_number || p?.jid || '');
                 if (!phone) continue;
             }
             if (!allowed.some((pre) => phone.startsWith(pre))) remove.push(jid);
@@ -450,7 +505,7 @@ commands.tagadmins = async (sock, chatId, message) => {
     const meta = await getGroupMeta(sock, chatId);
     const admins = (meta?.participants || []).filter((p) => p.admin);
     const text = getRest(message) || 'Admins, your attention please!';
-    const lines = admins.map((p) => `• @${normJid(p.phoneNumber || p.id)}`);
+    const lines = admins.map((p) => `• @${normJid(p.phoneNumber || p.phone_number || p.id)}`);
     return sock.sendMessage(chatId, { text: `📣 *${text}*\n\n${lines.join('\n')}`, mentions: admins.map((p) => p.id) }, { quoted: message });
 };
 
