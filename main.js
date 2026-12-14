@@ -193,6 +193,19 @@ const {
 } = require('./lib/universalStyle');
 
 // ============================================================================
+// JID HELPERS (LID-SAFE)
+// ============================================================================
+// Strips the @server part and any :device suffix, leaving only the user id.
+const bareId = (j) => String(j || '').split('@')[0].split(':')[0];
+
+// Like resolveMentionJid, but never rewrites a @lid into a fake @s.whatsapp.net.
+const mentionJidKeepLid = (id) => {
+    const s = String(id || '').trim();
+    if (!s) return null;
+    return s.endsWith('@lid') ? `${bareId(s)}@lid` : resolveMentionJid(s);
+};
+
+// ============================================================================
 // NEWSLETTER, UNIVERSAL UNICODE OVERRIDE & GLOBAL BOT METADATA
 // ============================================================================
 const DEFAULT_NEWSLETTER_JID = UNIVERSAL_NEWSLETTER_JID;
@@ -212,8 +225,10 @@ function getSenderIdentity(meta = {}, message = null) {
     const str = String(rawCandidate || '').trim();
     if (!str) return { jid: null, tag: '' };
 
-    const jid = resolveMentionJid(str);
-    const num = normalizeJidUser(jid || str);
+    const jid = str.endsWith('@lid')
+        ? `${str.split('@')[0].split(':')[0]}@lid`
+        : resolveMentionJid(str);
+    const num = jid && jid.endsWith('@lid') ? jid.split('@')[0] : normalizeJidUser(jid || str);
     return {
         jid,
         tag: num ? `@${num}` : ''
@@ -437,14 +452,18 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                 : {};
             const ctxMentions = Array.isArray(existingCtx.mentionedJid) ? existingCtx.mentionedJid : [];
 
-            const combinedMentions = [
-                ...new Set([
-                    ...existingMentions,
-                    ...ctxMentions,
-                    ...textMentions,
-                    ...(senderMentionJid ? [senderMentionJid] : [])
-                ])
-            ].filter(Boolean);
+            // One entry per person: the first form seen wins, so a correct @lid
+            // JID is kept and a guessed @s.whatsapp.net duplicate is dropped.
+            const byBare = new Map();
+            for (const j of [
+                ...existingMentions,
+                ...ctxMentions,
+                ...(senderMentionJid ? [senderMentionJid] : []),
+                ...textMentions
+            ]) {
+                if (j && !byBare.has(bareId(j))) byBare.set(bareId(j), j);
+            }
+            const combinedMentions = [...byBare.values()];
 
             if (combinedMentions.length > 0 && !isNewsletterTarget) {
                 updated.mentions = combinedMentions;
@@ -798,8 +817,8 @@ async function handleAntiChannelForward(sock, chatId, message, senderId, isSende
         }
     } catch (_) {}
 
-    const mentionJid = resolveMentionJid(senderId);
-    const tag = mentionJid ? `@${normalizeJidUser(mentionJid)}` : '@user';
+    const mentionJid = mentionJidKeepLid(senderId);
+    const tag = mentionJid ? `@${bareId(mentionJid)}` : '@user';
 
     await sock.sendMessage(chatId, {
         text: formatCard('ANTI-CHANNEL FORWARD', [
@@ -847,8 +866,8 @@ async function reportDeletionToSudo(sock, chatId, message) {
     const protocolMsg = message?.message?.protocolMessage || {};
     const deletedKey = protocolMsg.key || message?.key || {};
     const actorJid = message?.key?.participant || message?.key?.remoteJid || deletedKey.participant || '';
-    const actorTag = normalizeJidUser(actorJid);
-    const mentionJid = resolveMentionJid(actorJid);
+    const mentionJid = mentionJidKeepLid(actorJid);
+    const actorTag = mentionJid ? bareId(mentionJid) : normalizeJidUser(actorJid);
 
     const preview = deletedKey.id ? `Msg ID : ${deletedKey.id}` : 'Msg ID : unknown';
     const chatLabel = chatId?.endsWith('@g.us') ? `Group (${chatId})` : `DM (${chatId})`;
@@ -987,14 +1006,16 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
     const nextCount = (mutedStrikeCounts.get(key) || 0) + 1;
     mutedStrikeCounts.set(key, nextCount);
 
-    const mentionJid = resolveMentionJid(senderId);
-    const userTag = mentionJid ? `@${normalizeJidUser(mentionJid)}` : `@${normalizeJidUser(senderId)}`;
+    // Mention form keeps LIDs; removal form is unchanged from before.
+    const mentionJid = mentionJidKeepLid(senderId);
+    const removeJid = resolveMentionJid(senderId);
+    const userTag = mentionJid ? `@${bareId(mentionJid)}` : `@${normalizeJidUser(senderId)}`;
 
     if (nextCount >= MAX_MUTED_STRIKES) {
         mutedStrikeCounts.delete(key);
         try {
-            if (mentionJid) {
-                await sock.groupParticipantsUpdate(chatId, [mentionJid], 'remove');
+            if (removeJid) {
+                await sock.groupParticipantsUpdate(chatId, [removeJid], 'remove');
             }
             await sock.sendMessage(chatId, {
                 text: formatCard('MUTE STRIKE REMOVAL', [
@@ -1233,50 +1254,44 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             console.warn('[PERM] Owner/sudo check warning:', permErr?.message || permErr);
         }
 
+        // Admin lookup tries every ID form the message carries (@lid and phone
+        // JIDs), then falls back to group metadata matching phoneNumber too.
         let cachedGroupAdminStatus = null;
         async function getCachedGroupAdminStatus() {
             if (cachedGroupAdminStatus) return cachedGroupAdminStatus;
 
+            const k = message.key || {};
+            const senderJids = [...new Set(
+                [senderId, k.participant, k.participantAlt, k.participantPn, message.participant].filter(Boolean)
+            )];
+            const senderBare = new Set(senderJids.map(bareId).filter(Boolean));
+
             let resolvedSenderAdmin = false;
             let resolvedBotAdmin = false;
 
-            try {
-                const raw = await isAdmin(sock, chatId, senderId);
-                resolvedSenderAdmin = Boolean(raw?.isSenderAdmin);
-                resolvedBotAdmin = Boolean(raw?.isBotAdmin);
-            } catch (_) {}
+            for (const jid of senderJids) {
+                try {
+                    const raw = await isAdmin(sock, chatId, jid);
+                    if (raw?.isSenderAdmin) resolvedSenderAdmin = true;
+                    if (raw?.isBotAdmin) resolvedBotAdmin = true;
+                    if (resolvedSenderAdmin && resolvedBotAdmin) break;
+                } catch (_) {}
+            }
 
             if ((!resolvedSenderAdmin || !resolvedBotAdmin) && isGroup && typeof sock?.groupMetadata === 'function') {
                 try {
                     const meta = await sock.groupMetadata(chatId);
-                    const participants = Array.isArray(meta?.participants) ? meta.participants : [];
-                    const senderNum = normalizeJidUser(senderId);
-                    const botNums = new Set(
-                        [sock?.user?.id, sock?.user?.lid]
-                            .map((j) => normalizeJidUser(j))
-                            .filter(Boolean)
-                    );
-
-                    for (const p of participants) {
-                        const isAdminRole = p?.admin === 'admin' || p?.admin === 'superadmin' || Boolean(p?.admin);
-                        if (!isAdminRole) continue;
-                        const pNums = [p?.id, p?.jid, p?.lid]
-                            .map((j) => normalizeJidUser(j))
-                            .filter(Boolean);
-                        if (senderNum && pNums.includes(senderNum)) {
-                            resolvedSenderAdmin = true;
-                        }
-                        if (pNums.some((num) => botNums.has(num))) {
-                            resolvedBotAdmin = true;
-                        }
+                    const botBare = new Set([sock?.user?.id, sock?.user?.lid].map(bareId).filter(Boolean));
+                    for (const p of (meta?.participants || [])) {
+                        if (!p?.admin) continue;
+                        const ids = [p.id, p.jid, p.lid, p.phoneNumber, p.phone_number].map(bareId).filter(Boolean);
+                        if (ids.some((x) => senderBare.has(x))) resolvedSenderAdmin = true;
+                        if (ids.some((x) => botBare.has(x))) resolvedBotAdmin = true;
                     }
                 } catch (_) {}
             }
 
-            cachedGroupAdminStatus = {
-                isSenderAdmin: resolvedSenderAdmin,
-                isBotAdmin: resolvedBotAdmin
-            };
+            cachedGroupAdminStatus = { isSenderAdmin: resolvedSenderAdmin, isBotAdmin: resolvedBotAdmin };
             return cachedGroupAdminStatus;
         }
 
@@ -2933,7 +2948,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     } catch (_) {}
 
                     const unknownCmd = userMessage.split(/\s+/)[0];
-                    const senderMention = resolveMentionJid(senderId);
+                    const senderMention = mentionJidKeepLid(senderId);
                     await sock.sendMessage(chatId, {
                         text: formatCard('UNKNOWN COMMAND', [
                             `Command not recognized : *${unknownCmd}*`,
@@ -2978,7 +2993,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             try {
                 const detail = String(error?.message || 'Unknown error').slice(0, 120);
                 const errSenderId = messageUpdate?.messages?.[0]?.key?.participant || messageUpdate?.key?.participant || '';
-                const senderMention = resolveMentionJid(errSenderId);
+                const senderMention = mentionJidKeepLid(errSenderId);
                 await sock.sendMessage(chatId, {
                     text: formatError('COMMAND ERROR', `Failed to process command!\nReason: ${detail}`, { info: TRESFOR_BOT_INFO }),
                     ...(senderMention ? { mentions: [senderMention] } : {}),
