@@ -75,9 +75,14 @@ function extractBareId(jid) {
 // Every JID form WhatsApp may give us for the sender (phone JID and/or LID)
 function getSenderJids(message, senderId = '') {
     const k = message?.key || {};
-    return [senderId, k.participant, k.participantAlt, k.participantPn, message?.participant]
-        .map(normalizeJid)
-        .filter(Boolean);
+    return [...new Set([
+        senderId,
+        k.participant,
+        k.participantAlt,
+        k.participantPn,
+        k.senderPn,
+        message?.participant
+    ].map(normalizeJid).filter(Boolean))];
 }
 
 // Group status mentions / @group mentions are handled by antigroupmention, not antilink
@@ -164,7 +169,7 @@ function isLinkMatched(text, mode = 'allLinks') {
 }
 
 // --- Autodelete Function For Any Detected Link ---
-async function autoDeleteLink(sock, chatId, message, userMessage = '') {
+async function autoDeleteLink(sock, chatId, message, userMessage = '', senderId = '', isSenderAdmin = false) {
     try {
         if (!sock || !chatId || !message?.key) return false;
         if (message.key.fromMe || message.message?.protocolMessage) return false;
@@ -174,8 +179,9 @@ async function autoDeleteLink(sock, chatId, message, userMessage = '') {
 
         // Group admins are always allowed to send links
         if (String(chatId).endsWith('@g.us')) {
-            const [first, ...others] = getSenderJids(message);
-            if (await isGroupAdminSender(sock, chatId, first, false, others)) return false;
+            const allSenderJids = getSenderJids(message, senderId);
+            const [first, ...others] = allSenderJids;
+            if (await isGroupAdminSender(sock, chatId, first, Boolean(isSenderAdmin), others)) return false;
         }
 
         const textToCheck = extractTextFromMessage(message, userMessage);
@@ -186,7 +192,7 @@ async function autoDeleteLink(sock, chatId, message, userMessage = '') {
 
         const targetId = message.key.id;
         const participant = normalizeJid(
-            message.key.participant || message.participant || (String(chatId).endsWith('@g.us') ? '' : chatId)
+            senderId || message.key.participant || message.participant || (String(chatId).endsWith('@g.us') ? '' : chatId)
         );
 
         await sock.sendMessage(chatId, {
@@ -237,7 +243,13 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
         const effectiveSender = normalizeJid(
             senderId || message?.key?.participant || message?.participant || ''
         );
-        const senderAdmin = await isGroupAdminSender(sock, chatId, effectiveSender, Boolean(isSenderAdmin));
+        const senderAdmin = await isGroupAdminSender(
+            sock,
+            chatId,
+            effectiveSender,
+            Boolean(isSenderAdmin),
+            getSenderJids(message, senderId)
+        );
 
         if (!senderAdmin) {
             await sock.sendMessage(
@@ -431,8 +443,9 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
         // Group status mentions are handled by antigroupmention (no antilink warning)
         if (isGroupStatusMention(message)) return;
 
+        const senderJids = getSenderJids(message, senderId);
         const effectiveSender = normalizeJid(
-            senderId || message?.key?.participant || message?.participant || ''
+            senderId || senderJids[0] || message?.key?.participant || message?.participant || ''
         );
 
         // Group admins are always allowed to post links without deletion
@@ -441,7 +454,7 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
             chatId,
             effectiveSender,
             Boolean(isSenderAdmin),
-            getSenderJids(message, senderId)
+            senderJids
         );
         if (adminExempt) return;
 
@@ -454,8 +467,8 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
         const matched = isLinkMatched(textToCheck, config.mode);
         if (!matched) return;
 
-        // Always autodelete the offending link message first
-        const deleted = await autoDeleteLink(sock, chatId, message, textToCheck);
+        // Always autodelete the offending link message first (passing adminExempt & senderId)
+        const deleted = await autoDeleteLink(sock, chatId, message, textToCheck, effectiveSender, adminExempt);
         if (!deleted) return;
 
         const userTag = effectiveSender ? effectiveSender.split('@')[0] : 'user';
