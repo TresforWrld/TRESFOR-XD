@@ -164,7 +164,7 @@ function isLinkMatched(text, mode = 'allLinks') {
 }
 
 // --- Autodelete Function For Any Detected Link ---
-async function autoDeleteLink(sock, chatId, message, userMessage = '') {
+async function autoDeleteLink(sock, chatId, message, userMessage = '', { skipAdminCheck = false } = {}) {
     try {
         if (!sock || !chatId || !message?.key) return false;
         if (message.key.fromMe || message.message?.protocolMessage) return false;
@@ -173,7 +173,7 @@ async function autoDeleteLink(sock, chatId, message, userMessage = '') {
         if (isGroupStatusMention(message)) return false;
 
         // Admins are always allowed to send links
-        if (String(chatId).endsWith('@g.us')) {
+        if (!skipAdminCheck && String(chatId).endsWith('@g.us')) {
             const [first, ...others] = getSenderJids(message);
             if (await isGroupAdminSender(sock, chatId, first, false, others)) return false;
         }
@@ -450,7 +450,7 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
         if (adminExempt) return;
 
         // Always autodelete the offending link message first
-        const deleted = await autoDeleteLink(sock, chatId, message, textToCheck);
+        const deleted = await autoDeleteLink(sock, chatId, message, textToCheck, { skipAdminCheck: true });
         if (!deleted) return;
 
         const userTag = effectiveSender ? effectiveSender.split('@')[0] : 'user';
