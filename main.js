@@ -205,6 +205,22 @@ const mentionJidKeepLid = (id) => {
     return s.endsWith('@lid') ? `${bareId(s)}@lid` : resolveMentionJid(s);
 };
 
+function collectMessageSenderCandidates(message = null, extra = '') {
+    const k = message?.key || {};
+    const list = [
+        extra,
+        k.participant,
+        k.participantAlt,
+        k.participantPn,
+        k.senderPn,
+        message?.participant,
+        (!k.remoteJid?.endsWith('@g.us') ? k.remoteJid : '')
+    ]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+    return [...new Set(list)];
+}
+
 // ============================================================================
 // NEWSLETTER, UNIVERSAL UNICODE OVERRIDE & GLOBAL BOT METADATA
 // ============================================================================
@@ -215,20 +231,22 @@ const MAX_BOX_LINE_WIDTH = STYLE_BOX_LINE_WIDTH;
 const FLOWER_EMOJI_REGEX = /[🌸🌹🌺🌻🌷💐🌼🪷🏵️]/gu;
 
 function getSenderIdentity(meta = {}, message = null) {
-    const rawCandidate =
-        meta.senderJid ||
-        message?.key?.participant ||
-        (!message?.key?.remoteJid?.endsWith('@g.us') ? message?.key?.remoteJid : '') ||
-        meta.senderTag ||
-        '';
-
-    const str = String(rawCandidate || '').trim();
+    const candidates = collectMessageSenderCandidates(message, meta.senderJid || meta.senderTag || '');
+    const str = candidates[0] || '';
     if (!str) return { jid: null, tag: '' };
 
-    const jid = str.endsWith('@lid')
-        ? `${str.split('@')[0].split(':')[0]}@lid`
-        : resolveMentionJid(str);
-    const num = jid && jid.endsWith('@lid') ? jid.split('@')[0] : normalizeJidUser(jid || str);
+    const preferredJidStr =
+        candidates.find((c) => c.endsWith('@s.whatsapp.net')) ||
+        candidates.find((c) => c.endsWith('@lid')) ||
+        candidates.find((c) => c.includes('@')) ||
+        str;
+
+    const jid = preferredJidStr.endsWith('@lid')
+        ? `${bareId(preferredJidStr)}@lid`
+        : resolveMentionJid(preferredJidStr);
+    const num = jid && jid.endsWith('@lid')
+        ? bareId(jid)
+        : (normalizeJidUser(jid || str) || bareId(str));
     return {
         jid,
         tag: num ? `@${num}` : ''
@@ -323,6 +341,7 @@ function applyNewUnicodeOverride(rawText = '', meta = {}) {
         if (!senderTag) return str;
         return str
             .replace(/┃ ⌬ 𝐔𝐬𝐞𝐫 : @User/g, `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${senderTag}`)
+            .replace(/┃ ⌬ 𝐔𝐬𝐞𝐫 : @Unknown user/gi, `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${senderTag}`)
             .replace(/@User\b/g, senderTag);
     };
 
@@ -807,9 +826,9 @@ function isForwardedFromChannel(message) {
 
 async function handleAntiChannelForward(sock, chatId, message, senderId, isSenderAdmin, isBotAdmin) {
     if (!chatId?.endsWith('@g.us') || !message?.key || message.key.fromMe) return false;
+    if (isSenderAdmin) return false;
     if (!isAlwaysOnAntiChannelForwardEnabled(chatId)) return false;
     if (!isForwardedFromChannel(message)) return false;
-    if (isSenderAdmin) return false;
 
     try {
         if (message.key) {
@@ -817,8 +836,9 @@ async function handleAntiChannelForward(sock, chatId, message, senderId, isSende
         }
     } catch (_) {}
 
-    const mentionJid = mentionJidKeepLid(senderId);
-    const tag = mentionJid ? `@${bareId(mentionJid)}` : '@user';
+    const { jid: resolvedJid, tag: resolvedTag } = getSenderIdentity({ senderJid: senderId }, message);
+    const mentionJid = mentionJidKeepLid(resolvedJid || senderId);
+    const tag = resolvedTag || (mentionJid ? `@${bareId(mentionJid)}` : '@User');
 
     await sock.sendMessage(chatId, {
         text: formatCard('ANTI-CHANNEL FORWARD', [
@@ -1125,7 +1145,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         : (Array.isArray(messageUpdate?.messages) ? messageUpdate.messages : []);
 
     const first = batch[0];
-    const senderJid = first?.key?.participant || first?.key?.remoteJid || '';
+    const senderJid = collectMessageSenderCandidates(first)[0] || '';
     const modeLabel = readBotAccessMode().isPublic ? 'Public' : 'Private';
     const text = extractCommandText(first);
     const cmdName = text.startsWith('.') ? text.split(/\s+/)[0] : '';
@@ -1205,7 +1225,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             return;
         }
 
-        const senderId = message.key.participant || message.key.remoteJid;
+        const senderCandidates = collectMessageSenderCandidates(message);
+        const senderId = senderCandidates[0] || message.key.participant || message.key.remoteJid;
         const earlyCmd = extractCommandText(message);
         syncSocketSenderMeta(
             sock,
@@ -1248,8 +1269,18 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         let senderIsSudo = false;
         let senderIsOwnerOrSudo = false;
         try {
-            senderIsSudo = await isSudo(senderId);
-            senderIsOwnerOrSudo = await isOwnerOrSudo(senderId, sock, chatId);
+            for (const cand of senderCandidates) {
+                if (await isSudo(cand)) {
+                    senderIsSudo = true;
+                    break;
+                }
+            }
+            for (const cand of senderCandidates) {
+                if (await isOwnerOrSudo(cand, sock, chatId)) {
+                    senderIsOwnerOrSudo = true;
+                    break;
+                }
+            }
         } catch (permErr) {
             console.warn('[PERM] Owner/sudo check warning:', permErr?.message || permErr);
         }
@@ -1261,13 +1292,20 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             if (cachedGroupAdminStatus) return cachedGroupAdminStatus;
 
             const k = message.key || {};
-            const senderJids = [...new Set(
-                [senderId, k.participant, k.participantAlt, k.participantPn, message.participant].filter(Boolean)
-            )];
+            const senderJids = [...new Set([
+                ...senderCandidates,
+                senderId,
+                k.participant,
+                k.participantAlt,
+                k.participantPn,
+                k.senderPn,
+                message.participant
+            ].filter(Boolean))];
             const senderBare = new Set(senderJids.map(bareId).filter(Boolean));
 
             let resolvedSenderAdmin = false;
             let resolvedBotAdmin = false;
+            let matchedParticipant = null;
 
             for (const jid of senderJids) {
                 try {
@@ -1278,20 +1316,52 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 } catch (_) {}
             }
 
-            if ((!resolvedSenderAdmin || !resolvedBotAdmin) && isGroup && typeof sock?.groupMetadata === 'function') {
+            if (isGroup && typeof sock?.groupMetadata === 'function') {
                 try {
                     const meta = await sock.groupMetadata(chatId);
                     const botBare = new Set([sock?.user?.id, sock?.user?.lid].map(bareId).filter(Boolean));
                     for (const p of (meta?.participants || [])) {
-                        if (!p?.admin) continue;
                         const ids = [p.id, p.jid, p.lid, p.phoneNumber, p.phone_number].map(bareId).filter(Boolean);
-                        if (ids.some((x) => senderBare.has(x))) resolvedSenderAdmin = true;
-                        if (ids.some((x) => botBare.has(x))) resolvedBotAdmin = true;
+                        if (ids.some((x) => senderBare.has(x))) {
+                            matchedParticipant = p;
+                            if (p?.admin === 'admin' || p?.admin === 'superadmin') {
+                                resolvedSenderAdmin = true;
+                            }
+                        }
+                        if (ids.some((x) => botBare.has(x))) {
+                            if (p?.admin === 'admin' || p?.admin === 'superadmin') {
+                                resolvedBotAdmin = true;
+                            }
+                        }
                     }
                 } catch (_) {}
             }
 
-            cachedGroupAdminStatus = { isSenderAdmin: resolvedSenderAdmin, isBotAdmin: resolvedBotAdmin };
+            const bestSenderJid =
+                matchedParticipant?.phoneNumber ||
+                matchedParticipant?.phone_number ||
+                matchedParticipant?.jid ||
+                matchedParticipant?.id ||
+                matchedParticipant?.lid ||
+                senderJids.find((j) => String(j).endsWith('@s.whatsapp.net')) ||
+                senderJids[0] ||
+                senderId;
+
+            if (bestSenderJid) {
+                syncSocketSenderMeta(
+                    sock,
+                    bestSenderJid,
+                    extractCommandText(message).startsWith('.') ? extractCommandText(message).split(/\s+/)[0] : '',
+                    readBotAccessMode().isPublic ? 'Public' : 'Private',
+                    message
+                );
+            }
+
+            cachedGroupAdminStatus = {
+                isSenderAdmin: resolvedSenderAdmin,
+                isBotAdmin: resolvedBotAdmin,
+                resolvedSenderJid: bestSenderJid
+            };
             return cachedGroupAdminStatus;
         }
 
@@ -1462,8 +1532,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         if (isGroup) {
             const adminExempt = await isGroupAdminException();
+            const guardAdminStatus = await getCachedGroupAdminStatus();
+            const effectiveSenderAdmin = Boolean(adminExempt || guardAdminStatus.isSenderAdmin);
 
-            if (!adminExempt) {
+            if (!effectiveSenderAdmin) {
                 try {
                     const wasTimedOut = await handleTimedOutMessage(sock, chatId, senderId, message);
                     if (wasTimedOut) {
@@ -1473,42 +1545,39 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 } catch (_) {}
 
                 try {
-                    const guardAdminStatus = await getCachedGroupAdminStatus();
                     const blockedChannelForward = await handleAntiChannelForward(
                         sock,
                         chatId,
                         message,
-                        senderId,
-                        false,
+                        guardAdminStatus.resolvedSenderJid || senderId,
+                        effectiveSenderAdmin,
                         guardAdminStatus.isBotAdmin
                     );
                     if (blockedChannelForward) return;
                 } catch (_) {}
 
                 try {
-                    const mentionAdminStatus = await getCachedGroupAdminStatus();
                     const blockedGroupMention = await handleAntiGroupMention(
                         sock,
                         chatId,
                         message,
-                        senderId,
-                        false,
-                        mentionAdminStatus.isBotAdmin
+                        guardAdminStatus.resolvedSenderJid || senderId,
+                        effectiveSenderAdmin,
+                        guardAdminStatus.isBotAdmin
                     );
                     if (blockedGroupMention) return;
                 } catch (_) {}
 
                 try {
                     if (isAlwaysOnAntilinkEnabled(chatId)) {
-                        const linkAdminStatus = await getCachedGroupAdminStatus();
                         await handleLinkDetection(
                             sock,
                             chatId,
                             message,
                             rawText || userMessage,
-                            senderId,
-                            false,
-                            linkAdminStatus.isBotAdmin
+                            guardAdminStatus.resolvedSenderJid || senderId,
+                            effectiveSenderAdmin,
+                            guardAdminStatus.isBotAdmin
                         );
                     }
                 } catch (_) {}
