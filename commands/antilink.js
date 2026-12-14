@@ -72,33 +72,50 @@ function extractBareId(jid) {
     return jid.trim().split('@')[0].split(':')[0];
 }
 
-async function isGroupAdminSender(sock, chatId, candidateJid, explicitAdmin = false) {
+// Every JID form WhatsApp may give us for the sender (phone JID and/or LID)
+function getSenderJids(message, senderId = '') {
+    const k = message?.key || {};
+    return [senderId, k.participant, k.participantAlt, k.participantPn, message?.participant]
+        .map(normalizeJid)
+        .filter(Boolean);
+}
+
+// Group status mentions / @group mentions are handled by antigroupmention, not antilink
+function isGroupStatusMention(message) {
+    const m = message?.message || {};
+    return Boolean(
+        m.groupStatusMentionMessage ||
+        m.extendedTextMessage?.contextInfo?.groupMentions?.length
+    );
+}
+
+async function isGroupAdminSender(sock, chatId, candidateJid, explicitAdmin = false, extraJids = []) {
     if (explicitAdmin) return true;
     if (!String(chatId).endsWith('@g.us')) return false;
 
-    const target = normalizeJid(candidateJid);
-    const targetBare = extractBareId(target);
+    const candidates = [...new Set([candidateJid, ...extraJids].map(normalizeJid).filter(Boolean))];
+    const bareIds = [...new Set(candidates.map(extractBareId).filter(Boolean))];
+    if (!bareIds.length) return false;
 
-    if (target) {
+    for (const target of candidates) {
         try {
             const adminCheck = await isAdmin(sock, chatId, target);
             if (adminCheck?.isSenderAdmin) return true;
         } catch (_) {}
     }
 
-    if (targetBare && typeof sock?.groupMetadata === 'function') {
+    if (typeof sock?.groupMetadata === 'function') {
         try {
             const meta = await sock.groupMetadata(chatId);
             const participants = Array.isArray(meta?.participants) ? meta.participants : [];
             for (const p of participants) {
-                const isAdminRole =
-                    p?.admin === 'admin' ||
-                    p?.admin === 'superadmin' ||
-                    Boolean(p?.admin);
-                if (!isAdminRole) continue;
+                if (!p?.admin) continue; // 'admin' or 'superadmin'
 
-                const ids = [p?.id, p?.jid, p?.lid].map(extractBareId).filter(Boolean);
-                if (ids.includes(targetBare)) return true;
+                // check phone JID AND LID forms of this participant
+                const ids = [p?.id, p?.jid, p?.lid, p?.phoneNumber, p?.phone_number]
+                    .map(extractBareId)
+                    .filter(Boolean);
+                if (ids.some((id) => bareIds.includes(id))) return true;
             }
         } catch (_) {}
     }
@@ -151,6 +168,15 @@ async function autoDeleteLink(sock, chatId, message, userMessage = '') {
     try {
         if (!sock || !chatId || !message?.key) return false;
         if (message.key.fromMe || message.message?.protocolMessage) return false;
+
+        // Status/group mentions belong to antigroupmention
+        if (isGroupStatusMention(message)) return false;
+
+        // Admins are always allowed to send links
+        if (String(chatId).endsWith('@g.us')) {
+            const [first, ...others] = getSenderJids(message);
+            if (await isGroupAdminSender(sock, chatId, first, false, others)) return false;
+        }
 
         const textToCheck = extractTextFromMessage(message, userMessage);
         if (!textToCheck) return false;
@@ -402,6 +428,9 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
         if (!sock || !chatId || !message?.key) return;
         if (message.key.fromMe || message.message?.protocolMessage) return;
 
+        // Group status mentions are handled by antigroupmention (no antilink warning)
+        if (isGroupStatusMention(message)) return;
+
         const config = await resolveAntilinkConfig(chatId);
         if (!config.enabled || config.mode === 'off') return;
 
@@ -415,7 +444,9 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
             senderId || message?.key?.participant || message?.participant || ''
         );
 
-        const adminExempt = await isGroupAdminSender(sock, chatId, effectiveSender, Boolean(isSenderAdmin));
+        const adminExempt = await isGroupAdminSender(
+            sock, chatId, effectiveSender, Boolean(isSenderAdmin), getSenderJids(message)
+        );
         if (adminExempt) return;
 
         // Always autodelete the offending link message first
@@ -473,5 +504,6 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
 module.exports = {
     handleAntilinkCommand,
     handleLinkDetection,
-    autoDeleteLink
+    autoDeleteLink,
+    isGroupAdminSender
 };
