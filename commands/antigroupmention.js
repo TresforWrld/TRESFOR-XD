@@ -10,6 +10,14 @@ const fs = require('fs');
 const path = require('path');
 const { formatCard, formatError } = require('../lib/uiFormat');
 
+let isGroupAdminSender = null;
+try {
+    isGroupAdminSender = require('./antilink').isGroupAdminSender;
+} catch (_) {}
+
+// delete mode: true = delete + send a warning, false = delete silently
+const WARN_ON_DELETE = false;
+
 const DATA_DIR = path.join(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'anti_group_mention.json');
 
@@ -76,7 +84,7 @@ async function antiGroupMentionCommand(sock, chatId, message, args = [], context
                 {
                     text: formatCard('🛡️ 𝐀𝐍𝐓𝐈 𝐆𝐑𝐎𝐔𝐏 𝐌𝐄𝐍𝐓𝐈𝐎𝐍', [
                         `Status : ${current}`,
-                        '*.antigroupmention on* (delete + warn)',
+                        '*.antigroupmention on* (silently delete)',
                         '*.antigroupmention kick* (delete + remove user)',
                         '*.antigroupmention off*'
                     ], { includeFooterEmoji: false })
@@ -116,6 +124,13 @@ async function handleAntiGroupMention(sock, chatId, message, senderJid, isSender
         if (!sock || !chatId?.endsWith('@g.us') || !message?.key || message.key.fromMe) return false;
         if (isSenderAdmin || !isBotAdmin) return false;
 
+        // Double-check admin status (handles LID / phone JID mismatches). Admins are never touched.
+        if (typeof isGroupAdminSender === 'function') {
+            const k = message.key || {};
+            const jids = [senderJid, k.participant, k.participantAlt, k.participantPn].filter(Boolean);
+            if (await isGroupAdminSender(sock, chatId, jids[0], false, jids.slice(1))) return false;
+        }
+
         const state = loadState();
         const cfg = state[chatId];
         if (!cfg?.enabled) return false;
@@ -144,7 +159,7 @@ async function handleAntiGroupMention(sock, chatId, message, senderJid, isSender
                 mentions: [targetJid]
             });
             await sock.groupParticipantsUpdate(chatId, [targetJid], 'remove');
-        } else {
+        } else if (WARN_ON_DELETE) {
             await sock.sendMessage(chatId, {
                 text: formatCard('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐌𝐄𝐍𝐓𝐈𝐎𝐍 𝐁𝐋𝐎𝐂𝐊𝐄𝐃', [
                     `User   : @${num}`,
