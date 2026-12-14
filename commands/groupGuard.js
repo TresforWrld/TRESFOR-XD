@@ -33,19 +33,56 @@ function bareNum(jid) {
     return String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '') || normJid(jid);
 }
 
+function bareToken(jid) {
+    return String(jid || '').split('@')[0].split(':')[0].trim();
+}
+
+function collectAllSenderIds(message, gc = null) {
+    const k = message?.key || {};
+    return [...new Set([
+        ...(Array.isArray(gc?.senderCandidates) ? gc.senderCandidates : []),
+        ...(Array.isArray(getSenderCandidates(message)) ? getSenderCandidates(message) : []),
+        gc?.sender,
+        getSenderId(message),
+        k.participant,
+        k.participantAlt,
+        k.participantPn,
+        k.senderPn,
+        message?.participant
+    ].map((v) => String(v || '').trim()).filter(Boolean))];
+}
+
 function isAdmRole(p) {
     return Boolean(p && (p.admin === 'admin' || p.admin === 'superadmin'));
 }
 
+function participantMatchesAnyCandidate(p, candidates) {
+    if (!p || !candidates.length) return false;
+    const pFields = [p.id, p.jid, p.lid, p.phoneNumber, p.phone_number].filter(Boolean);
+    const pTokens = new Set(pFields.map(bareToken).filter(Boolean));
+    const pDigits = new Set(pFields.map((f) => String(f).split('@')[0].split(':')[0].replace(/\D/g, '')).filter(Boolean));
+
+    for (const c of candidates) {
+        if (participantMatches(p, c)) return true;
+        const cTok = bareToken(c);
+        const cDig = String(c).split('@')[0].split(':')[0].replace(/\D/g, '');
+        if (cTok && pTokens.has(cTok)) return true;
+        if (cDig && pDigits.has(cDig)) return true;
+    }
+    return false;
+}
+
 async function checkIsGroupAdmin(sock, chatId, message, gc = null) {
     if (gc?.isAdmin || gc?.isCreator) return true;
-    const candidates = getSenderCandidates(message);
-    if (!candidates.length || !String(chatId || '').endsWith('@g.us')) return false;
+    if (!String(chatId || '').endsWith('@g.us')) return false;
+
+    const candidates = collectAllSenderIds(message, gc);
+    if (!candidates.length) return false;
 
     try {
         const meta = gc?.meta || (await getGroupMeta(sock, chatId));
         const participants = Array.isArray(meta?.participants) ? meta.participants : [];
-        if (participants.some((p) => isAdmRole(p) && candidates.some((c) => participantMatches(p, c)))) {
+        if (participants.some((p) => isAdmRole(p) && participantMatchesAnyCandidate(p, candidates))) {
             return true;
         }
     } catch (_) {}
@@ -55,7 +92,7 @@ async function checkIsGroupAdmin(sock, chatId, message, gc = null) {
 
 async function isPrivilegedSender(sock, chatId, message) {
     if (message?.key?.fromMe) return true;
-    const candidates = getSenderCandidates(message);
+    const candidates = collectAllSenderIds(message);
     for (const sender of candidates) {
         try {
             if (await isOwnerOrSudo(sender, sock, chatId)) return true;
@@ -72,19 +109,20 @@ function resolveUserDisplayAndMention(message, gc = null) {
         sp?.jid,
         sp?.id,
         sp?.lid,
-        ...(gc?.senderCandidates || []),
-        ...getSenderCandidates(message)
+        ...collectAllSenderIds(message, gc)
     ].filter(Boolean);
 
     const bestJid =
         candidates.find((j) => String(j).endsWith('@s.whatsapp.net')) ||
+        candidates.find((j) => String(j).endsWith('@lid')) ||
         candidates.find((j) => String(j).includes('@')) ||
         '';
 
     const cleanNum =
         (sp?.phoneNumber && bareNum(sp.phoneNumber)) ||
         (sp?.phone_number && bareNum(sp.phone_number)) ||
-        (bestJid && bareNum(bestJid)) ||
+        (bestJid && !String(bestJid).endsWith('@lid') && bareNum(bestJid)) ||
+        (bestJid && bareToken(bestJid)) ||
         (candidates[0] && normJid(candidates[0])) ||
         '';
 
