@@ -176,7 +176,7 @@ Type a title and get its ANICADE page.
 ## 📡 Contact
 
 <p align="center">
-<a href="https://chat.whatsapp.com/GA4WrOFythU6g3BFVubYM7"><img src="https://img.shields.io/badge/Support_Group-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Support Group" /></a>
+<a href="https://chat.whatsapp.com/LYIBeD9H0zz38HNz0nHehO?s=cl&p=a&iam=2"><img src="https://img.shields.io/badge/Support_Group-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Support Group" /></a>
 <a href="https://github.com/TresforWrld/TRESFOR-XD/issues"><img src="https://img.shields.io/badge/Report_a_Bug-d73a4a?style=for-the-badge&logo=github&logoColor=white" alt="Report a Bug" /></a>
 <a href="https://rl.katabump.fr/497e26"><img src="https://img.shields.io/badge/Katabump_Hosting-0066ff?style=for-the-badge&logo=serverfault&logoColor=white" alt="Katabump Hosting" /></a>
 </p>
