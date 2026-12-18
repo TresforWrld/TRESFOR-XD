@@ -64,13 +64,14 @@ function toBoldSansText(str = '') {
     return [...String(str)].map((ch) => map[ch] || ch).join('');
 }
 
-function buildConsoleFooter(brand = 'TRESFOR-XD') {
+function buildWhatsAppFooter(brand = 'TRESFOR-XD') {
     return `> *© ${brand} • ᴀɴɪᴄᴀᴅᴇ™ ᴛᴇᴄʜ*`;
 }
 
+// Console frame: same unicode borders as WhatsApp, plain console font (no math-bold).
 function formatConsoleUnicodeCard(title, rows = [], options = {}) {
     const { isError = false, isWarn = false, mode = 'System' } = options;
-    const brand = toBoldSansText(getBrandTitle());
+    const brand = getBrandTitle();
     const levelTag = isError ? 'ERROR' : (isWarn ? 'WARN' : 'INFO');
     const cleanTitle = String(title || 'LOG').trim();
 
@@ -78,22 +79,17 @@ function formatConsoleUnicodeCard(title, rows = [], options = {}) {
         .flatMap((entry) => String(entry ?? '').split('\n'))
         .map((line) => line.replace(/^\s*-\s*/, '').trim())
         .filter(Boolean)
-        .map((line) => {
-            if (line.startsWith('┃')) return line;
-            return `┃ ⌬ ${line}`;
-        });
+        .map((line) => (line.startsWith('┃') ? line : `┃ ⌬ ${line}`));
 
     return [
-        `╭┅┅┅『 *${brand}* 』┅┅┅┈⊷`,
-        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode} | ${levelTag} | ${cleanTitle}`,
+        `╭┅┅┅『 ${brand} 』┅┅┅┈⊷`,
+        `┃ ⌬ Mode : ${mode} | ${levelTag} | ${cleanTitle}`,
         `┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
         ...bodyLines,
-        `┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
-        buildConsoleFooter(getBrandTitle())
+        `┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`
     ].join('\n');
 }
 
-// Override console output so stdout/stderr match the WhatsApp unicode frame
 const CONSOLE_UNICODE_ENABLED = process.env.CONSOLE_UNICODE_UI !== 'false';
 const RAW_INDEX_CONSOLE = {
     log: console.log.bind(console),
@@ -105,7 +101,7 @@ let isFormattingIndexCard = false;
 function formatConnectedUserRows(rawJsonStr) {
     try {
         const parsed = JSON.parse(rawJsonStr);
-        const rows = ['🌿 Connected'];
+        const rows = ['Connected'];
         if (parsed?.id) rows.push(`ID   : ${parsed.id}`);
         if (parsed?.lid) rows.push(`LID  : ${parsed.lid}`);
         if (parsed?.name) rows.push(`Name : ${parsed.name}`);
@@ -174,7 +170,7 @@ function formatIndexBanner(lines, headerTag = '⚡ TRESFOR-XD') {
         body,
         `┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
         '',
-        buildConsoleFooter(getBrandTitle())
+        buildWhatsAppFooter(getBrandTitle())
     ].join('\n');
 }
 
