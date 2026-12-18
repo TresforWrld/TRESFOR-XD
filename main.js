@@ -346,6 +346,7 @@ function stripOldUnicodeDecorations(str = '') {
         .replace(/━{4,}/g, '')
         .replace(/❄️🌹[^\n]*🌹❄️/g, '')
         .replace(/✩\s*Brought to you by ANICADE Tech/gi, '')
+        .replace(/^┃\s*⌬\s*(?:𝐔𝐬𝐞𝐫|𝐏𝐫𝐞𝐟𝐢𝐱)\s*:[^\n]*$/gim, '')
         .replace(/^┃\s?/gm, '')
         .trim();
 }
@@ -403,30 +404,18 @@ function applyNewUnicodeOverride(rawText = '', meta = {}) {
     const rawBotName = ENFORCED_BOT_NAME;
     const blockBotName = toBoldSans(rawBotName);
 
-    const { tag: senderTag } = getSenderIdentity(meta);
-    const userDisplay = senderTag || (meta.userDisplay && meta.userDisplay !== '@User'
-        ? stripVehicleEmojis(meta.userDisplay).trim()
-        : '@User');
-    const prefix = meta.prefix || settings.prefix || '.';
     const mode = meta.mode || (readBotAccessMode().isPublic ? 'Public' : 'Private');
     const footer = buildTinyCapsFooter(rawBotName);
     const animeMode = isAnimeCommandContext(meta, text);
 
-    const injectRealUser = (str) => {
-        if (!senderTag) return str;
-        return str
-            .replace(/┃ ⌬ 𝐔𝐬𝐞𝐫 : @User/g, `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${senderTag}`)
-            .replace(/┃ ⌬ 𝐔𝐬𝐞𝐫 : @Unknown user/gi, `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${senderTag}`)
-            .replace(/@User\b/g, senderTag);
-    };
-
     const hasNewFrame = text.includes('╭┅┅┅『') && text.includes('┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷');
     if (hasNewFrame) {
-        let updatedExisting = text.replace(
-            /╭┅┅┅『 \*?[^』\n]+\*? 』┅┅┅┈⊷/g,
-            `╭┅┅┅『 *${blockBotName}* 』┅┅┅┈⊷`
-        );
-        updatedExisting = injectRealUser(updatedExisting);
+        let updatedExisting = text
+            .replace(
+                /╭┅┅┅『 \*?[^』\n]+\*? 』┅┅┅┈⊷/g,
+                `╭┅┅┅『 *${blockBotName}* 』┅┅┅┈⊷`
+            )
+            .replace(/^┃\s*⌬\s*(?:𝐔𝐬𝐞𝐫|𝐏𝐫𝐞𝐟𝐢𝐱)\s*:[^\n]*\r?\n?/gim, '');
         updatedExisting = stripVehicleEmojis(updatedExisting);
         if (animeMode) {
             updatedExisting = replaceFlowersWithTorii(updatedExisting);
@@ -438,13 +427,11 @@ function applyNewUnicodeOverride(rawText = '', meta = {}) {
     }
 
     const { protectedStr, urls } = protectUrlsInFrame(text);
-    const cleaned = injectRealUser(stripOldUnicodeDecorations(protectedStr));
+    const cleaned = stripOldUnicodeDecorations(protectedStr);
     const bodyLines = buildWrappedBody(cleaned, animeMode).map((l) => restoreUrlsInFrame(l, urls));
 
     return [
         `╭┅┅┅『 *${blockBotName}* 』┅┅┅┈⊷`,
-        `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${userDisplay}`,
-        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
         `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`,
         `┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
         ...bodyLines,
@@ -527,11 +514,16 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
     sock.sendMessage = async (jid, content, options = {}) => {
         enforceBotIdentity();
         const isNewsletterTarget = typeof jid === 'string' && jid.endsWith('@newsletter');
-        if (content && typeof content === 'object' && !content.react && !content.delete) {
-            const activeMeta = sock.__tresforStyleMeta || {};
-            let updated = { ...content };
+        const isPrivateChat = typeof jid === 'string' && !jid.endsWith('@g.us') && !jid.endsWith('@newsletter');
 
-            const { jid: senderMentionJid } = getSenderIdentity(activeMeta, options?.quoted);
+        if (content && typeof content === 'object' && !content.react && !content.delete) {
+            const activeMeta = { ...(sock.__tresforStyleMeta || {}) };
+            // Prevent stale senderJid from leaking across chats or DMs
+            delete activeMeta.senderJid;
+            delete activeMeta.senderTag;
+            delete activeMeta.userDisplay;
+
+            let updated = { ...content };
 
             if (!isNewsletterTarget) {
                 if (typeof updated.text === 'string' && updated.text.trim()) {
@@ -542,27 +534,15 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                 }
             }
 
-            const textMentions = extractMentionJidsFromText(updated.text || updated.caption || '');
-            const existingMentions = Array.isArray(updated.mentions) ? updated.mentions : [];
             const existingCtx = updated.contextInfo && typeof updated.contextInfo === 'object'
-                ? updated.contextInfo
+                ? { ...updated.contextInfo }
                 : {};
-            const ctxMentions = Array.isArray(existingCtx.mentionedJid) ? existingCtx.mentionedJid : [];
+            delete existingCtx.mentionedJid;
 
-            const byBare = new Map();
-            for (const j of [
-                ...existingMentions,
-                ...ctxMentions,
-                ...(senderMentionJid ? [senderMentionJid] : []),
-                ...textMentions
-            ]) {
-                if (j && !byBare.has(bareId(j))) byBare.set(bareId(j), j);
-            }
-            const combinedMentions = [...byBare.values()];
-
-            if (combinedMentions.length > 0 && !isNewsletterTarget) {
-                updated.mentions = combinedMentions;
-            }
+            // Only preserve explicit mentions in groups; never attach implicit/leaked mentions in DMs
+            const explicitMentions = !isNewsletterTarget && !isPrivateChat && Array.isArray(updated.mentions)
+                ? [...new Set(updated.mentions.filter(Boolean))]
+                : [];
 
             const nl = getActiveNewsletterInfo();
             updated = {
@@ -571,7 +551,7 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                     ...existingCtx,
                     forwardingScore: existingCtx.forwardingScore || 999,
                     isForwarded: existingCtx.isForwarded ?? true,
-                    ...(combinedMentions.length > 0 ? { mentionedJid: combinedMentions } : {}),
+                    ...(explicitMentions.length > 0 ? { mentionedJid: explicitMentions } : {}),
                     forwardedNewsletterMessageInfo: {
                         ...(existingCtx.forwardedNewsletterMessageInfo || {}),
                         newsletterJid: nl.newsletterJid,
@@ -580,6 +560,12 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                     }
                 }
             };
+
+            if (explicitMentions.length > 0) {
+                updated.mentions = explicitMentions;
+            } else {
+                delete updated.mentions;
+            }
 
             content = updated;
         }
@@ -1307,14 +1293,11 @@ function extractCommandText(message) {
     ).trim().toLowerCase().replace(/\.\s+/g, '.').trim();
 }
 
-function syncSocketSenderMeta(sock, senderJid, commandName = '', modeLabel = null, message = null) {
+function syncSocketStyleMeta(sock, commandName = '', modeLabel = null) {
     enforceBotIdentity();
-    const { jid: resolvedJid, tag: senderTag } = getSenderIdentity({ senderJid }, message);
     const activeMode = modeLabel || (readBotAccessMode().isPublic ? 'Public' : 'Private');
+    // Do NOT store senderJid/senderTag on sock so mentions never leak across chats
     attachGlobalNewsletterToSocket(sock, {
-        senderJid: resolvedJid || '',
-        senderTag: senderTag || '',
-        userDisplay: senderTag || '@User',
         prefix: settings.prefix || '.',
         mode: activeMode,
         command: commandName || ''
@@ -1334,12 +1317,11 @@ async function handleMessages(sock, messageUpdate, printLog) {
     if (!batch.length) return;
 
     const first = batch[0];
-    const senderJid = collectMessageSenderCandidates(first)[0] || '';
     const modeLabel = readBotAccessMode().isPublic ? 'Public' : 'Private';
     const text = extractCommandText(first);
     const cmdName = text.startsWith('.') ? text.split(/\s+/)[0] : '';
 
-    syncSocketSenderMeta(sock, senderJid, cmdName, modeLabel, first);
+    syncSocketStyleMeta(sock, cmdName, modeLabel);
 
     try { installSendTracker(sock); } catch (_) {}
 
@@ -1436,12 +1418,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         const senderCandidates = collectMessageSenderCandidates(message);
         const senderId = senderCandidates[0] || message.key.participant || message.key.remoteJid;
         const earlyCmd = extractCommandText(message);
-        syncSocketSenderMeta(
+        syncSocketStyleMeta(
             sock,
-            senderId,
             earlyCmd.startsWith('.') ? earlyCmd.split(/\s+/)[0] : '',
-            readBotAccessMode().isPublic ? 'Public' : 'Private',
-            message
+            readBotAccessMode().isPublic ? 'Public' : 'Private'
         );
 
         try { recordIncomingDm(message); } catch (_) {}
@@ -1552,16 +1532,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 senderJids.find((j) => String(j).endsWith('@s.whatsapp.net')) ||
                 senderJids[0] ||
                 senderId;
-
-            if (bestSenderJid) {
-                syncSocketSenderMeta(
-                    sock,
-                    bestSenderJid,
-                    extractCommandText(message).startsWith('.') ? extractCommandText(message).split(/\s+/)[0] : '',
-                    readBotAccessMode().isPublic ? 'Public' : 'Private',
-                    message
-                );
-            }
 
             cachedGroupAdminStatus = {
                 isSenderAdmin: resolvedSenderAdmin,
@@ -2583,7 +2553,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                 try {
                     writeBotAccessMode(action === 'public');
-                    syncSocketSenderMeta(sock, senderId, '.mode', action === 'public' ? 'Public' : 'Private', message);
+                    syncSocketStyleMeta(sock, '.mode', action === 'public' ? 'Public' : 'Private');
                     await sock.sendMessage(chatId, {
                         text: formatCard('MODE UPDATED', [
                             `Bot is now in *${action}* mode.`
@@ -3222,17 +3192,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     } catch (_) {}
 
                     const unknownCmd = userMessage.split(/\s+/)[0];
-                    const senderMention = mentionJidKeepLid(senderId);
                     await sock.sendMessage(chatId, {
                         text: formatCard('UNKNOWN COMMAND', [
                             `Command not recognized : *${unknownCmd}*`,
                             'Type *.help* or *.menu* to see the list of commands.',
                             'Want a new command? Use *.reqcmd <idea>*.'
                         ], { includeFooterEmoji: false, info: TRESFOR_BOT_INFO }),
-                        ...(senderMention ? { mentions: [senderMention] } : {}),
                         contextInfo: {
-                            ...channelInfo.contextInfo,
-                            ...(senderMention ? { mentionedJid: [senderMention] } : {})
+                            ...channelInfo.contextInfo
                         }
                     }, { quoted: message });
                     commandExecuted = false;
@@ -3266,14 +3233,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         if (chatId) {
             try {
                 const detail = String(error?.message || 'Unknown error').slice(0, 120);
-                const errSenderId = messageUpdate?.messages?.[0]?.key?.participant || messageUpdate?.key?.participant || '';
-                const senderMention = mentionJidKeepLid(errSenderId);
                 await sock.sendMessage(chatId, {
                     text: formatError('COMMAND ERROR', `Failed to process command!\nReason: ${detail}`, { info: TRESFOR_BOT_INFO }),
-                    ...(senderMention ? { mentions: [senderMention] } : {}),
                     contextInfo: {
-                        ...channelInfo.contextInfo,
-                        ...(senderMention ? { mentionedJid: [senderMention] } : {})
+                        ...channelInfo.contextInfo
                     }
                 });
             } catch (_) {}
