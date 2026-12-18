@@ -26,8 +26,10 @@ const cfg = (chatId) => {
     return store.data.groups[chatId];
 };
 
-const spamMap = new Map();
+const spamMap = new Map();          // `${chatId}:${senderKey}` -> Array<{ sig, key, time }>
+const spamFlaggedMap = new Map();   // `${chatId}:${senderKey}:${sig}` -> expiresAt
 const slowMap = new Map();
+const deleteQueueByChat = new Map();
 
 function bareNum(jid) {
     return String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '') || normJid(jid);
@@ -170,10 +172,72 @@ function isChannelForward(message) {
     return Boolean(ci?.forwardedNewsletterMessageInfo);
 }
 
-async function punish(sock, chatId, message, action, reason, gc = null) {
-    const { label, mentionJid } = resolveUserDisplayAndMention(message, gc);
+function extractComparableText(message) {
+    const m = message?.message || {};
+    const raw =
+        m.conversation ||
+        m.extendedTextMessage?.text ||
+        m.imageMessage?.caption ||
+        m.videoMessage?.caption ||
+        m.documentMessage?.caption ||
+        '';
+    return String(raw || '').trim();
+}
 
-    try { await sock.sendMessage(chatId, { delete: message.key }); } catch (_) {}
+function normalizeSpamSignature(message) {
+    const text = extractComparableText(message);
+    if (text) {
+        const cleaned = text
+            .toLowerCase()
+            .replace(/https?:\/\/\S+/gi, '[url]')
+            .replace(/[^\p{L}\p{N}\s]/gu, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (cleaned) return `txt:${cleaned.slice(0, 180)}`;
+    }
+    const m = message?.message || {};
+    if (m.stickerMessage) return `stk:${m.stickerMessage.fileSha256 ? Buffer.from(m.stickerMessage.fileSha256).toString('base64').slice(0, 24) : 'sticker'}`;
+    if (m.imageMessage) return 'img';
+    if (m.videoMessage) return 'vid';
+    if (m.audioMessage) return 'aud';
+    return '';
+}
+
+function enqueueDelete(chatId, fn) {
+    const prev = deleteQueueByChat.get(chatId) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    deleteQueueByChat.set(chatId, next.catch(() => {}));
+    return next;
+}
+
+async function deleteMessageKeys(sock, chatId, keys) {
+    const unique = [];
+    const seen = new Set();
+    for (const k of keys || []) {
+        if (!k?.id) continue;
+        if (seen.has(k.id)) continue;
+        seen.add(k.id);
+        unique.push(k);
+    }
+    if (!unique.length) return;
+
+    await enqueueDelete(chatId, async () => {
+        for (let i = 0; i < unique.length; i += 5) {
+            const batch = unique.slice(i, i + 5);
+            await Promise.allSettled(
+                batch.map((key) => sock.sendMessage(chatId, { delete: key }))
+            );
+            if (i + 5 < unique.length) await sleep(150);
+        }
+    });
+}
+
+async function punish(sock, chatId, message, action, reason, gc = null, extraKeys = []) {
+    const { label, mentionJid } = resolveUserDisplayAndMention(message, gc);
+    const keysToDelete = [message.key, ...extraKeys].filter(Boolean);
+
+    await deleteMessageKeys(sock, chatId, keysToDelete);
+
     if (action === 'kick' && mentionJid) {
         try { await sock.groupParticipantsUpdate(chatId, [mentionJid], 'remove'); } catch (_) {}
         await sock.sendMessage(chatId, {
@@ -246,6 +310,7 @@ async function runGuards(sock, message) {
         const k = `${chatId}:${bareNum(sender) || normJid(sender)}`;
         const now = Date.now();
         let violation = null;
+        let extraDeleteKeys = [];
 
         if (g.antibot?.on && looksLikeBot(message)) {
             violation = { action: g.antibot.action || 'delete', reason: 'Bots are not allowed in this group.' };
@@ -254,13 +319,39 @@ async function runGuards(sock, message) {
         }
 
         if (!violation && g.antispam?.on) {
-            const win = (g.antispam.seconds || 8) * 1000;
-            const arr = (spamMap.get(k) || []).filter((t) => now - t < win);
-            arr.push(now);
-            spamMap.set(k, arr);
-            if (arr.length > (g.antispam.max || 6)) {
-                violation = { action: g.antispam.action || 'delete', reason: 'Please slow down, no spamming.' };
-                spamMap.set(k, []);
+            const win = Math.max((g.antispam.seconds || 15) * 1000, 15_000);
+            const threshold = Math.max(g.antispam.similarMin || 3, 3);
+            const sig = normalizeSpamSignature(message);
+
+            let history = (spamMap.get(k) || []).filter((item) => now - item.time < win);
+            if (sig) {
+                history.push({ sig, key: message.key, time: now });
+                if (history.length > 60) history = history.slice(-60);
+            }
+            spamMap.set(k, history);
+
+            const flagKey = `${k}:${sig}`;
+            const flaggedUntil = spamFlaggedMap.get(flagKey) || 0;
+
+            const matchingItems = sig ? history.filter((item) => item.sig === sig) : [];
+
+            if (sig && (flaggedUntil > now || matchingItems.length >= threshold)) {
+                spamFlaggedMap.set(flagKey, now + 30_000);
+                extraDeleteKeys = matchingItems.map((item) => item.key);
+                // Remove deleted matching items from cache so we don't re-queue them endlessly
+                spamMap.set(k, history.filter((item) => item.sig !== sig));
+                violation = {
+                    action: g.antispam.action || 'delete',
+                    reason: `Repeated/similar spam (${matchingItems.length || threshold}+ messages) removed.`
+                };
+            } else {
+                // Burst flood fallback (e.g. different messages sent very fast)
+                const burstWin = (g.antispam.seconds || 8) * 1000;
+                const recentCount = history.filter((item) => now - item.time < burstWin).length;
+                if (recentCount > (g.antispam.max || 6)) {
+                    violation = { action: g.antispam.action || 'delete', reason: 'Please slow down, no spamming.' };
+                    spamMap.set(k, []);
+                }
             }
         }
 
@@ -277,9 +368,9 @@ async function runGuards(sock, message) {
         if (!gc.isBotAdmin) return false;
 
         if (violation.action === 'silent') {
-            try { await sock.sendMessage(chatId, { delete: message.key }); } catch (_) {}
+            await deleteMessageKeys(sock, chatId, [message.key]);
         } else {
-            await punish(sock, chatId, message, violation.action, violation.reason, gc);
+            await punish(sock, chatId, message, violation.action, violation.reason, gc, extraDeleteKeys);
         }
         return true;
     } catch (err) {
@@ -373,10 +464,16 @@ commands.antispam = async (sock, chatId, message) => {
     const [sub, max, secs, act] = getArgs(message);
     const v = onOff(sub);
     if (v === undefined) return reply(sock, chatId, message, banner('🌊 ANTISPAM', ['Usage: `.antispam on [msgs] [seconds] [delete|kick]`', 'Example: `.antispam on 6 8 delete`', `Status: ${cfg(chatId).antispam?.on ? 'ON' : 'OFF'}`]));
-    cfg(chatId).antispam = { on: v, max: Math.min(Math.max(parseInt(max, 10) || 6, 2), 30), seconds: Math.min(Math.max(parseInt(secs, 10) || 8, 2), 60), action: actionOf(act, 'delete') };
+    cfg(chatId).antispam = {
+        on: v,
+        max: Math.min(Math.max(parseInt(max, 10) || 6, 2), 30),
+        seconds: Math.min(Math.max(parseInt(secs, 10) || 8, 2), 60),
+        similarMin: 3,
+        action: actionOf(act, 'delete')
+    };
     store.save();
     const c = cfg(chatId).antispam;
-    return reply(sock, chatId, message, banner('🌊 ANTISPAM', [v ? `✅ Enabled: more than ${c.max} messages in ${c.seconds}s → ${c.action}` : '❌ Disabled']));
+    return reply(sock, chatId, message, banner('🌊 ANTISPAM', [v ? `✅ Enabled: 3+ similar messages (or >${c.max} in ${c.seconds}s) → ${c.action}` : '❌ Disabled']));
 };
 
 commands.slowmode = async (sock, chatId, message) => {
