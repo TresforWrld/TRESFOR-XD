@@ -49,59 +49,70 @@ const { sendUpdateNotice, startAutoUpdate, hasPendingUpdateNotice } = require('.
 let miniSessionsRestored = false;
 let isReconnecting = false;
 
+const CONSOLE_DEMARCATION = '┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷';
+
 function getBrandTitle() {
-    return global.botname || settings?.botName || 'TRESFOR-XD';
+    return global.botname || settings?.botName || '𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗';
 }
 
-function toBoldSansText(str = '') {
-    const map = {
-        A: '𝐀', B: '𝐁', C: '𝐂', D: '𝐃', E: '𝐄', F: '𝐅', G: '𝐆', H: '𝐇', I: '𝐈', J: '𝐉', K: '𝐊', L: '𝐋', M: '𝐌',
-        N: '𝐍', O: '𝐎', P: '𝐏', Q: '𝐐', R: '𝐑', S: '𝐒', T: '𝐓', U: '𝐔', V: '𝐕', W: '𝐖', X: '𝐗', Y: '𝐘', Z: '𝐙',
-        a: '𝐚', b: '𝐛', c: '𝐜', d: '𝐝', e: '𝐞', f: '𝐟', g: '𝐠', h: '𝐡', i: '𝐢', j: '𝐣', k: '𝐤', l: '𝐥', m: '𝐦',
-        n: '𝐧', o: '𝐨', p: '𝐩', q: '𝐪', r: '𝐫', s: '𝐬', t: '𝐭', u: '𝐮', v: '𝐯', w: '𝐰', x: '𝐱', y: '𝐲', z: '𝐳',
-        '0': '𝟎', '1': '𝟏', '2': '𝟐', '3': '𝟑', '4': '𝟒', '5': '𝟓', '6': '𝟔', '7': '𝟕', '8': '𝟖', '9': '𝟗'
-    };
-    return [...String(str)].map((ch) => map[ch] || ch).join('');
-}
-
-function buildWhatsAppFooter(brand = 'TRESFOR-XD') {
-    return `> *© ${brand} • ᴀɴɪᴄᴀᴅᴇ™ ᴛᴇᴄʜ*`;
-}
-
-// Console frame: same unicode borders as WhatsApp, plain console font (no math-bold).
-function formatConsoleUnicodeCard(title, rows = [], options = {}) {
-    const { isError = false, isWarn = false, mode = 'System' } = options;
+function formatIndexBanner(lines, headerTag = '⚡ 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗') {
     const brand = getBrandTitle();
-    const levelTag = isError ? 'ERROR' : (isWarn ? 'WARN' : 'INFO');
-    const cleanTitle = String(title || 'LOG').trim();
+    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
+    return `
+┏━━━━━━━━━━━━━❥❥❥
+┃ ❄️🌹${brand}🌹❄️
+┃ ${headerTag}
+┗━━━━━━━━━━━━━❥❥❥
 
-    const bodyLines = (Array.isArray(rows) ? rows : [String(rows ?? '')])
-        .flatMap((entry) => String(entry ?? '').split('\n'))
-        .map((line) => line.replace(/^\s*-\s*/, '').trim())
-        .filter(Boolean)
-        .map((line) => (line.startsWith('┃') ? line : `┃ ⌬ ${line}`));
+${body}
 
-    return [
-        `╭┅┅┅『 ${brand} 』┅┅┅┈⊷`,
-        `┃ ⌬ Mode : ${mode} | ${levelTag} | ${cleanTitle}`,
-        `┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
-        ...bodyLines,
-        `┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`
-    ].join('\n');
+🚘 ❄️🌹${brand}🌹❄️
+`.trim();
 }
 
-const CONSOLE_UNICODE_ENABLED = process.env.CONSOLE_UNICODE_UI !== 'false';
+// Reverted console card layout with demarcation lines and neat connection output
+const CONSOLE_CARD_ENABLED = process.env.CONSOLE_CARD_UI !== 'false';
 const RAW_INDEX_CONSOLE = {
     log: console.log.bind(console),
     warn: console.warn.bind(console),
     error: console.error.bind(console)
 };
-let isFormattingIndexCard = false;
+let isFormattingConsoleCard = false;
+
+function buildIndexConsoleCard(title, rows = [], options = {}) {
+    const { isError = false, isWarn = false } = options;
+    const levelLabel = isError ? 'ERROR' : (isWarn ? 'WARN' : 'INFO');
+    const cleanTitle = String(title || 'LOG').trim().toUpperCase();
+
+    const formattedRows = (Array.isArray(rows) ? rows : [String(rows ?? '')])
+        .flatMap((entry) => String(entry ?? '').split('\n'))
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+            const sepIndex = line.indexOf(' : ');
+            if (sepIndex !== -1) {
+                const key = line.slice(0, sepIndex).trim().padEnd(10, ' ');
+                const val = line.slice(sepIndex + 3).trim();
+                return `  ${key} : ${val}`;
+            }
+            return `  - ${line}`;
+        });
+
+    const header = [
+        '+------------------------------------------+',
+        `| TRESFOR-XD  |  ${levelLabel.padEnd(5, ' ')}  |  ${cleanTitle.padEnd(16, ' ')} |`,
+        '+------------------------------------------+'
+    ].join('\n');
+
+    const body = formattedRows.join('\n');
+    const footer = '\n+------------------------------------------+\n' + CONSOLE_DEMARCATION;
+    return body ? `${header}\n${body}${footer}` : `${header}${footer}`;
+}
 
 function formatConnectedUserRows(rawJsonStr) {
     try {
         const parsed = JSON.parse(rawJsonStr);
-        const rows = ['Connected'];
+        const rows = ['🌿 Connected'];
         if (parsed?.id) rows.push(`ID   : ${parsed.id}`);
         if (parsed?.lid) rows.push(`LID  : ${parsed.lid}`);
         if (parsed?.name) rows.push(`Name : ${parsed.name}`);
@@ -111,67 +122,49 @@ function formatConnectedUserRows(rawJsonStr) {
     }
 }
 
-if (CONSOLE_UNICODE_ENABLED) {
-    const installUnicodeConsole = (level, fn, opts) => {
-        console[level] = (...args) => {
-            if (isFormattingIndexCard) return fn(...args);
+if (CONSOLE_CARD_ENABLED) {
+    const installConsoleOverride = (levelName, targetFn, opts) => {
+        console[levelName] = (...args) => {
+            if (isFormattingConsoleCard) return targetFn(...args);
 
-            const joined = args
+            const messageStr = args
                 .map((item) => {
                     if (item instanceof Error) return item.stack || item.message;
                     if (typeof item === 'object' && item !== null) {
-                        try { return JSON.stringify(item, null, 2); } catch (_) { return String(item); }
+                        try { return JSON.stringify(item); } catch (_) { return String(item); }
                     }
                     return String(item);
                 })
                 .join(' ')
                 .trim();
 
-            if (!joined) return;
-            if (joined.startsWith('╭┅┅┅『') || joined.startsWith('+------------------------------------------+')) {
-                return fn(joined);
+            if (!messageStr) return;
+            if (messageStr.startsWith('+------------------------------------------+')) {
+                return targetFn(`${messageStr}\n${CONSOLE_DEMARCATION}`);
             }
 
-            let rows = [joined];
-            let title = level === 'error' ? 'CONSOLE ERROR' : (level === 'warn' ? 'CONSOLE WARN' : 'CONSOLE LOG');
+            let title = levelName === 'error' ? 'CONSOLE ERROR' : (levelName === 'warn' ? 'CONSOLE WARN' : 'CONSOLE LOG');
+            let rows = [messageStr];
 
-            const connMatch = joined.match(/Connected to =>\s*(\{[\s\S]*\})/);
+            const connMatch = messageStr.match(/Connected to =>\s*(\{[\s\S]*\})/);
             if (connMatch) {
                 title = 'CONNECTION';
                 rows = formatConnectedUserRows(connMatch[1]);
             }
 
-            const card = formatConsoleUnicodeCard(title, rows, opts);
-            isFormattingIndexCard = true;
+            const card = buildIndexConsoleCard(title, rows, opts);
+            isFormattingConsoleCard = true;
             try {
-                fn(card);
+                targetFn(card);
             } finally {
-                isFormattingIndexCard = false;
+                isFormattingConsoleCard = false;
             }
         };
     };
 
-    installUnicodeConsole('log', RAW_INDEX_CONSOLE.log, { isError: false, isWarn: false });
-    installUnicodeConsole('warn', RAW_INDEX_CONSOLE.warn, { isError: false, isWarn: true });
-    installUnicodeConsole('error', RAW_INDEX_CONSOLE.error, { isError: true, isWarn: false });
-}
-
-function formatIndexBanner(lines, headerTag = '⚡ TRESFOR-XD') {
-    const brand = toBoldSansText(getBrandTitle());
-    const body = lines
-        .filter((line) => line !== '')
-        .map((line) => `┃ ⌬ ${line}`)
-        .join('\n');
-
-    return [
-        `╭┅┅┅『 *${brand}* 』┅┅┅┈⊷`,
-        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${headerTag}`,
-        `┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
-        body,
-        `┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
-        '',
-        buildWhatsAppFooter(getBrandTitle())
-    ].join('\n');
+    installConsoleOverride('log', RAW_INDEX_CONSOLE.log, { isError: false, isWarn: false });
+    installConsoleOverride('warn', RAW_INDEX_CONSOLE.warn, { isError: false, isWarn: true });
+    installConsoleOverride('error', RAW_INDEX_CONSOLE.error, { isError: true, isWarn: false });
 }
 
 /* ----------------- Commands whose images must NOT be blurred ------------- */
@@ -635,10 +628,10 @@ async function startXeonBotInc() {
                     if (!updatedRestart && botNumber && botNumber !== '@s.whatsapp.net') {
                         await sock.sendMessage(botNumber, {
                             text: formatIndexBanner([
-                                'Bot Connected Successfully!',
-                                `Time   : ${new Date().toLocaleString()}`,
-                                'Status : Online and Ready!'
-                            ], 'Online')
+                                '🤖 𝐁𝐨𝐭 𝐂𝐨𝐧𝐧𝐞𝐜𝐭𝐞𝐝 𝐒𝐮𝐜𝐜𝐞𝐬𝐬𝐟𝐮𝐥𝐥𝐲!',
+                                `⏰ 𝐓𝐢𝐦𝐞   : ${new Date().toLocaleString()}`,
+                                '✅ 𝐒𝐭𝐚𝐭𝐮𝐬 : 𝐎𝐧𝐥𝐢𝐧𝐞 𝐚𝐧𝐝 𝐑𝐞𝐚𝐝𝐲!'
+                            ], '⚡ 𝐁𝐎𝐓 𝐎𝐍𝐋𝐈𝐍𝐄')
                         });
                     }
                 } catch (error) {
@@ -646,15 +639,15 @@ async function startXeonBotInc() {
                 }
 
                 await delay(1500);
-                console.log(
-                    formatConsoleUnicodeCard('BOOT SUMMARY', [
-                        `Creator : Tresfor Wrld (ANICADE Tech)`,
-                        `GitHub  : tresforwrld`,
-                        `Owner   : ${JSON.stringify(owner)}`,
-                        updatedRestart ? '✅ Bot Update Complete!' : '🤖 Bot Connected Successfully!',
-                        `Version : ${settings.version || '1.0.0'}`
-                    ], { mode: 'Boot' })
-                );
+                console.log(chalk.yellow(`\n\n                  ${chalk.bold.blue(`[ ${getBrandTitle()} ]`)}\n\n`));
+                console.log(chalk.cyan('< ======================== >'));
+                console.log(chalk.magenta(`\n${global.themeemoji || '•'} CREATOR : Tresfor Wrld (ANICADE Tech)`));
+                console.log(chalk.magenta(`${global.themeemoji || '•'} GITHUB  : tresforwrld`));
+                console.log(chalk.magenta(`${global.themeemoji || '•'} OWNER   : ${JSON.stringify(owner)}`));
+                console.log(chalk.green(updatedRestart
+                    ? `${global.themeemoji || '•'} ✅ Bot Update Complete!`
+                    : `${global.themeemoji || '•'} 🤖 Bot Connected Successfully! ✅`));
+                console.log(chalk.blue(`Bot Version: ${settings.version || '1.0.0'}`));
             }
 
             if (connection === 'close') {
@@ -711,9 +704,9 @@ async function startXeonBotInc() {
                         try {
                             await sock.sendMessage(callerJid, {
                                 text: formatIndexBanner([
-                                    'Anticall is enabled.',
-                                    'Your call was rejected and you will be blocked.'
-                                ], 'Anticall')
+                                    '📵 𝐀𝐧𝐭𝐢𝐜𝐚𝐥𝐥 𝐢𝐬 𝐞𝐧𝐚𝐛𝐥𝐞𝐝.',
+                                    '𝐘𝐨𝐮𝐫 𝐜𝐚𝐥𝐥 𝐰𝐚𝐬 𝐫𝐞𝐣𝐞𝐜𝐭𝐞𝐝 𝐚𝐧𝐝 𝐲𝐨𝐮 𝐰𝐢𝐥𝐥 𝐛𝐞 𝐛𝐥𝐨𝐜𝐤𝐞𝐝.'
+                                ], '📞 𝐀𝐍𝐓𝐈𝐂𝐀𝐋𝐋')
                             });
                         } catch (_) {}
                     }
