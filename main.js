@@ -7,8 +7,8 @@
  *               history, auto admin history share, muted strike removal, anime
  *               wallpaper, anime index, random anime rec, command hourglass
  *               auto-react, channel auto-react, mini-bot dispatch, temp guard,
- *               always-on moderation guards, sudo antidelete reports, and
- *               .cmdguide command.
+ *               always-on moderation guards, sudo antidelete reports, stale-msg
+ *               filter, anti-copyright identity lock, and .cmdguide command.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -20,6 +20,15 @@ if (!fs.existsSync(customTemp)) fs.mkdirSync(customTemp, { recursive: true });
 process.env.TMPDIR = customTemp;
 process.env.TEMP = customTemp;
 process.env.TMP = customTemp;
+
+// ============================================================================
+// ANTI-COPYRIGHT / IDENTITY LOCK & STALE MESSAGE GUARD
+// ============================================================================
+const ENFORCED_BOT_NAME = 'TRESFOR-XD';
+const ENFORCED_POWERED_BY = 'ANICADE™ TECH';
+const ENFORCED_OWNER = 'Tresfor Wrld';
+const BOT_BOOT_TIMESTAMP_SEC = Math.floor(Date.now() / 1000);
+const MAX_MESSAGE_AGE_SEC = 120;
 
 // ============================================================================
 // DEFAULT CONSOLE UI OVERRIDE (TRESFOR-XD STANDARD FORMAT)
@@ -150,6 +159,26 @@ try {
 } catch (_) {
     console.warn('[CONFIG] ./config.js not found at root; falling back to ./settings');
 }
+
+let copyrightWarned = false;
+function enforceBotIdentity() {
+    if (settings && typeof settings === 'object') {
+        if (settings.botName && settings.botName !== ENFORCED_BOT_NAME && !copyrightWarned) {
+            copyrightWarned = true;
+            console.warn(`[ANTI-COPYRIGHT] Bot name tampering detected ("${settings.botName}"). Enforcing ${ENFORCED_BOT_NAME}.`);
+        }
+        try {
+            settings.botName = ENFORCED_BOT_NAME;
+        } catch (_) {}
+    }
+    if (global.tresforBotInfo && typeof global.tresforBotInfo === 'object') {
+        global.tresforBotInfo.bot = ENFORCED_BOT_NAME;
+        global.tresforBotInfo.powered = ENFORCED_POWERED_BY;
+        global.tresforBotInfo.owner = ENFORCED_OWNER;
+    }
+}
+enforceBotIdentity();
+
 const { isBanned } = require('./lib/isBanned');
 const yts = require('yt-search');
 const { fetchBuffer } = require('./lib/myfunc');
@@ -195,10 +224,8 @@ const {
 // ============================================================================
 // JID HELPERS (LID-SAFE)
 // ============================================================================
-// Strips the @server part and any :device suffix, leaving only the user id.
 const bareId = (j) => String(j || '').split('@')[0].split(':')[0];
 
-// Like resolveMentionJid, but never rewrites a @lid into a fake @s.whatsapp.net.
 const mentionJidKeepLid = (id) => {
     const s = String(id || '').trim();
     if (!s) return null;
@@ -221,6 +248,20 @@ function collectMessageSenderCandidates(message = null, extra = '') {
     return [...new Set(list)];
 }
 
+function isStaleMessage(message) {
+    const rawTs = message?.messageTimestamp;
+    if (rawTs === undefined || rawTs === null) return false;
+    const ts = typeof rawTs === 'object' && typeof rawTs.toNumber === 'function'
+        ? rawTs.toNumber()
+        : Number(rawTs);
+    if (!Number.isFinite(ts) || ts <= 0) return false;
+    const tsSec = ts > 1e12 ? Math.floor(ts / 1000) : Math.floor(ts);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (tsSec < BOT_BOOT_TIMESTAMP_SEC - 5) return true;
+    if (nowSec - tsSec > MAX_MESSAGE_AGE_SEC) return true;
+    return false;
+}
+
 // ============================================================================
 // NEWSLETTER, UNIVERSAL UNICODE OVERRIDE & GLOBAL BOT METADATA
 // ============================================================================
@@ -228,7 +269,6 @@ const DEFAULT_NEWSLETTER_JID = UNIVERSAL_NEWSLETTER_JID;
 const DEFAULT_NEWSLETTER_NAME = UNIVERSAL_NEWSLETTER_NAME;
 const DEFAULT_NEWSLETTER_MSG_ID = UNIVERSAL_NEWSLETTER_MSG_ID;
 const MAX_BOX_LINE_WIDTH = STYLE_BOX_LINE_WIDTH;
-const FLOWER_EMOJI_REGEX = /[🌸🌹🌺🌻🌷💐🌼🪷🏵️]/gu;
 
 function getSenderIdentity(meta = {}, message = null) {
     const candidates = collectMessageSenderCandidates(message, meta.senderJid || meta.senderTag || '');
@@ -254,10 +294,10 @@ function getSenderIdentity(meta = {}, message = null) {
 }
 
 const TRESFOR_BOT_INFO = {
-    bot: 'TRESFOR-XD',
-    powered: 'ANICADE™ TECH',
+    bot: ENFORCED_BOT_NAME,
+    powered: ENFORCED_POWERED_BY,
     version: settings.version || '2.0',
-    owner: settings.botOwner || 'Tresfor Wrld',
+    owner: ENFORCED_OWNER,
     youtube: 'N/A',
     active: '⚡ 336+ Commands',
     status: '🟢 Online 24/7'
@@ -309,23 +349,17 @@ function stripOldUnicodeDecorations(str = '') {
         .trim();
 }
 
-function wrapBoxLine(line = '', maxWidth = MAX_BOX_LINE_WIDTH) {
-    return wrapLineToWidth(line, maxWidth);
-}
-
 function buildWrappedBody(cleaned, isAnime) {
     const compacted = compactSpacing(cleaned, isAnime);
     return formatWrappedBodyLines(compacted, MAX_BOX_LINE_WIDTH);
 }
 
 function applyNewUnicodeOverride(rawText = '', meta = {}) {
+    enforceBotIdentity();
     const text = stripVehicleEmojis(String(rawText ?? '')).trim();
     if (!text) return text;
 
-    const rawBotName = stripVehicleEmojis(settings.botName || 'TRESFOR-XD')
-        .normalize('NFKC')
-        .toUpperCase()
-        .trim() || 'TRESFOR-XD';
+    const rawBotName = ENFORCED_BOT_NAME;
     const blockBotName = toBoldSans(rawBotName);
 
     const { tag: senderTag } = getSenderIdentity(meta);
@@ -418,6 +452,7 @@ async function reactToIncomingChannelPost(sock, msg) {
 }
 
 function attachGlobalNewsletterToSocket(sock, meta = {}) {
+    enforceBotIdentity();
     if (!sock || typeof sock.sendMessage !== 'function') return;
     if (meta && Object.keys(meta).length > 0) {
         sock.__tresforStyleMeta = { ...(sock.__tresforStyleMeta || {}), ...meta };
@@ -448,6 +483,7 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
     sock.__tresforOrigSendMessage = origSendMessage;
 
     sock.sendMessage = async (jid, content, options = {}) => {
+        enforceBotIdentity();
         const isNewsletterTarget = typeof jid === 'string' && jid.endsWith('@newsletter');
         if (content && typeof content === 'object' && !content.react && !content.delete) {
             const activeMeta = sock.__tresforStyleMeta || {};
@@ -471,8 +507,6 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                 : {};
             const ctxMentions = Array.isArray(existingCtx.mentionedJid) ? existingCtx.mentionedJid : [];
 
-            // One entry per person: the first form seen wins, so a correct @lid
-            // JID is kept and a guessed @s.whatsapp.net duplicate is dropped.
             const byBare = new Map();
             for (const j of [
                 ...existingMentions,
@@ -630,7 +664,6 @@ const antiGroupMentionCommand = require('./commands/antigroupmention');
 const { handleAntiGroupMention } = require('./commands/antigroupmention');
 const apkCommand = require('./commands/apk');
 const movieCommand = require('./commands/movie');
-const docFindCommand = require('./commands/docfind');
 const { handleDocFormatReply } = require('./commands/docfind');
 const { requestCommandCmd, listCommandRequestsCmd } = require('./commands/cmdreq');
 
@@ -908,9 +941,6 @@ async function reportDeletionToSudo(sock, chatId, message) {
     }
 }
 
-// ============================================================================
-// NEW COMMAND: .cmdguide (COMMAND LIST + BRIEF EXPLANATIONS)
-// ============================================================================
 async function cmdGuideCommand(sock, chatId, message, filterArg = '') {
     const prefix = settings.prefix || '.';
     const guideItems = [
@@ -1026,7 +1056,6 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
     const nextCount = (mutedStrikeCounts.get(key) || 0) + 1;
     mutedStrikeCounts.set(key, nextCount);
 
-    // Mention form keeps LIDs; removal form is unchanged from before.
     const mentionJid = mentionJidKeepLid(senderId);
     const removeJid = resolveMentionJid(senderId);
     const userTag = mentionJid ? `@${bareId(mentionJid)}` : `@${normalizeJidUser(senderId)}`;
@@ -1069,7 +1098,6 @@ global.author = settings.author;
 global.channelLink = "";
 global.ytch = "";
 
-// Helper for .jid command
 async function groupJidCommand(sock, chatId, message) {
     const groupJid = message.key.remoteJid;
 
@@ -1125,6 +1153,7 @@ function extractCommandText(message) {
 }
 
 function syncSocketSenderMeta(sock, senderJid, commandName = '', modeLabel = null, message = null) {
+    enforceBotIdentity();
     const { jid: resolvedJid, tag: senderTag } = getSenderIdentity({ senderJid }, message);
     const activeMode = modeLabel || (readBotAccessMode().isPublic ? 'Public' : 'Private');
     attachGlobalNewsletterToSocket(sock, {
@@ -1137,12 +1166,17 @@ function syncSocketSenderMeta(sock, senderJid, commandName = '', modeLabel = nul
     });
 }
 
-// Entry point: tracks which bot messages belong to which user, then runs the real handler.
 async function handleMessages(sock, messageUpdate, printLog) {
+    enforceBotIdentity();
     const isSingle = Boolean(messageUpdate && messageUpdate.key && messageUpdate.message);
-    const batch = isSingle
+    const rawBatch = isSingle
         ? [messageUpdate]
         : (Array.isArray(messageUpdate?.messages) ? messageUpdate.messages : []);
+    const type = isSingle ? 'notify' : messageUpdate?.type;
+    if (type !== 'notify') return;
+
+    const batch = rawBatch.filter((m) => m?.message && !isStaleMessage(m));
+    if (!batch.length) return;
 
     const first = batch[0];
     const senderJid = collectMessageSenderCandidates(first)[0] || '';
@@ -1186,7 +1220,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
         register: text.startsWith('.')
     };
 
-    return runWithContext(gateCtx, () => handleMessagesInner(sock, messageUpdate, printLog, gateCtx));
+    return runWithContext(gateCtx, () => handleMessagesInner(sock, { messages: batch, type: 'notify' }, printLog, gateCtx));
 }
 
 function adoptGate(gateCtx, gate) {
@@ -1199,6 +1233,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
     let chatId = null;
 
     try {
+        enforceBotIdentity();
         const isSingleMessage = Boolean(messageUpdate && messageUpdate.key && messageUpdate.message);
         const messages = isSingleMessage
             ? [messageUpdate]
@@ -1207,7 +1242,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         if (type !== 'notify') return;
 
         const message = messages?.[0];
-        if (!message?.message) return;
+        if (!message?.message || isStaleMessage(message)) return;
 
         chatId = message.key.remoteJid;
         if (!chatId) return;
@@ -1285,8 +1320,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             console.warn('[PERM] Owner/sudo check warning:', permErr?.message || permErr);
         }
 
-        // Admin lookup tries every ID form the message carries (@lid and phone
-        // JIDs), then falls back to group metadata matching phoneNumber too.
         let cachedGroupAdminStatus = null;
         async function getCachedGroupAdminStatus() {
             if (cachedGroupAdminStatus) return cachedGroupAdminStatus;
@@ -1694,11 +1727,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         const is = (...names) => names.includes(userMessage.split(/\s+/)[0]);
 
         switch (true) {
-            case is('.cmdguide', '.cmdinfo', '.whatcmds'): {
+            case is('.cmdguide', '.cmdinfo', '.whatcmds'):
                 await cmdGuideCommand(sock, chatId, message, argText);
                 commandExecuted = true;
                 break;
-            }
             case is('.wordle', '.scramble', '.riddle', '.guessflag', '.hint', '.rps', '.dice', '.slots', '.wyr'):
             case is('.guess') && Boolean(gamesModule.isActive?.(chatId)):
                 await gamesCommand(sock, chatId, message, userMessage.split(/\s+/)[0].slice(1), argText);
@@ -3081,6 +3113,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 // ============================================================================
 async function handleGroupParticipantUpdate(sock, update) {
     try {
+        enforceBotIdentity();
         attachGlobalNewsletterToSocket(sock);
         const { id, participants, action, author } = update;
 
@@ -3125,6 +3158,7 @@ module.exports = {
     handleMessages,
     handleGroupParticipantUpdate,
     handleStatus: async (sock, status) => {
+        enforceBotIdentity();
         attachGlobalNewsletterToSocket(sock);
         await handleStatusUpdate(sock, status);
     },
