@@ -8,7 +8,8 @@
  *               wallpaper, anime index, random anime rec, command hourglass
  *               auto-react, channel auto-react, mini-bot dispatch, temp guard,
  *               always-on moderation guards, sudo antidelete reports, stale-msg
- *               filter, anti-copyright identity lock, and .cmdguide command.
+ *               filter, anti-copyright identity lock, link-spam burst guard,
+ *               and .cmdguide command.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -842,7 +843,7 @@ delete extraCommands.dalle;
 const utilitiesCommand = typeof utilitiesModule === 'function' ? utilitiesModule : unavailableCommand('Utilities');
 
 // ============================================================================
-// ALWAYS-ON ANTICHANNEL FORWARD, ANTILINK & SUDO ANTIDELETE HELPERS
+// ALWAYS-ON ANTICHANNEL FORWARD, ANTILINK, BURST GUARD & SUDO ANTIDELETE
 // ============================================================================
 const ALWAYS_ON_STATE_PATH = path.join(process.cwd(), 'data', 'alwaysOnGuards.json');
 
@@ -860,7 +861,7 @@ function writeAlwaysOnOverride(key, value) {
         const dir = path.dirname(ALWAYS_ON_STATE_PATH);
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         const current = readAlwaysOnOverrides();
-        current[key] = value;
+        current[key] = { ...(current[key] || {}), ...value };
         fs.writeFileSync(ALWAYS_ON_STATE_PATH, JSON.stringify(current, null, 2));
     } catch (_) {}
 }
@@ -898,17 +899,134 @@ function isForwardedFromChannel(message) {
     return false;
 }
 
+async function deleteMessageSafely(sock, chatId, key, retries = 2) {
+    if (!sock || !chatId || !key?.id) return false;
+    const origSend = sock.__tresforOrigSendMessage || sock.sendMessage.bind(sock);
+
+    const candidates = [
+        {
+            remoteJid: key.remoteJid || chatId,
+            fromMe: Boolean(key.fromMe),
+            id: key.id,
+            ...(key.participant ? { participant: key.participant } : {})
+        },
+        {
+            remoteJid: chatId,
+            fromMe: false,
+            id: key.id,
+            ...(key.participant ? { participant: key.participant } : {})
+        }
+    ];
+
+    for (const targetKey of candidates) {
+        for (let attempt = 0; attempt <= retries; attempt++) {
+            try {
+                await origSend(chatId, { delete: targetKey });
+                return true;
+            } catch (_) {
+                if (attempt < retries) {
+                    await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    return false;
+}
+
+function extractMessageBodyText(message) {
+    const m = message?.message || {};
+    return (
+        m.conversation ||
+        m.extendedTextMessage?.text ||
+        m.imageMessage?.caption ||
+        m.videoMessage?.caption ||
+        m.documentMessage?.caption ||
+        ''
+    );
+}
+
+const LINK_SPAM_WINDOW_MS = 15000;
+const LINK_SPAM_THRESHOLD = 4;
+const LINK_WARN_COOLDOWN_MS = 8000;
+const linkSpamHistory = new Map();
+const URL_REGEX = /(?:https?:\/\/|www\.|chat\.whatsapp\.com\/|whatsapp\.com\/channel\/|t\.me\/|discord\.gg\/)\S+/i;
+
+async function handleLinkSpamBurst(sock, chatId, batch, isGroupAdminExceptionFn, getAdminStatusFn) {
+    if (!chatId?.endsWith('@g.us') || !Array.isArray(batch) || batch.length === 0) return;
+    if (!isAlwaysOnAntilinkEnabled(chatId)) return;
+
+    const now = Date.now();
+    const groupedBySender = new Map();
+
+    for (const msg of batch) {
+        if (!msg?.message || msg.key?.fromMe) continue;
+        const text = extractMessageBodyText(msg);
+        if (!URL_REGEX.test(text)) continue;
+
+        const sender = collectMessageSenderCandidates(msg)[0] || msg.key.participant || '';
+        const keyId = bareId(sender) || msg.key.id;
+        if (!groupedBySender.has(keyId)) {
+            groupedBySender.set(keyId, { sender, msgs: [] });
+        }
+        groupedBySender.get(keyId).msgs.push(msg);
+    }
+
+    if (groupedBySender.size === 0) return;
+
+    const adminStatus = await getAdminStatusFn();
+    if (!adminStatus?.isBotAdmin) return;
+
+    for (const [senderKey, entry] of groupedBySender.entries()) {
+        const isExempt = await isGroupAdminExceptionFn(entry.msgs[0], entry.sender);
+        if (isExempt) continue;
+
+        const histKey = `${chatId}::${senderKey}`;
+        const rec = linkSpamHistory.get(histKey) || { timestamps: [], lastWarnAt: 0 };
+        rec.timestamps = rec.timestamps.filter((t) => now - t <= LINK_SPAM_WINDOW_MS);
+        for (let i = 0; i < entry.msgs.length; i++) rec.timestamps.push(now);
+
+        await Promise.allSettled(
+            entry.msgs.map((m) => deleteMessageSafely(sock, chatId, m.key, 2))
+        );
+
+        if (rec.timestamps.length >= LINK_SPAM_THRESHOLD && now - rec.lastWarnAt > LINK_WARN_COOLDOWN_MS) {
+            rec.lastWarnAt = now;
+            const mentionJid = mentionJidKeepLid(entry.sender);
+            const tag = mentionJid ? `@${bareId(mentionJid)}` : '@User';
+
+            try {
+                const removeJid = resolveMentionJid(entry.sender);
+                if (removeJid && typeof sock.groupParticipantsUpdate === 'function') {
+                    await sock.groupParticipantsUpdate(chatId, [removeJid], 'remove');
+                    rec.timestamps = [];
+                    await sock.sendMessage(chatId, {
+                        text: formatCard('LINK SPAM REMOVED', [
+                            `${tag} was removed for flooding *${LINK_SPAM_THRESHOLD}+* links in 15s.`
+                        ], { info: TRESFOR_BOT_INFO }),
+                        ...(mentionJid ? { mentions: [mentionJid] } : {})
+                    });
+                }
+            } catch (_) {
+                await sock.sendMessage(chatId, {
+                    text: formatCard('LINK SPAM BLOCKED', [
+                        `${tag}, stop spamming links. Messages deleted.`
+                    ], { info: TRESFOR_BOT_INFO }),
+                    ...(mentionJid ? { mentions: [mentionJid] } : {})
+                });
+            }
+        }
+
+        linkSpamHistory.set(histKey, rec);
+    }
+}
+
 async function handleAntiChannelForward(sock, chatId, message, senderId, isSenderAdmin, isBotAdmin) {
     if (!chatId?.endsWith('@g.us') || !message?.key || message.key.fromMe) return false;
     if (isSenderAdmin) return false;
     if (!isAlwaysOnAntiChannelForwardEnabled(chatId)) return false;
     if (!isForwardedFromChannel(message)) return false;
 
-    try {
-        if (message.key) {
-            await sock.sendMessage(chatId, { delete: message.key });
-        }
-    } catch (_) {}
+    await deleteMessageSafely(sock, chatId, message.key, 2);
 
     const { jid: resolvedJid, tag: resolvedTag } = getSenderIdentity({ senderJid: senderId }, message);
     const mentionJid = mentionJidKeepLid(resolvedJid || senderId);
@@ -1087,11 +1205,7 @@ async function enforceMutedStrikeLimit(sock, chatId, senderId, message, wasTimed
         return false;
     }
 
-    try {
-        if (message?.key) {
-            await sock.sendMessage(chatId, { delete: message.key });
-        }
-    } catch (_) {}
+    await deleteMessageSafely(sock, chatId, message.key, 2);
 
     const key = getMutedStrikeKey(chatId, senderId);
     const nextCount = (mutedStrikeCounts.get(key) || 0) + 1;
@@ -1252,6 +1366,24 @@ async function handleMessages(sock, messageUpdate, printLog) {
         cacheViewOnce(m, sock).catch((err) => {
             console.error('[VIEWONCE] cache error:', err?.message || err);
         });
+    }
+
+    if (first?.key?.remoteJid?.endsWith('@g.us')) {
+        await handleLinkSpamBurst(
+            sock,
+            first.key.remoteJid,
+            batch,
+            async (msg, sender) => {
+                if (msg?.key?.fromMe) return true;
+                const cands = collectMessageSenderCandidates(msg, sender);
+                for (const c of cands) {
+                    if (await isOwnerOrSudo(c, sock, first.key.remoteJid)) return true;
+                }
+                const st = await isAdmin(sock, first.key.remoteJid, sender).catch(() => ({}));
+                return Boolean(st?.isSenderAdmin);
+            },
+            async () => await isAdmin(sock, first.key.remoteJid, sock?.user?.id || '').catch(() => ({ isBotAdmin: true }))
+        ).catch(() => {});
     }
 
     const gateCtx = {
