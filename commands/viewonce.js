@@ -88,6 +88,7 @@ function getQuotedMessageObject(message) {
         message?.message?.extendedTextMessage?.contextInfo ||
         message?.message?.imageMessage?.contextInfo ||
         message?.message?.videoMessage?.contextInfo ||
+        message?.message?.audioMessage?.contextInfo ||
         null;
 
     return {
@@ -202,7 +203,48 @@ function readDiskCache(stanzaId) {
     }
 }
 
-async function viewOnceCommand(sock, chatId, message) {
+async function revealCachedMedia(entry) {
+    const mediaType = entry.mediaType;
+    const buffer = entry.buffer;
+    const caption = entry.caption;
+    const mimetype = entry.mimetype;
+
+    const botLabel = cfg.botName || 'TRESFOR-XD';
+
+    if (mediaType === 'image') {
+        await sock.sendMessage(
+            message.chatId,
+            {
+                image: buffer,
+                mimetype: mimetype || 'image/jpeg',
+                caption: `${caption}\n\n_Unlocked by ${botLabel}_`
+            },
+            { quoted: entry }
+        );
+    } else if (mediaType === 'video') {
+        await sock.sendMessage(
+            message.chatId,
+            {
+                video: buffer,
+                mimetype: mimetype || 'video/mp4',
+                caption: `${caption}\n\n_Unlocked by ${botLabel}_`
+            },
+            { quoted: entry }
+        );
+    } else if (mediaType === 'audio') {
+        await sock.sendMessage(
+            message.chatId,
+            {
+                audio: buffer,
+                mimetype: mimetype || 'audio/ogg; codecs=opus',
+                ptt: entry.ptt
+            },
+            { quoted: entry }
+        );
+    }
+}
+
+function viewOnceCommand(sock, chatId, message) {
     const { stanzaId, quotedMessage } = getQuotedMessageObject(message);
 
     if (!quotedMessage && !stanzaId) {
@@ -250,42 +292,7 @@ async function viewOnceCommand(sock, chatId, message) {
         );
     }
 
-    const botLabel = cfg.botName || 'TRESFOR-XD';
-    const headerNote = entry.caption
-        ? `${entry.caption}\n\n_Unlocked by ${botLabel}_`
-        : `_Unlocked by ${botLabel}_`;
-
-    if (entry.mediaType === 'image') {
-        await sock.sendMessage(
-            chatId,
-            {
-                image: entry.buffer,
-                mimetype: entry.mimetype || 'image/jpeg',
-                caption: headerNote
-            },
-            { quoted: message }
-        );
-    } else if (entry.mediaType === 'video') {
-        await sock.sendMessage(
-            chatId,
-            {
-                video: entry.buffer,
-                mimetype: entry.mimetype || 'video/mp4',
-                caption: headerNote
-            },
-            { quoted: message }
-        );
-    } else if (entry.mediaType === 'audio') {
-        await sock.sendMessage(
-            chatId,
-            {
-                audio: entry.buffer,
-                mimetype: entry.mimetype || 'audio/ogg; codecs=opus',
-                ptt: entry.ptt
-            },
-            { quoted: message }
-        );
-    }
+    await revealCachedMedia(entry);
 }
 
 viewOnceCommand.cacheViewOnce = cacheViewOnce;
