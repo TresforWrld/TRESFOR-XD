@@ -203,7 +203,7 @@ function readDiskCache(stanzaId) {
     }
 }
 
-async function revealCachedMedia(entry) {
+async function revealCachedMedia(sock, chatId, message, entry) {
     const mediaType = entry.mediaType;
     const buffer = entry.buffer;
     const caption = entry.caption;
@@ -213,38 +213,38 @@ async function revealCachedMedia(entry) {
 
     if (mediaType === 'image') {
         await sock.sendMessage(
-            message.chatId,
+            chatId,
             {
                 image: buffer,
                 mimetype: mimetype || 'image/jpeg',
-                caption: `${caption}\n\n_Unlocked by ${botLabel}_`
+                caption: caption ? `${caption}\n\n_Unlocked by ${botLabel}_` : `_Unlocked by ${botLabel}_`
             },
-            { quoted: entry }
+            { quoted: message }
         );
     } else if (mediaType === 'video') {
         await sock.sendMessage(
-            message.chatId,
+            chatId,
             {
                 video: buffer,
                 mimetype: mimetype || 'video/mp4',
-                caption: `${caption}\n\n_Unlocked by ${botLabel}_`
+                caption: caption ? `${caption}\n\n_Unlocked by ${botLabel}_` : `_Unlocked by ${botLabel}_`
             },
-            { quoted: entry }
+            { quoted: message }
         );
     } else if (mediaType === 'audio') {
         await sock.sendMessage(
-            message.chatId,
+            chatId,
             {
                 audio: buffer,
                 mimetype: mimetype || 'audio/ogg; codecs=opus',
                 ptt: entry.ptt
             },
-            { quoted: entry }
+            { quoted: message }
         );
     }
 }
 
-function viewOnceCommand(sock, chatId, message) {
+async function viewOnceCommand(sock, chatId, message) {
     const { stanzaId, quotedMessage } = getQuotedMessageObject(message);
 
     if (!quotedMessage && !stanzaId) {
@@ -292,7 +292,7 @@ function viewOnceCommand(sock, chatId, message) {
         );
     }
 
-    await revealCachedMedia(entry);
+    await revealCachedMedia(sock, chatId, message, entry);
 }
 
 viewOnceCommand.cacheViewOnce = cacheViewOnce;
