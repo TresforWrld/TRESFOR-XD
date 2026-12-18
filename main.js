@@ -351,7 +351,47 @@ function stripOldUnicodeDecorations(str = '') {
 
 function buildWrappedBody(cleaned, isAnime) {
     const compacted = compactSpacing(cleaned, isAnime);
-    return formatWrappedBodyLines(compacted, MAX_BOX_LINE_WIDTH);
+    const lines = String(compacted || '').split('\n');
+    const out = [];
+    let buffer = [];
+
+    const flushBuffer = () => {
+        if (!buffer.length) return;
+        const wrapped = formatWrappedBodyLines(buffer.join('\n'), MAX_BOX_LINE_WIDTH);
+        out.push(...wrapped);
+        buffer = [];
+    };
+
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (/^https?:\/\/\S+$/i.test(trimmed)) {
+            flushBuffer();
+            out.push(`┃ ${trimmed}`);
+        } else {
+            buffer.push(line);
+        }
+    }
+
+    flushBuffer();
+    return out;
+}
+
+function protectUrlsInFrame(str = '') {
+    const urls = [];
+    const protectedStr = String(str).replace(/https?:\/\/\S+/gi, (match) => {
+        const token = `__URL_TOKEN_${urls.length}__`;
+        urls.push(match);
+        return token;
+    });
+    return { protectedStr, urls };
+}
+
+function restoreUrlsInFrame(str = '', urls = []) {
+    let out = String(str);
+    urls.forEach((url, idx) => {
+        out = out.replace(`__URL_TOKEN_${idx}__`, url);
+    });
+    return out;
 }
 
 function applyNewUnicodeOverride(rawText = '', meta = {}) {
@@ -396,8 +436,9 @@ function applyNewUnicodeOverride(rawText = '', meta = {}) {
         return updatedExisting;
     }
 
-    const cleaned = injectRealUser(stripOldUnicodeDecorations(text));
-    const bodyLines = buildWrappedBody(cleaned, animeMode);
+    const { protectedStr, urls } = protectUrlsInFrame(text);
+    const cleaned = injectRealUser(stripOldUnicodeDecorations(protectedStr));
+    const bodyLines = buildWrappedBody(cleaned, animeMode).map((l) => restoreUrlsInFrame(l, urls));
 
     return [
         `╭┅┅┅『 *${blockBotName}* 』┅┅┅┈⊷`,
