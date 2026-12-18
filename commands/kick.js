@@ -3,7 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/kick.js
  * Description : Removes mentioned or quoted group members with admin/owner
- *               checks, bot self-kick protection, and TRESFOR-XD banner style.
+ *               checks, bot self-kick protection, JID/LID canonicalization,
+ *               and TRESFOR-XD banner style.
  * ============================================================================ */
 
 const isAdmin = require('../lib/isAdmin');
@@ -44,6 +45,71 @@ function formatMentionTag(jid) {
     return num ? `@${num}` : '@user';
 }
 
+function isParticipantBot(participant, botInfo) {
+    const pId = resolveJidString(participant?.id);
+    const pLid = resolveJidString(participant?.lid);
+    const pPhone = resolveJidString(participant?.phoneNumber);
+
+    const pIdNum = extractNumericId(pId);
+    const pLidNum = extractNumericId(pLid);
+    const pPhoneNum = extractNumericId(pPhone);
+
+    const candidates = new Set(
+        [
+            botInfo.id,
+            botInfo.lid,
+            botInfo.idNum,
+            botInfo.lidNum,
+            botInfo.phoneNum,
+            botInfo.idFormatted
+        ].filter(Boolean)
+    );
+
+    return (
+        candidates.has(pId) ||
+        candidates.has(pLid) ||
+        candidates.has(pPhone) ||
+        (pIdNum && candidates.has(pIdNum)) ||
+        (pLidNum && candidates.has(pLidNum)) ||
+        (pPhoneNum && candidates.has(pPhoneNum))
+    );
+}
+
+function canonicalizeTargetJid(target, participants) {
+    const targetStr = resolveJidString(target);
+    if (!targetStr) return '';
+
+    const targetNum = extractNumericId(targetStr);
+    const targetIsLid = targetStr.endsWith('@lid');
+
+    const match = participants.find((p) => {
+        const pId = resolveJidString(p?.id);
+        const pLid = resolveJidString(p?.lid);
+        const pPhone = resolveJidString(p?.phoneNumber);
+
+        if (targetStr === pId || (pLid && targetStr === pLid) || (pPhone && targetStr === pPhone)) {
+            return true;
+        }
+
+        const pIdNum = extractNumericId(pId);
+        const pLidNum = extractNumericId(pLid);
+        const pPhoneNum = extractNumericId(pPhone);
+
+        if (!targetNum) return false;
+        if (targetIsLid) {
+            return pLidNum === targetNum || pIdNum === targetNum;
+        }
+        return pIdNum === targetNum || pPhoneNum === targetNum || pLidNum === targetNum;
+    });
+
+    if (!match) {
+        return targetNum ? `${targetNum}@s.whatsapp.net` : targetStr;
+    }
+
+    // Prefer standard participant id; fallback to lid or phoneNumber
+    return resolveJidString(match.id) || resolveJidString(match.lid) || resolveJidString(match.phoneNumber) || targetStr;
+}
+
 async function kickCommand(sock, chatId, senderId, mentionedJids, message) {
     const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
 
@@ -65,32 +131,51 @@ async function kickCommand(sock, chatId, senderId, mentionedJids, message) {
             return;
         }
 
-        // --- Owner / Admin Check ---
         const isOwner = Boolean(message.key.fromMe);
         const actorJid = resolveJidString(senderId || message.key.participant || message.key.remoteJid);
 
+        // --- Fetch Group Metadata Once ---
+        const metadata = await sock.groupMetadata(chatId);
+        const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
+
+        // --- Bot & Sender Admin Check (runs even for owner so failures aren't misreported) ---
+        const adminCheck = typeof isAdmin === 'function'
+            ? await isAdmin(sock, chatId, actorJid)
+            : (typeof isAdmin?.isAdmin === 'function' ? await isAdmin.isAdmin(sock, chatId, actorJid) : {});
+
+        const botIdRaw = resolveJidString(sock.user?.id || '');
+        const botLidRaw = resolveJidString(sock.user?.lid || '');
+        const botPhoneNum = extractNumericId(botIdRaw);
+        const botInfo = {
+            id: botIdRaw,
+            lid: botLidRaw,
+            idNum: extractNumericId(botIdRaw),
+            lidNum: extractNumericId(botLidRaw),
+            phoneNum: botPhoneNum,
+            idFormatted: botPhoneNum ? `${botPhoneNum}@s.whatsapp.net` : ''
+        };
+
+        const metaBotAdmin = participants.some(
+            (p) => isParticipantBot(p, botInfo) && (p.admin === 'admin' || p.admin === 'superadmin')
+        );
+        const isBotAdmin = Boolean(adminCheck?.isBotAdmin) || metaBotAdmin;
+
+        if (!isBotAdmin) {
+            await sock.sendMessage(
+                chatId,
+                {
+                    text: formatKickBanner([
+                        '⚠️ 𝐁𝐨𝐭 𝐍𝐨𝐭 𝐀𝐝𝐦𝐢𝐧',
+                        '𝐏𝐥𝐞𝐚𝐬𝐞 𝐦𝐚𝐤𝐞 𝐭𝐡𝐞 𝐛𝐨𝐭 𝐚𝐧 𝐚𝐝𝐦𝐢𝐧 𝐟𝐢𝐫𝐬𝐭.'
+                    ], '⚠️ 𝐏𝐄𝐑𝐌𝐈𝐒𝐒𝐈𝐎𝐍 𝐄𝐑𝐑𝐎𝐑')
+                },
+                { quoted: message }
+            );
+            return;
+        }
+
         if (!isOwner) {
-            const adminCheck = typeof isAdmin === 'function'
-                ? await isAdmin(sock, chatId, actorJid)
-                : (typeof isAdmin?.isAdmin === 'function' ? await isAdmin.isAdmin(sock, chatId, actorJid) : {});
-
-            const isBotAdmin = Boolean(adminCheck?.isBotAdmin);
             const isSenderAdmin = Boolean(adminCheck?.isSenderAdmin);
-
-            if (!isBotAdmin) {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        text: formatKickBanner([
-                            '⚠️ 𝐁𝐨𝐭 𝐍𝐨𝐭 𝐀𝐝𝐦𝐢𝐧',
-                            '𝐏𝐥𝐞𝐚𝐬𝐞 𝐦𝐚𝐤𝐞 𝐭𝐡𝐞 𝐛𝐨𝐭 𝐚𝐧 𝐚𝐝𝐦𝐢𝐧 𝐟𝐢𝐫𝐬𝐭.'
-                        ], '⚠️ 𝐏𝐄𝐑𝐌𝐈𝐒𝐒𝐈𝐎𝐍 𝐄𝐑𝐑𝐎𝐑')
-                    },
-                    { quoted: message }
-                );
-                return;
-            }
-
             if (!isSenderAdmin) {
                 await sock.sendMessage(
                     chatId,
@@ -107,17 +192,26 @@ async function kickCommand(sock, chatId, senderId, mentionedJids, message) {
         }
 
         // --- Target Selection ---
-        let usersToKick = [];
+        const contextInfo =
+            message.message?.extendedTextMessage?.contextInfo ||
+            message.message?.imageMessage?.contextInfo ||
+            message.message?.videoMessage?.contextInfo ||
+            message.message?.documentMessage?.contextInfo ||
+            null;
+
+        let rawTargets = [];
         if (Array.isArray(mentionedJids) && mentionedJids.length > 0) {
-            usersToKick = mentionedJids.map(resolveJidString).filter(Boolean);
-        } else if (message.message?.extendedTextMessage?.contextInfo?.participant) {
-            const quotedParticipant = resolveJidString(message.message.extendedTextMessage.contextInfo.participant);
-            if (quotedParticipant) usersToKick = [quotedParticipant];
+            rawTargets = mentionedJids.map(resolveJidString).filter(Boolean);
+        } else if (Array.isArray(contextInfo?.mentionedJid) && contextInfo.mentionedJid.length > 0) {
+            rawTargets = contextInfo.mentionedJid.map(resolveJidString).filter(Boolean);
+        } else if (contextInfo?.participant) {
+            const quotedParticipant = resolveJidString(contextInfo.participant);
+            if (quotedParticipant) rawTargets = [quotedParticipant];
         }
 
-        usersToKick = [...new Set(usersToKick)];
+        const canonicalTargets = [...new Set(rawTargets.map((t) => canonicalizeTargetJid(t, participants)).filter(Boolean))];
 
-        if (usersToKick.length === 0) {
+        if (canonicalTargets.length === 0) {
             await sock.sendMessage(
                 chatId,
                 {
@@ -132,62 +226,25 @@ async function kickCommand(sock, chatId, senderId, mentionedJids, message) {
         }
 
         // --- Bot Self-Kick Guard ---
-        const botId = resolveJidString(sock.user?.id || '');
-        const botLid = resolveJidString(sock.user?.lid || '');
-        const botPhoneNumber = extractNumericId(botId);
-        const botIdFormatted = botPhoneNumber ? `${botPhoneNumber}@s.whatsapp.net` : '';
-        const botLidNumeric = extractNumericId(botLid);
-        const botLidWithoutSuffix = botLid.includes('@') ? botLid.split('@')[0] : botLid;
+        const botParticipants = participants.filter((p) => isParticipantBot(p, botInfo));
+        const botParticipantJids = new Set(
+            botParticipants.flatMap((p) =>
+                [resolveJidString(p.id), resolveJidString(p.lid), resolveJidString(p.phoneNumber)].filter(Boolean)
+            )
+        );
 
-        const metadata = await sock.groupMetadata(chatId);
-        const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
-
-        const isTryingToKickBot = usersToKick.some((userId) => {
-            const userPhoneNumber = extractNumericId(userId);
-            const userLidNumeric = userId.includes('@lid') ? extractNumericId(userId) : '';
-
-            const directMatch = (
-                (botId && userId === botId) ||
-                (botLid && userId === botLid) ||
-                (botIdFormatted && userId === botIdFormatted) ||
-                (botPhoneNumber && userPhoneNumber === botPhoneNumber) ||
-                (userLidNumeric && botLidNumeric && userLidNumeric === botLidNumeric)
+        const filteredTargets = canonicalTargets.filter((jid) => {
+            const num = extractNumericId(jid);
+            return (
+                !botParticipantJids.has(jid) &&
+                jid !== botInfo.id &&
+                jid !== botInfo.lid &&
+                jid !== botInfo.idFormatted &&
+                (!num || (num !== botInfo.idNum && num !== botInfo.lidNum && num !== botInfo.phoneNum))
             );
-
-            if (directMatch) return true;
-
-            return participants.some((p) => {
-                const pPhoneNumber = p?.phoneNumber ? extractNumericId(p.phoneNumber) : '';
-                const pId = p?.id ? extractNumericId(p.id) : '';
-                const pLid = p?.lid ? (p.lid.includes('@') ? p.lid.split('@')[0] : p.lid) : '';
-                const pFullId = resolveJidString(p?.id);
-                const pFullLid = resolveJidString(p?.lid);
-                const pLidNumeric = pLid ? extractNumericId(pLid) : '';
-
-                const isThisParticipantBot = (
-                    (botId && pFullId === botId) ||
-                    (botLid && pFullLid === botLid) ||
-                    (botLidNumeric && pLidNumeric && pLidNumeric === botLidNumeric) ||
-                    (botPhoneNumber && pPhoneNumber && pPhoneNumber === botPhoneNumber) ||
-                    (botPhoneNumber && pId && pId === botPhoneNumber) ||
-                    (botIdFormatted && p?.phoneNumber === botIdFormatted) ||
-                    (botLidWithoutSuffix && pLid && botLidWithoutSuffix === pLid)
-                );
-
-                if (!isThisParticipantBot) return false;
-
-                return (
-                    (pFullId && userId === pFullId) ||
-                    (pFullLid && userId === pFullLid) ||
-                    (pPhoneNumber && userPhoneNumber === pPhoneNumber) ||
-                    (pId && userPhoneNumber === pId) ||
-                    (p?.phoneNumber && userId === p.phoneNumber) ||
-                    (pLid && userLidNumeric && userLidNumeric === pLidNumeric)
-                );
-            });
         });
 
-        if (isTryingToKickBot) {
+        if (filteredTargets.length === 0) {
             await sock.sendMessage(
                 chatId,
                 {
@@ -201,34 +258,53 @@ async function kickCommand(sock, chatId, senderId, mentionedJids, message) {
             return;
         }
 
-        // --- Execute Kick ---
-        await sock.groupParticipantsUpdate(chatId, usersToKick, 'remove');
+        // --- Execute Kick (batch first, fallback one-by-one for mixed LID/JID groups) ---
+        let kickedJids = [];
+        try {
+            await sock.groupParticipantsUpdate(chatId, filteredTargets, 'remove');
+            kickedJids = filteredTargets;
+        } catch (batchErr) {
+            const failed = [];
+            for (const targetJid of filteredTargets) {
+                try {
+                    await sock.groupParticipantsUpdate(chatId, [targetJid], 'remove');
+                    kickedJids.push(targetJid);
+                } catch (singleErr) {
+                    failed.push({ targetJid, reason: singleErr?.message || String(singleErr) });
+                }
+            }
+            if (kickedJids.length === 0) {
+                const detail = failed[0]?.reason || batchErr?.message || 'Unknown error';
+                throw new Error(detail);
+            }
+        }
 
-        const kickedLines = usersToKick.map((jid) => `• ${formatMentionTag(jid)}`);
+        const kickedLines = kickedJids.map((jid) => `• ${formatMentionTag(jid)}`);
         await sock.sendMessage(
             chatId,
             {
                 text: formatKickBanner([
-                    `𝐊𝐢𝐜𝐤𝐞𝐝 (${usersToKick.length}) :`,
+                    `𝐊𝐢𝐜𝐤𝐞𝐝 (${kickedJids.length}) :`,
                     ...kickedLines,
                     '',
                     `𝐊𝐢𝐜𝐤𝐞𝐝 𝐁𝐲 : ${actorJid ? formatMentionTag(actorJid) : botName}`,
                     `𝐃𝐚𝐭𝐞      : ${new Date().toLocaleString()}`,
                     `𝐁𝐲        : ${botName}`
                 ], '👢 𝐆𝐑𝐎𝐔𝐏 𝐊𝐈𝐂𝐊'),
-                mentions: usersToKick
+                mentions: kickedJids
             },
             { quoted: message }
         );
     } catch (error) {
-        console.error('[KICK] Error in kick command:', error?.message || error);
+        const errMsg = error?.message || String(error);
+        console.error('[KICK] Error in kick command:', errMsg);
         try {
             await sock.sendMessage(
                 chatId,
                 {
                     text: formatKickBanner([
                         '❌ 𝐊𝐢𝐜𝐤 𝐅𝐚𝐢𝐥𝐞𝐝',
-                        '𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐤𝐢𝐜𝐤 𝐮𝐬𝐞𝐫(𝐬). 𝐂𝐡𝐞𝐜𝐤 𝐛𝐨𝐭 𝐚𝐝𝐦𝐢𝐧 𝐩𝐞𝐫𝐦𝐢𝐬𝐬𝐢𝐨𝐧𝐬.'
+                        `𝐑𝐞𝐚𝐬𝐨𝐧: ${errMsg.slice(0, 120)}`
                     ], '⚠️ 𝐊𝐈𝐂𝐊 𝐄𝐑𝐑𝐎𝐑')
                 },
                 { quoted: message }
