@@ -110,8 +110,11 @@ function setCachedLookup(key, value) {
 }
 
 function getBrandTitle() {
-    const raw = String(settings?.botName || 'TRESFOR-XD').trim();
-    return raw.normalize('NFKD').replace(/[^\x20-\x7E]/g, '').trim() || 'TRESFOR-XD';
+    const enforced = global?.tresforBotInfo?.bot;
+    if (enforced && String(enforced).trim()) {
+        return String(enforced).trim();
+    }
+    return 'TRESFOR-XD';
 }
 
 function resolveSilentMentionJid(message) {
@@ -151,7 +154,7 @@ function formatSimpleCard(lines, headerTag = 'ANIME') {
         ...formattedRows,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        `⌬ Watch More: ${ANIMEANI_HOME}`,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '━━━━━━━━━━━━━━━━━━━━',
         '#anime #subbed #animeani',
@@ -223,7 +226,10 @@ function slugify(text) {
 }
 
 function buildAnimeaniUrl(titleEnglish, malId) {
-    return `${ANIMEANI_BASE}/${slugify(titleEnglish)}-${malId}`;
+    const cleanSlug = slugify(titleEnglish);
+    return cleanSlug
+        ? `${ANIMEANI_BASE}/${cleanSlug}-${malId}`
+        : `${ANIMEANI_BASE}/${malId}`;
 }
 
 /* ------------------------ Exact match filtering -------------------------- */
@@ -612,6 +618,7 @@ function parseIndexLetter(query) {
 function formatAnimeCard(item, headerOverride = '') {
     const statusTag = item.status === 'FINISHED' ? '#completed' : '#ongoing';
     const headerTitle = headerOverride ? `${headerOverride}: ${item.title}` : item.title;
+    // Keep URLs on standalone lines so WhatsApp & box wrappers don't split the link mid-slug
     return [
         '┏━━━━━━━━━━━━━❥❥❥',
         `┃ 🌸㊂ ${headerTitle}㊂🌸`,
@@ -627,10 +634,12 @@ function formatAnimeCard(item, headerOverride = '') {
         '⊙ Resolution : 1080p',
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        `⌬ Link       : ${item.url}`,
+        '⌬ Link:',
+        item.url,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '⌬ Watch More:',
+        ANIMEANI_HOME,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '━━━━━━━━━━━━━━━━━━━━',
         `${statusTag} #anime #subbed #animeani`,
