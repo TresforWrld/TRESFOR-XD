@@ -3,8 +3,9 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/antilink.js
  * Description : Manages group antilink settings, detects and autodeletes
- *               links (delete / warn / kick / mute), allows group admins as
- *               exemptions, and formats output in TRESFOR-XD banner style.
+ *               links (delete / warn / kick / mute), exempts group admins,
+ *               owners, and sudo users, handles burst spam reliably, and
+ *               formats output in TRESFOR-XD banner style.
  * ============================================================================ */
 
 const { setAntilink, getAntilink, removeAntilink } = require('../lib/index');
@@ -27,6 +28,17 @@ const LINK_PATTERNS = {
     // Matches full URLs, www., bare domains, and links attached to surrounding text
     allLinks: /(?:https?:\/\/\S+|www\.\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s)\]>]*)?)/i
 };
+
+// Short-lived caches to prevent burst spam from hammering groupMetadata / DB
+const META_CACHE_TTL_MS = 15_000;
+const CFG_CACHE_TTL_MS = 5_000;
+const WARN_COOLDOWN_MS = 10_000;
+
+const groupMetaCache = new Map();       // chatId -> { expiresAt, participants }
+const antilinkCfgCache = new Map();     // chatId -> { expiresAt, cfg }
+const deletedMsgIds = new Map();        // `${chatId}:${msgId}` -> expiresAt
+const actionCooldowns = new Map();      // `${chatId}:${senderBare}:${action}` -> expiresAt
+const deleteQueueByChat = new Map();    // chatId -> Promise chain
 
 function formatAntilinkBanner(lines, headerTag = '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊') {
     const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
@@ -85,6 +97,60 @@ function getSenderJids(message, senderId = '') {
     ].map(normalizeJid).filter(Boolean))];
 }
 
+// Collect owner / sudo numbers/JIDs from settings & globals
+function getSudoAndOwnerIds(sock) {
+    const rawList = [];
+
+    const pushEntries = (val) => {
+        if (!val) return;
+        if (Array.isArray(val)) {
+            val.forEach(pushEntries);
+        } else if (typeof val === 'string') {
+            val.split(/[,;\s]+/).forEach((v) => v && rawList.push(v));
+        } else if (typeof val === 'object') {
+            rawList.push(val.id, val.jid, val.lid, val.number, val.phoneNumber);
+        }
+    };
+
+    pushEntries(settings?.sudo);
+    pushEntries(settings?.sudoUsers);
+    pushEntries(settings?.owner);
+    pushEntries(settings?.ownerNumber);
+    pushEntries(settings?.owners);
+    pushEntries(global?.sudo);
+    pushEntries(global?.owner);
+
+    if (sock?.user?.id) rawList.push(sock.user.id);
+    if (sock?.user?.lid) rawList.push(sock.user.lid);
+
+    const bareSet = new Set();
+    const fullSet = new Set();
+
+    for (const entry of rawList) {
+        const norm = normalizeJid(String(entry));
+        const bare = extractBareId(String(entry)).replace(/\D/g, '');
+        if (norm) fullSet.add(norm);
+        if (bare) bareSet.add(bare);
+    }
+
+    return { bareSet, fullSet };
+}
+
+function isSudoOrOwner(sock, message, senderId = '', extraJids = []) {
+    if (message?.key?.fromMe) return true;
+
+    const { bareSet, fullSet } = getSudoAndOwnerIds(sock);
+    const candidates = [...new Set([senderId, ...extraJids, ...getSenderJids(message, senderId)].map(normalizeJid).filter(Boolean))];
+
+    for (const jid of candidates) {
+        if (fullSet.has(jid)) return true;
+        const bare = extractBareId(jid).replace(/\D/g, '');
+        if (bare && bareSet.has(bare)) return true;
+    }
+
+    return false;
+}
+
 // Group status mentions / @group mentions are handled by antigroupmention, not antilink
 function isGroupStatusMention(message) {
     const m = message?.message || {};
@@ -94,13 +160,42 @@ function isGroupStatusMention(message) {
     );
 }
 
-async function isGroupAdminSender(sock, chatId, candidateJid, explicitAdmin = false, extraJids = []) {
+async function getCachedGroupParticipants(sock, chatId) {
+    const now = Date.now();
+    const cached = groupMetaCache.get(chatId);
+    if (cached && cached.expiresAt > now) {
+        return cached.participants;
+    }
+
+    if (typeof sock?.groupMetadata !== 'function') return [];
+    try {
+        const meta = await sock.groupMetadata(chatId);
+        const participants = Array.isArray(meta?.participants) ? meta.participants : [];
+        groupMetaCache.set(chatId, { expiresAt: now + META_CACHE_TTL_MS, participants });
+        return participants;
+    } catch (_) {
+        return cached?.participants || [];
+    }
+}
+
+async function isGroupAdminSender(sock, chatId, candidateJid, explicitAdmin = false, extraJids = [], message = null) {
     if (explicitAdmin) return true;
+    if (isSudoOrOwner(sock, message, candidateJid, extraJids)) return true;
     if (!String(chatId).endsWith('@g.us')) return false;
 
     const candidates = [...new Set([candidateJid, ...extraJids].map(normalizeJid).filter(Boolean))];
     const bareIds = [...new Set(candidates.map(extractBareId).filter(Boolean))];
     if (!bareIds.length) return false;
+
+    // Check cached group metadata first (fast & LID/PN aware)
+    const participants = await getCachedGroupParticipants(sock, chatId);
+    for (const p of participants) {
+        if (!p?.admin) continue; // 'admin' or 'superadmin'
+        const ids = [p?.id, p?.jid, p?.lid, p?.phoneNumber, p?.phone_number]
+            .map(extractBareId)
+            .filter(Boolean);
+        if (ids.some((id) => bareIds.includes(id))) return true;
+    }
 
     for (const target of candidates) {
         try {
@@ -109,38 +204,30 @@ async function isGroupAdminSender(sock, chatId, candidateJid, explicitAdmin = fa
         } catch (_) {}
     }
 
-    if (typeof sock?.groupMetadata === 'function') {
-        try {
-            const meta = await sock.groupMetadata(chatId);
-            const participants = Array.isArray(meta?.participants) ? meta.participants : [];
-            for (const p of participants) {
-                if (!p?.admin) continue; // 'admin' or 'superadmin'
-
-                // check phone JID AND LID forms of this participant
-                const ids = [p?.id, p?.jid, p?.lid, p?.phoneNumber, p?.phone_number]
-                    .map(extractBareId)
-                    .filter(Boolean);
-                if (ids.some((id) => bareIds.includes(id))) return true;
-            }
-        } catch (_) {}
-    }
-
     return false;
 }
 
-async function resolveAntilinkConfig(chatId) {
+async function resolveAntilinkConfig(chatId, bypassCache = false) {
+    const now = Date.now();
+    if (!bypassCache) {
+        const cached = antilinkCfgCache.get(chatId);
+        if (cached && cached.expiresAt > now) {
+            return cached.cfg;
+        }
+    }
+
+    let cfgObj = { enabled: false, action: 'delete', mode: 'allLinks', muteMinutes: 10 };
     try {
         const cfg = await getAntilink(chatId, 'on');
         if (cfg && typeof cfg === 'object') {
-            return {
+            cfgObj = {
                 enabled: Boolean(cfg.enabled),
                 action: cfg.action || 'delete',
                 mode: cfg.mode || 'allLinks',
                 muteMinutes: Number(cfg.muteMinutes) > 0 ? Number(cfg.muteMinutes) : 10
             };
-        }
-        if (typeof cfg === 'string') {
-            return {
+        } else if (typeof cfg === 'string') {
+            cfgObj = {
                 enabled: cfg !== 'off',
                 action: 'delete',
                 mode: cfg,
@@ -149,7 +236,8 @@ async function resolveAntilinkConfig(chatId) {
         }
     } catch (_) {}
 
-    return { enabled: false, action: 'delete', mode: 'off', muteMinutes: 10 };
+    antilinkCfgCache.set(chatId, { expiresAt: now + CFG_CACHE_TTL_MS, cfg: cfgObj });
+    return cfgObj;
 }
 
 function isLinkMatched(text, mode = 'allLinks') {
@@ -168,6 +256,20 @@ function isLinkMatched(text, mode = 'allLinks') {
     return LINK_PATTERNS.allLinks.test(text) || containsAnyLink(text);
 }
 
+function enqueueChatDelete(chatId, fn) {
+    const prev = deleteQueueByChat.get(chatId) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    deleteQueueByChat.set(chatId, next.catch(() => {}));
+    return next;
+}
+
+function pruneExpiredMap(map, now = Date.now()) {
+    if (map.size < 200) return;
+    for (const [k, exp] of map.entries()) {
+        if (exp <= now) map.delete(k);
+    }
+}
+
 // --- Autodelete Function For Any Detected Link ---
 async function autoDeleteLink(sock, chatId, message, userMessage = '', senderId = '', isSenderAdmin = false) {
     try {
@@ -177,11 +279,16 @@ async function autoDeleteLink(sock, chatId, message, userMessage = '', senderId 
         // Status/group mentions belong to antigroupmention
         if (isGroupStatusMention(message)) return false;
 
-        // Group admins are always allowed to send links
+        const allSenderJids = getSenderJids(message, senderId);
+        const [first, ...others] = allSenderJids;
+
+        // Group admins, owners, and sudo users are exempt from link deletion
         if (String(chatId).endsWith('@g.us')) {
-            const allSenderJids = getSenderJids(message, senderId);
-            const [first, ...others] = allSenderJids;
-            if (await isGroupAdminSender(sock, chatId, first, Boolean(isSenderAdmin), others)) return false;
+            if (await isGroupAdminSender(sock, chatId, first, Boolean(isSenderAdmin), others, message)) {
+                return false;
+            }
+        } else if (isSudoOrOwner(sock, message, senderId, allSenderJids)) {
+            return false;
         }
 
         const textToCheck = extractTextFromMessage(message, userMessage);
@@ -191,16 +298,31 @@ async function autoDeleteLink(sock, chatId, message, userMessage = '', senderId 
         if (!hasLink) return false;
 
         const targetId = message.key.id;
+        if (!targetId) return false;
+
+        const now = Date.now();
+        pruneExpiredMap(deletedMsgIds, now);
+        const dedupKey = `${chatId}:${targetId}`;
+        if (deletedMsgIds.has(dedupKey)) return true;
+        deletedMsgIds.set(dedupKey, now + 60_000);
+
         const participant = normalizeJid(
-            senderId || message.key.participant || message.participant || (String(chatId).endsWith('@g.us') ? '' : chatId)
+            message.key.participant || senderId || message.participant || (String(chatId).endsWith('@g.us') ? '' : chatId)
         );
 
-        await sock.sendMessage(chatId, {
-            delete: {
-                remoteJid: chatId,
-                fromMe: false,
-                id: targetId,
-                ...(participant ? { participant } : {})
+        const deleteKey = {
+            remoteJid: chatId,
+            fromMe: false,
+            id: targetId,
+            ...(participant ? { participant } : {})
+        };
+
+        await enqueueChatDelete(chatId, async () => {
+            try {
+                await sock.sendMessage(chatId, { delete: deleteKey });
+            } catch (_) {
+                // Fallback: try raw message.key if participant normalization differed
+                await sock.sendMessage(chatId, { delete: message.key });
             }
         });
 
@@ -232,6 +354,17 @@ async function applyUserMute(sock, chatId, targetJid, originalMessage, muteMinut
     return mins;
 }
 
+function shouldSendActionBanner(chatId, senderJid, action) {
+    const now = Date.now();
+    pruneExpiredMap(actionCooldowns, now);
+    const bare = extractBareId(senderJid) || 'user';
+    const key = `${chatId}:${bare}:${action}`;
+    const exp = actionCooldowns.get(key) || 0;
+    if (exp > now) return false;
+    actionCooldowns.set(key, now + WARN_COOLDOWN_MS);
+    return true;
+}
+
 // --- Antilink Command Handler ---
 async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message) {
     const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
@@ -248,7 +381,8 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
             chatId,
             effectiveSender,
             Boolean(isSenderAdmin),
-            getSenderJids(message, senderId)
+            getSenderJids(message, senderId),
+            message
         );
 
         if (!senderAdmin) {
@@ -257,7 +391,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
                 {
                     text: formatAntilinkBanner([
                         '🚫 𝐀𝐝𝐦𝐢𝐧 𝐎𝐧𝐥𝐲',
-                        '𝐅𝐨𝐫 𝐆𝐫𝐨𝐮𝐩 𝐀𝐝𝐦𝐢𝐧𝐬 𝐎𝐧𝐥𝐲!'
+                        '𝐅𝐨𝐫 𝐆𝐫𝐨𝐮𝐩 𝐀𝐝𝐦𝐢𝐧𝐬 & 𝐒𝐮𝐝𝐨 𝐎𝐧𝐥𝐲!'
                     ], '⚠️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐏𝐄𝐑𝐌𝐈𝐒𝐒𝐈𝐎𝐍')
                 },
                 { quoted: message }
@@ -297,7 +431,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
 
         switch (action) {
             case 'on': {
-                const existingConfig = await resolveAntilinkConfig(chatId);
+                const existingConfig = await resolveAntilinkConfig(chatId, true);
                 if (existingConfig.enabled) {
                     await sock.sendMessage(
                         chatId,
@@ -312,6 +446,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
                 }
 
                 const result = await setAntilink(chatId, 'on', 'delete');
+                antilinkCfgCache.delete(chatId);
                 await sock.sendMessage(
                     chatId,
                     {
@@ -326,6 +461,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
 
             case 'off': {
                 await removeAntilink(chatId, 'on');
+                antilinkCfgCache.delete(chatId);
                 await sock.sendMessage(
                     chatId,
                     {
@@ -374,6 +510,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
                     : 10;
 
                 const setResult = await setAntilink(chatId, 'on', setAction);
+                antilinkCfgCache.delete(chatId);
                 await sock.sendMessage(
                     chatId,
                     {
@@ -391,7 +528,7 @@ async function handleAntilinkCommand(sock, chatId, userMessage, senderId, isSend
             }
 
             case 'get': {
-                const config = await resolveAntilinkConfig(chatId);
+                const config = await resolveAntilinkConfig(chatId, true);
                 await sock.sendMessage(
                     chatId,
                     {
@@ -448,13 +585,14 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
             senderId || senderJids[0] || message?.key?.participant || message?.participant || ''
         );
 
-        // Group admins are always allowed to post links without deletion
+        // Group admins, owners, and sudo users are exempt from antilink
         const adminExempt = await isGroupAdminSender(
             sock,
             chatId,
             effectiveSender,
             Boolean(isSenderAdmin),
-            senderJids
+            senderJids,
+            message
         );
         if (adminExempt) return;
 
@@ -467,53 +605,61 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
         const matched = isLinkMatched(textToCheck, config.mode);
         if (!matched) return;
 
-        // Always autodelete the offending link message first (passing adminExempt & senderId)
+        // Always autodelete the offending link message first
         const deleted = await autoDeleteLink(sock, chatId, message, textToCheck, effectiveSender, adminExempt);
         if (!deleted) return;
 
-        const userTag = effectiveSender ? effectiveSender.split('@')[0] : 'user';
+        const userTag = extractBareId(effectiveSender) || 'user';
         const mentions = effectiveSender ? [effectiveSender] : [];
 
         if (config.action === 'kick' && String(chatId).endsWith('@g.us') && effectiveSender) {
             try {
                 await sock.groupParticipantsUpdate(chatId, [effectiveSender], 'remove');
-            } catch (_) {}
+            } catch (kickErr) {
+                console.error('[ANTILINK] Kick failed:', kickErr?.message || kickErr);
+            }
 
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatAntilinkBanner([
-                        `🚫 @${userTag} 𝐰𝐚𝐬 𝐫𝐞𝐦𝐨𝐯𝐞𝐝 𝐟𝐨𝐫 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐚 𝐥𝐢𝐧𝐤.`
-                    ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐊𝐈𝐂𝐊'),
-                    mentions
-                }
-            );
+            if (shouldSendActionBanner(chatId, effectiveSender, 'kick')) {
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAntilinkBanner([
+                            `🚫 @${userTag} 𝐰𝐚𝐬 𝐫𝐞𝐦𝐨𝐯𝐞𝐝 𝐟𝐨𝐫 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐚 𝐥𝐢𝐧𝐤.`
+                        ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐊𝐈𝐂𝐊'),
+                        mentions
+                    }
+                );
+            }
             return;
         }
 
         if (config.action === 'mute' && String(chatId).endsWith('@g.us') && effectiveSender) {
             const mins = await applyUserMute(sock, chatId, effectiveSender, message, config.muteMinutes);
+            if (shouldSendActionBanner(chatId, effectiveSender, 'mute')) {
+                await sock.sendMessage(
+                    chatId,
+                    {
+                        text: formatAntilinkBanner([
+                            `🔇 @${userTag} 𝐰𝐚𝐬 𝐦𝐮𝐭𝐞𝐝 𝐟𝐨𝐫 ${mins}m 𝐟𝐨𝐫 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐚 𝐥𝐢𝐧𝐤.`
+                        ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐌𝐔𝐓𝐄'),
+                        mentions
+                    }
+                );
+            }
+            return;
+        }
+
+        if (shouldSendActionBanner(chatId, effectiveSender, 'warn')) {
             await sock.sendMessage(
                 chatId,
                 {
                     text: formatAntilinkBanner([
-                        `🔇 @${userTag} 𝐰𝐚𝐬 𝐦𝐮𝐭𝐞𝐝 𝐟𝐨𝐫 ${mins}m 𝐟𝐨𝐫 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐚 𝐥𝐢𝐧𝐤.`
-                    ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐌𝐔𝐓𝐄'),
+                        `⚠️ 𝐖𝐚𝐫𝐧𝐢𝐧𝐠! @${userTag}, 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐥𝐢𝐧𝐤𝐬 𝐢𝐬 𝐧𝐨𝐭 𝐚𝐥𝐥𝐨𝐰𝐞𝐝.`
+                    ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐖𝐀𝐑𝐍𝐈𝐍𝐆'),
                     mentions
                 }
             );
-            return;
         }
-
-        await sock.sendMessage(
-            chatId,
-            {
-                text: formatAntilinkBanner([
-                    `⚠️ 𝐖𝐚𝐫𝐧𝐢𝐧𝐠! @${userTag}, 𝐩𝐨𝐬𝐭𝐢𝐧𝐠 𝐥𝐢𝐧𝐤𝐬 𝐢𝐬 𝐧𝐨𝐭 𝐚𝐥𝐥𝐨𝐰𝐞𝐝.`
-                ], '🛡️ 𝐀𝐍𝐓𝐈𝐋𝐈𝐍𝐊 𝐖𝐀𝐑𝐍𝐈𝐍𝐆'),
-                mentions
-            }
-        );
     } catch (error) {
         console.error('[ANTILINK] Detection error:', error?.message || error);
     }
@@ -523,5 +669,6 @@ module.exports = {
     handleAntilinkCommand,
     handleLinkDetection,
     autoDeleteLink,
-    isGroupAdminSender
+    isGroupAdminSender,
+    isSudoOrOwner
 };
