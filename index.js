@@ -9,8 +9,10 @@
  *
  * PAIRING (Katabump / any panel):
  *   1. Start the bot and open the Console tab.
- *   2. When asked, type your WhatsApp number with country code
- *      (e.g. 260769563483) in the console input box and press Enter.
+ *   2. Provide your WhatsApp number (country code, no +) by ANY of:
+ *        - typing it in the console (optionally: 260769563483 ANICADE1)
+ *        - a file named pairing_number.txt in the bot folder
+ *        - the PAIRING_NUMBER env variable
  *   3. The pairing code is printed in the console.
  *   4. WhatsApp -> Settings -> Linked Devices -> Link a device ->
  *      "Link with phone number instead" -> enter the code.
@@ -62,14 +64,17 @@ let pairingRequested = false;
 let pendingPairingNumber = '';
 
 const SESSION_OWNER_FILE = path.join(process.cwd(), 'session', 'owner.json');
-// WhatsApp custom pairing codes must be exactly 8 chars (A-Z, 0-9).
-const CUSTOM_PAIRING_CODE = (() => {
-    const code = String(process.env.PAIRING_CODE_CUSTOM || 'TRESFORX')
-        .toUpperCase()
-        .replace(/[^A-Z0-9]/g, '')
-        .slice(0, 8);
-    return code.length === 8 ? code : '';
-})();
+// Custom pairing codes (exactly 8 chars, A-Z / 0-9). Tried in order; if WhatsApp or
+// the Baileys build rejects them, a normal WhatsApp-issued code is used instead.
+// Override with PAIRING_CODE_CUSTOM="CODE1,CODE2" in the panel env variables.
+const CUSTOM_PAIRING_CODES = String(process.env.PAIRING_CODE_CUSTOM || 'TRESFOR2,ANICADE1')
+    .split(/[,\s]+/)
+    .map((c) => c.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+    .filter((c) => c.length === 8);
+// Set when the user types "<number> <CODE>" to pick one specific code.
+let chosenPairingCode = '';
+// Optional file the user can create/edit in the panel File Manager instead of typing.
+const PAIRING_FILE = path.join(process.cwd(), 'pairing_number.txt');
 const CONSOLE_DEMARCATION = '┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷';
 
 function getBrandTitle() {
@@ -367,106 +372,143 @@ function saveSessionOwner(digits) {
     }
 }
 
-// Reads ONE line typed into the panel console (Katabump "Console" input box).
-function promptPanelInput(promptText) {
-    return new Promise((resolve) => {
-        if (!process.stdin || process.stdin.destroyed || process.stdin.readableEnded) {
-            resolve('');
-            return;
+// Accepts "260769563483" or "260769563483 ANICADE1" (number + optional 8-char custom code).
+function parsePairingInput(raw) {
+    const tokens = String(raw || '').split(/[\s,;]+/).filter(Boolean);
+    let code = '';
+    const rest = [];
+    for (const t of tokens) {
+        const up = t.toUpperCase();
+        if (!code && /^[A-Z0-9]{8}$/.test(up) && /[A-Z]/.test(up)) code = up;
+        else rest.push(t);
+    }
+    return { digits: sanitizePhoneNumber(rest.join('')), code };
+}
+
+function readPairingFile() {
+    try {
+        if (!fs.existsSync(PAIRING_FILE)) return null;
+        const parsed = parsePairingInput(fs.readFileSync(PAIRING_FILE, 'utf8'));
+        if (!parsed.digits) return null;
+        return parsed;
+    } catch (_) {
+        return null;
+    }
+}
+
+// Non-blocking console reader: collects typed lines and notices when stdin is closed.
+function createConsoleLineQueue() {
+    const lines = [];
+    let ended = false;
+    let buf = '';
+    const stdin = process.stdin;
+    const handlers = [];
+
+    if (!stdin || stdin.destroyed || stdin.readableEnded) {
+        return { lines, isEnded: () => true, dispose() {} };
+    }
+
+    const onData = (chunk) => {
+        buf += String(chunk || '');
+        let i;
+        while ((i = buf.search(/[\r\n]/)) !== -1) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (line) lines.push(line);
         }
+    };
+    const onEnd = () => {
+        if (buf.trim()) lines.push(buf.trim());
+        buf = '';
+        ended = true;
+    };
 
-        RAW_INDEX_CONSOLE.log(promptText.trim());
-        process.stdin.setEncoding('utf8');
-        if (typeof process.stdin.resume === 'function') {
-            process.stdin.resume();
+    stdin.setEncoding('utf8');
+    stdin.on('data', onData);
+    handlers.push(['data', onData]);
+    for (const ev of ['end', 'close', 'error']) {
+        stdin.once(ev, onEnd);
+        handlers.push([ev, onEnd]);
+    }
+    if (typeof stdin.resume === 'function') stdin.resume();
+
+    return {
+        lines,
+        isEnded: () => ended,
+        dispose() {
+            for (const [ev, fn] of handlers) stdin.removeListener(ev, fn);
+            try { stdin.pause(); } catch (_) {}
         }
-
-        let buffer = '';
-        let settled = false;
-
-        const cleanup = () => {
-            process.stdin.removeListener('data', onData);
-            process.stdin.removeListener('end', onEnd);
-            process.stdin.removeListener('close', onEnd);
-            process.stdin.removeListener('error', onEnd);
-        };
-
-        const finish = (val) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            resolve(String(val || '').trim());
-        };
-
-        const onData = (chunk) => {
-            buffer += String(chunk || '');
-            const newlineIdx = buffer.search(/[\r\n]/);
-            if (newlineIdx !== -1) {
-                finish(buffer.slice(0, newlineIdx));
-            }
-        };
-
-        const onEnd = () => finish(buffer);
-
-        process.stdin.on('data', onData);
-        process.stdin.once('end', onEnd);
-        process.stdin.once('close', onEnd);
-        process.stdin.once('error', onEnd);
-    });
+    };
 }
 
 async function resolvePairingPhoneNumber() {
-    // 1) Already typed in this run (reconnect during pairing) -> never ask twice.
+    // 1) Already provided in this run (reconnect during pairing) -> never ask twice.
     if (pendingPairingNumber) return pendingPairingNumber;
 
-    // 2) Provided through panel environment variables.
-    const envNumber = sanitizePhoneNumber(
+    const accept = (digits, code, source) => {
+        pendingPairingNumber = digits;
+        if (code) chosenPairingCode = code;
+        saveSessionOwner(digits);
+        RAW_INDEX_CONSOLE.log(chalk.green(
+            `[PAIRING] Accepted +${digits} (${source})${code ? ` with code ${code}` : ''}. Requesting pairing code...`
+        ));
+        return digits;
+    };
+
+    // 2) Panel environment variables.
+    const envParsed = parsePairingInput(
         process.env.PAIRING_NUMBER || process.env.PHONE_NUMBER || process.env.BOT_NUMBER || ''
     );
-    if (isValidInternationalNumber(envNumber)) {
-        pendingPairingNumber = envNumber;
-        saveSessionOwner(envNumber);
-        RAW_INDEX_CONSOLE.log(chalk.green(`[PAIRING] Using env number: +${envNumber}`));
-        return envNumber;
+    if (isValidInternationalNumber(envParsed.digits)) {
+        return accept(envParsed.digits, envParsed.code, 'env');
     }
 
-    // 3) Ask in the console.
-    RAW_INDEX_CONSOLE.log(chalk.cyanBright('\n[PAIRING] No linked WhatsApp session found. Type your number in the console box and press Enter.'));
-    let emptyAttempts = 0;
-    while (true) {
-        const answer = await promptPanelInput(
-            chalk.greenBright('📲 Enter WhatsApp number to link (country code, no + or spaces, e.g. 260769563483): ')
-        );
-        const cleaned = sanitizePhoneNumber(answer);
+    // 3) Console typing OR pairing_number.txt, whichever comes first.
+    RAW_INDEX_CONSOLE.log(chalk.cyanBright(
+        '\n[PAIRING] No linked WhatsApp session found.\n' +
+        '  Option A: type your number in the console (country code, no +), e.g. 260769563483\n' +
+        '            Optional custom code: 260769563483 ANICADE1\n' +
+        '  Option B: put the number in a file named pairing_number.txt in the bot folder\n' +
+        '  Option C: set PAIRING_NUMBER in the Startup/Env variables'
+    ));
+    RAW_INDEX_CONSOLE.log(chalk.greenBright('📲 Waiting for WhatsApp number...'));
 
-        if (!cleaned) {
-            emptyAttempts += 1;
-            if (emptyAttempts >= 5) {
-                RAW_INDEX_CONSOLE.log(
-                    chalk.yellow(
-                        'No console input received. Set PAIRING_NUMBER in Katabump Startup/Env variables, or run with --qr.'
-                    )
-                );
-                await delay(10000);
-                emptyAttempts = 0;
-            } else {
-                await delay(1000);
+    const queue = createConsoleLineQueue();
+    let warnedClosed = false;
+    try {
+        while (true) {
+            const fileParsed = readPairingFile();
+            if (fileParsed) {
+                try { fs.unlinkSync(PAIRING_FILE); } catch (_) {}
+                if (isValidInternationalNumber(fileParsed.digits)) {
+                    return accept(fileParsed.digits, fileParsed.code, 'pairing_number.txt');
+                }
+                RAW_INDEX_CONSOLE.log(chalk.red('pairing_number.txt did not contain a valid number (10-15 digits with country code).'));
             }
-            continue;
-        }
 
-        if (isValidInternationalNumber(cleaned)) {
-            pendingPairingNumber = cleaned;
-            saveSessionOwner(cleaned);
-            RAW_INDEX_CONSOLE.log(chalk.green(`[PAIRING] Accepted +${cleaned}. Requesting pairing code...`));
-            return cleaned;
-        }
+            while (queue.lines.length) {
+                const parsed = parsePairingInput(queue.lines.shift());
+                if (isValidInternationalNumber(parsed.digits)) {
+                    return accept(parsed.digits, parsed.code, 'console');
+                }
+                RAW_INDEX_CONSOLE.log(chalk.red('Invalid phone number. Enter 10-15 digits with country code (no + or spaces).'));
+            }
 
-        RAW_INDEX_CONSOLE.log(
-            chalk.red('Invalid phone number. Enter 10-15 digits with country code (no + or spaces).')
-        );
+            if (queue.isEnded() && !warnedClosed) {
+                warnedClosed = true;
+                RAW_INDEX_CONSOLE.log(chalk.yellow(
+                    '[PAIRING] This panel is not passing console input to the bot (stdin closed). ' +
+                    'Use Option B (pairing_number.txt) or Option C (PAIRING_NUMBER) instead - still waiting...'
+                ));
+            }
+            await delay(1500);
+        }
+    } finally {
+        queue.dispose();
     }
 }
+
 
 function withTimeout(promise, ms, label) {
     return new Promise((resolve, reject) => {
@@ -479,16 +521,21 @@ function withTimeout(promise, ms, label) {
 }
 
 async function requestPairingCodeSafe(sock, phoneDigits) {
-    if (CUSTOM_PAIRING_CODE) {
+    const candidates = chosenPairingCode ? [chosenPairingCode] : CUSTOM_PAIRING_CODES;
+    for (const custom of candidates) {
         try {
-            return await withTimeout(
-                sock.requestPairingCode(phoneDigits, CUSTOM_PAIRING_CODE),
+            const code = await withTimeout(
+                sock.requestPairingCode(phoneDigits, custom),
                 15000,
-                'custom requestPairingCode'
+                `custom requestPairingCode (${custom})`
             );
-        } catch (_) {
-            // Standard Baileys builds reject custom pairing strings; fall back to server-issued code.
+            if (code) return code;
+        } catch (err) {
+            RAW_INDEX_CONSOLE.warn(`[PAIRING] Custom code ${custom} failed: ${err?.message || err}`);
         }
+    }
+    if (candidates.length) {
+        RAW_INDEX_CONSOLE.warn('[PAIRING] Custom codes not accepted; using a WhatsApp-issued code instead.');
     }
     return await withTimeout(
         sock.requestPairingCode(phoneDigits),
