@@ -74,6 +74,22 @@ function participantMatchesAnyCandidate(p, candidates) {
     return false;
 }
 
+async function isBotAdminInGroup(sock, chatId, meta = null) {
+    if (!sock || !chatId || !String(chatId).endsWith('@g.us')) return false;
+    const botCandidates = [sock?.user?.id, sock?.user?.lid]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+    if (!botCandidates.length) return false;
+
+    try {
+        const groupMeta = meta || (await getGroupMeta(sock, chatId));
+        const participants = Array.isArray(groupMeta?.participants) ? groupMeta.participants : [];
+        return participants.some((p) => isAdmRole(p) && participantMatchesAnyCandidate(p, botCandidates));
+    } catch (_) {
+        return false;
+    }
+}
+
 async function checkIsGroupAdmin(sock, chatId, message, gc = null) {
     if (gc?.isAdmin || gc?.isCreator) return true;
     if (!String(chatId || '').endsWith('@g.us')) return false;
@@ -299,6 +315,8 @@ async function runGuards(sock, message) {
         await afkHook(sock, chatId, message);
 
         const gc = await getGroupContext(sock, chatId, message);
+        if (!gc.isBotAdmin) return false;
+
         const isAdm = await checkIsGroupAdmin(sock, chatId, message, gc);
         const privileged = await isPrivilegedSender(sock, chatId, message);
         if (isAdm || privileged) return false;
@@ -338,14 +356,12 @@ async function runGuards(sock, message) {
             if (sig && (flaggedUntil > now || matchingItems.length >= threshold)) {
                 spamFlaggedMap.set(flagKey, now + 30_000);
                 extraDeleteKeys = matchingItems.map((item) => item.key);
-                // Remove deleted matching items from cache so we don't re-queue them endlessly
                 spamMap.set(k, history.filter((item) => item.sig !== sig));
                 violation = {
                     action: g.antispam.action || 'delete',
                     reason: `Repeated/similar spam (${matchingItems.length || threshold}+ messages) removed.`
                 };
             } else {
-                // Burst flood fallback (e.g. different messages sent very fast)
                 const burstWin = (g.antispam.seconds || 8) * 1000;
                 const recentCount = history.filter((item) => now - item.time < burstWin).length;
                 if (recentCount > (g.antispam.max || 6)) {
@@ -365,7 +381,6 @@ async function runGuards(sock, message) {
         }
 
         if (!violation) return false;
-        if (!gc.isBotAdmin) return false;
 
         if (violation.action === 'silent') {
             await deleteMessageKeys(sock, chatId, [message.key]);
@@ -387,6 +402,8 @@ async function onParticipantsUpdate(sock, update) {
         if (action !== 'add' || !g?.antifake?.on) return;
 
         const meta = await getGroupMeta(sock, chatId, true);
+        if (!(await isBotAdminInGroup(sock, chatId, meta))) return;
+
         const allowed = g.antifake.prefixes || [];
         const remove = [];
         for (const raw of participants || []) {
@@ -429,6 +446,7 @@ function initSchedulers(sock) {
                 let failure;
                 for (const activeSock of sockets.values()) {
                     try {
+                        if (!(await isBotAdminInGroup(activeSock, s.chatId))) continue;
                         await activeSock.groupSettingUpdate(s.chatId, s.action === 'lock' ? 'announcement' : 'not_announcement');
                         await activeSock.sendMessage(s.chatId, {
                             text: s.action === 'lock' ? '🔒 Group locked. Only admins can send messages.' : '🔓 Group unlocked. Everyone can send messages.'
