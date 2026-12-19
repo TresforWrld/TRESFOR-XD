@@ -979,7 +979,7 @@ async function handleLinkSpamBurst(sock, chatId, batch, isGroupAdminExceptionFn,
             const tag = mentionJid ? `@${bareId(mentionJid)}` : '@User';
 
             try {
-                const removeJid = resolveMentionJid(entry.sender);
+                const removeJid = mentionJid || resolveMentionJid(entry.sender);
                 if (removeJid && typeof sock.groupParticipantsUpdate === 'function') {
                     await sock.groupParticipantsUpdate(chatId, [removeJid], 'remove');
                     rec.timestamps = [];
@@ -1362,7 +1362,14 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 const st = await isAdmin(sock, first.key.remoteJid, sender).catch(() => ({}));
                 return Boolean(st?.isSenderAdmin);
             },
-            async () => await isAdmin(sock, first.key.remoteJid, sock?.user?.id || '').catch(() => ({ isBotAdmin: false }))
+            async () => {
+                const botIds = [sock?.user?.id, sock?.user?.lid].filter(Boolean);
+                for (const id of botIds) {
+                    const st = await isAdmin(sock, first.key.remoteJid, id).catch(() => ({}));
+                    if (st?.isBotAdmin) return { isBotAdmin: true };
+                }
+                return { isBotAdmin: false };
+            }
         ).catch(() => {});
     }
 
