@@ -51,6 +51,10 @@ let isReconnecting = false;
 let pairingRequested = false;
 
 const SESSION_OWNER_FILE = path.join(process.cwd(), 'session', 'owner.json');
+const CUSTOM_PAIRING_CODE = String(process.env.PAIRING_CODE_CUSTOM || 'TRESFORX')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
 const CONSOLE_DEMARCATION = '┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷';
 
 function getBrandTitle() {
@@ -405,7 +409,6 @@ function promptPanelInput(promptText) {
 }
 
 async function resolvePairingPhoneNumber() {
-    // 1. Optional panel environment variable (no file editing required)
     const envNumber = sanitizePhoneNumber(
         process.env.PAIRING_NUMBER || process.env.PHONE_NUMBER || process.env.BOT_NUMBER || ''
     );
@@ -415,7 +418,6 @@ async function resolvePairingPhoneNumber() {
         return envNumber;
     }
 
-    // 2. Wait briefly for KataBump's console pipe to settle before prompting
     await waitForReadableStdin(2000);
 
     let emptyAttempts = 0;
@@ -453,6 +455,17 @@ async function resolvePairingPhoneNumber() {
             chalk.red('Invalid phone number. Enter 10-15 digits with country code (no + or spaces).')
         );
     }
+}
+
+async function requestPairingCodeSafe(sock, phoneDigits) {
+    if (CUSTOM_PAIRING_CODE) {
+        try {
+            return await sock.requestPairingCode(phoneDigits, CUSTOM_PAIRING_CODE);
+        } catch (_) {
+            // Standard Baileys builds reject custom pairing strings; fall back to server-issued code.
+        }
+    }
+    return await sock.requestPairingCode(phoneDigits);
 }
 
 let owner = [];
@@ -698,24 +711,38 @@ async function startXeonBotInc() {
 
         sock.serializeM = (m) => smsg(sock, m, store);
 
-        if (shouldPairByPhone && targetPairingNumber && !pairingRequested) {
+        const requestCodeWithRetry = async (attempt = 1) => {
+            if (!shouldPairByPhone || !targetPairingNumber || pairingRequested) return;
             pairingRequested = true;
-            setTimeout(async () => {
-                try {
-                    let code = await sock.requestPairingCode(targetPairingNumber);
-                    code = code?.match(/.{1,4}/g)?.join('-') || code;
-                    console.log(chalk.black(chalk.bgGreen('Your Pairing Code : ')), chalk.black(chalk.white(code)));
-                    console.log(
-                        chalk.yellow(
-                            `\nLinking number : +${targetPairingNumber}\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device" -> "Link with phone number"\n4. Enter the code shown above`
-                        )
-                    );
-                } catch (error) {
-                    pairingRequested = false;
-                    console.error('[PAIRING] Error requesting pairing code:', error?.stack || error?.message || error);
-                    console.log(chalk.red('Failed to get pairing code. Check the number and restart.'));
+            await delay(3000);
+            try {
+                let code = await requestPairingCodeSafe(sock, targetPairingNumber);
+                code = code?.match(/.{1,4}/g)?.join('-') || code;
+                RAW_INDEX_CONSOLE.log(
+                    chalk.black(chalk.bgGreen(' Your Pairing Code : ')),
+                    chalk.black(chalk.bgWhite(` ${code} `))
+                );
+                console.log(
+                    chalk.yellow(
+                        `\nLinking number : +${targetPairingNumber}\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device" -> "Link with phone number"\n4. Enter the code shown above`
+                    )
+                );
+            } catch (error) {
+                pairingRequested = false;
+                RAW_INDEX_CONSOLE.error(
+                    `[PAIRING] Attempt ${attempt} failed for +${targetPairingNumber}:`,
+                    error?.stack || error?.message || error
+                );
+                if (attempt < 3) {
+                    await delay(4000);
+                    return requestCodeWithRetry(attempt + 1);
                 }
-            }, 3000);
+                console.log(chalk.red('Failed to get pairing code. Check the number and restart.'));
+            }
+        };
+
+        if (shouldPairByPhone && targetPairingNumber) {
+            requestCodeWithRetry(1);
         }
 
         sock.ev.on('connection.update', async (update) => {
@@ -783,6 +810,7 @@ async function startXeonBotInc() {
             }
 
             if (connection === 'close') {
+                pairingRequested = false;
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
@@ -791,7 +819,6 @@ async function startXeonBotInc() {
                 );
 
                 if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
-                    pairingRequested = false;
                     try {
                         if (fs.existsSync('./session')) {
                             fs.rmSync('./session', { recursive: true, force: true });
