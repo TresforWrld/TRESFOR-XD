@@ -119,7 +119,7 @@ async function antiGroupMentionCommand(sock, chatId, message, args = [], context
     }
 }
 
-async function handleAntiGroupMention(sock, chatId, message, senderJid, isSenderAdmin = false, isBotAdmin = true) {
+async function handleAntiGroupMention(sock, chatId, message, senderJid, isSenderAdmin = false, isBotAdmin = false) {
     try {
         if (!sock || !chatId?.endsWith('@g.us') || !message?.key || message.key.fromMe) return false;
         if (isSenderAdmin || !isBotAdmin) return false;
@@ -147,10 +147,12 @@ async function handleAntiGroupMention(sock, chatId, message, senderJid, isSender
 
         await sock.sendMessage(chatId, { delete: message.key });
 
-        const targetJid = senderJid || message.key.participant || chatId;
+        const targetJid = senderJid || message.key.participant || '';
+        const canKickTarget = targetJid && targetJid !== chatId && targetJid.includes('@');
         const num = extractDigits(targetJid) || 'user';
 
-        if (cfg.mode === 'kick' && targetJid.endsWith('@s.whatsapp.net')) {
+        if (cfg.mode === 'kick' && canKickTarget) {
+            await sock.groupParticipantsUpdate(chatId, [targetJid], 'remove');
             await sock.sendMessage(chatId, {
                 text: formatCard('🚫 𝐆𝐑𝐎𝐔𝐏 𝐌𝐄𝐍𝐓𝐈𝐎𝐍 𝐁𝐋𝐎𝐂𝐊𝐄𝐃', [
                     `User   : @${num}`,
@@ -158,14 +160,13 @@ async function handleAntiGroupMention(sock, chatId, message, senderJid, isSender
                 ], { includeFooterEmoji: false }),
                 mentions: [targetJid]
             });
-            await sock.groupParticipantsUpdate(chatId, [targetJid], 'remove');
         } else if (WARN_ON_DELETE) {
             await sock.sendMessage(chatId, {
                 text: formatCard('⚠️ 𝐆𝐑𝐎𝐔𝐏 𝐌𝐄𝐍𝐓𝐈𝐎𝐍 𝐁𝐋𝐎𝐂𝐊𝐄𝐃', [
                     `User   : @${num}`,
                     'Reason : Group mentions are disabled'
                 ], { includeFooterEmoji: false }),
-                mentions: [targetJid]
+                mentions: canKickTarget ? [targetJid] : []
             });
         }
 
