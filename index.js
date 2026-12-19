@@ -48,7 +48,9 @@ const { sendUpdateNotice, startAutoUpdate, hasPendingUpdateNotice } = require('.
 
 let miniSessionsRestored = false;
 let isReconnecting = false;
+let pairingRequested = false;
 
+const SESSION_OWNER_FILE = path.join(process.cwd(), 'session', 'owner.json');
 const CONSOLE_DEMARCATION = '┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷';
 
 function getBrandTitle() {
@@ -306,30 +308,112 @@ const ramMonitorTimer = setInterval(() => {
 }, 25_000);
 if (typeof ramMonitorTimer.unref === 'function') ramMonitorTimer.unref();
 
-const phoneNumber = settings.phoneNumber || '260769563483';
+function sanitizePhoneNumber(raw) {
+    return String(raw || '').replace(/[^0-9]/g, '');
+}
+
+function isValidInternationalNumber(digits) {
+    if (!digits || digits.length < 10 || digits.length > 15) return false;
+    try {
+        const pn = PhoneNumber('+' + digits);
+        return Boolean(pn?.isValid?.());
+    } catch (_) {
+        return false;
+    }
+}
+
+function readSavedSessionOwner() {
+    try {
+        if (!fs.existsSync(SESSION_OWNER_FILE)) return '';
+        const parsed = JSON.parse(fs.readFileSync(SESSION_OWNER_FILE, 'utf8'));
+        const digits = sanitizePhoneNumber(parsed?.ownerNumber || parsed?.phoneNumber || '');
+        return isValidInternationalNumber(digits) ? digits : '';
+    } catch (_) {
+        return '';
+    }
+}
+
+function saveSessionOwner(digits) {
+    try {
+        fs.mkdirSync(path.dirname(SESSION_OWNER_FILE), { recursive: true });
+        fs.writeFileSync(
+            SESSION_OWNER_FILE,
+            JSON.stringify({ ownerNumber: digits, updatedAt: new Date().toISOString() }, null, 2)
+        );
+    } catch (err) {
+        console.warn('[PAIRING] Could not save session owner:', err?.message || err);
+    }
+}
+
+function promptPanelInput(promptText) {
+    return new Promise((resolve, reject) => {
+        if (!process.stdin || process.stdin.destroyed) {
+            reject(new Error('Panel stdin is unavailable for interactive pairing input.'));
+            return;
+        }
+        const rl = readline.createInterface({
+            input: process.stdin,
+            output: process.stdout
+        });
+        const onClose = () => {
+            reject(new Error('Console input closed before a phone number was submitted.'));
+        };
+        rl.once('close', onClose);
+        rl.question(promptText, (answer) => {
+            rl.removeListener('close', onClose);
+            rl.close();
+            resolve(String(answer || '').trim());
+        });
+    });
+}
+
+async function resolvePairingPhoneNumber() {
+    // 1. Optional panel environment variable (no file editing required)
+    const envNumber = sanitizePhoneNumber(
+        process.env.PAIRING_NUMBER || process.env.PHONE_NUMBER || process.env.BOT_NUMBER || ''
+    );
+    if (isValidInternationalNumber(envNumber)) {
+        saveSessionOwner(envNumber);
+        return envNumber;
+    }
+
+    // 2. Always ask the user on the panel console for a fresh, guaranteed link
+    while (true) {
+        const answer = await promptPanelInput(
+            chalk.bgBlack(
+                chalk.greenBright(
+                    '\nEnter WhatsApp number to link (with country code, e.g. 260769563483): '
+                )
+            )
+        );
+        const cleaned = sanitizePhoneNumber(answer);
+        if (isValidInternationalNumber(cleaned)) {
+            saveSessionOwner(cleaned);
+            return cleaned;
+        }
+        console.log(
+            chalk.red('Invalid phone number. Enter full digits with country code (no + or spaces).')
+        );
+    }
+}
+
 let owner = [];
 try {
     owner = JSON.parse(fs.readFileSync('./data/owner.json', 'utf8'));
 } catch (_) {
-    owner = settings.ownerNumber ? [settings.ownerNumber] : [];
+    owner = settings.ownerNumber ? [sanitizePhoneNumber(settings.ownerNumber)] : [];
+}
+
+const savedOwner = readSavedSessionOwner();
+if (savedOwner && !owner.includes(savedOwner)) {
+    owner = [savedOwner, ...owner.filter(Boolean)];
 }
 
 global.botname = settings.botName || 'TRESFOR-XD';
 global.themeemoji = settings.themeEmoji || '•';
 
-const pairingCode = Boolean(phoneNumber) || process.argv.includes('--pairing-code');
 const useMobile = process.argv.includes('--mobile');
-
-const rl = process.stdin.isTTY
-    ? readline.createInterface({ input: process.stdin, output: process.stdout })
-    : null;
-
-const question = (promptText) => {
-    if (rl) {
-        return new Promise((resolve) => rl.question(promptText, resolve));
-    }
-    return Promise.resolve(settings.ownerNumber || phoneNumber);
-};
+const useQrMode = process.argv.includes('--qr');
 
 function decorateMiniSocket(miniSock, mainSock) {
     if (!miniSock) return;
@@ -438,12 +522,23 @@ async function startXeonBotInc() {
 
         const { version } = await fetchLatestBaileysVersion();
         const { state, saveCreds } = await useMultiFileAuthState('./session');
+        const isRegistered = Boolean(state?.creds?.registered);
+        const shouldPairByPhone = !isRegistered && !useQrMode;
         const msgRetryCounterCache = new NodeCache({ stdTTL: 300, checkperiod: 120 });
+
+        let targetPairingNumber = '';
+        if (shouldPairByPhone) {
+            if (useMobile) {
+                throw new Error('Cannot use pairing code with mobile api');
+            }
+            targetPairingNumber = await resolvePairingPhoneNumber();
+            owner = [targetPairingNumber, ...owner.filter((n) => n && n !== targetPairingNumber)];
+        }
 
         const sock = makeWASocket({
             version,
             logger: pino({ level: 'silent' }),
-            printQRInTerminal: !pairingCode,
+            printQRInTerminal: useQrMode && !isRegistered,
             browser: ['Ubuntu', 'Chrome', '20.0.04'],
             auth: {
                 creds: state.creds,
@@ -545,44 +640,22 @@ async function startXeonBotInc() {
 
         sock.serializeM = (m) => smsg(sock, m, store);
 
-        if (pairingCode && !sock.authState.creds.registered) {
-            if (useMobile) {
-                throw new Error('Cannot use pairing code with mobile api');
-            }
-
-            let targetNumber = phoneNumber;
-            if (!targetNumber) {
-                targetNumber = await question(
-                    chalk.bgBlack(
-                        chalk.greenBright(
-                            'Please type your WhatsApp number\nFormat: 260769563483 (without + or spaces) : '
-                        )
-                    )
-                );
-            }
-
-            targetNumber = String(targetNumber || '').replace(/[^0-9]/g, '');
-            const pn = PhoneNumber('+' + targetNumber);
-            if (!pn.isValid()) {
-                console.log(
-                    chalk.red('Invalid phone number. Please enter your full international number without + or spaces.')
-                );
-                process.exit(1);
-            }
-
+        if (shouldPairByPhone && targetPairingNumber && !pairingRequested) {
+            pairingRequested = true;
             setTimeout(async () => {
                 try {
-                    let code = await sock.requestPairingCode(targetNumber);
+                    let code = await sock.requestPairingCode(targetPairingNumber);
                     code = code?.match(/.{1,4}/g)?.join('-') || code;
                     console.log(chalk.black(chalk.bgGreen('Your Pairing Code : ')), chalk.black(chalk.white(code)));
                     console.log(
                         chalk.yellow(
-                            '\nPlease enter this code in your WhatsApp app:\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device"\n4. Enter the code shown above'
+                            `\nLinking number : +${targetPairingNumber}\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device" -> "Link with phone number"\n4. Enter the code shown above`
                         )
                     );
                 } catch (error) {
+                    pairingRequested = false;
                     console.error('[PAIRING] Error requesting pairing code:', error?.message || error);
-                    console.log(chalk.red('Failed to get pairing code. Please check your phone number and try again.'));
+                    console.log(chalk.red('Failed to get pairing code. Check the number and restart.'));
                 }
             }, 3000);
         }
@@ -600,6 +673,7 @@ async function startXeonBotInc() {
 
             if (connection === 'open') {
                 isReconnecting = false;
+                pairingRequested = false;
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
 
                 const updatedRestart = hasPendingUpdateNotice();
@@ -608,8 +682,8 @@ async function startXeonBotInc() {
                 });
 
                 try {
-                    const ownerDigits = String(settings.ownerNumber || '').replace(/\D/g, '');
-                    if (ownerDigits) startAutoUpdate(sock, `${ownerDigits}@s.whatsapp.net`);
+                    const activeOwner = readSavedSessionOwner() || sanitizePhoneNumber(settings.ownerNumber || '');
+                    if (activeOwner) startAutoUpdate(sock, `${activeOwner}@s.whatsapp.net`);
                 } catch (err) {
                     console.error('[UPDATE] auto check failed to start:', err?.message || err);
                 }
@@ -659,6 +733,7 @@ async function startXeonBotInc() {
                 );
 
                 if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
+                    pairingRequested = false;
                     try {
                         if (fs.existsSync('./session')) {
                             fs.rmSync('./session', { recursive: true, force: true });
@@ -767,5 +842,5 @@ process.on('uncaughtException', (err) => {
 });
 
 process.on('unhandledRejection', (err) => {
-    console.error('[UNHANDLED REJECTION]:', err);
+    console.error('[UNCAUGHT REJECTION]:', err);
 });
