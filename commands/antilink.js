@@ -178,6 +178,26 @@ async function getCachedGroupParticipants(sock, chatId) {
     }
 }
 
+async function isBotGroupAdmin(sock, chatId) {
+    if (!sock || !chatId || !String(chatId).endsWith('@g.us')) return false;
+
+    const botIds = [sock?.user?.id, sock?.user?.lid]
+        .map(extractBareId)
+        .filter(Boolean);
+    if (!botIds.length) return false;
+
+    const participants = await getCachedGroupParticipants(sock, chatId);
+    for (const p of participants) {
+        if (!p?.admin) continue; // 'admin' or 'superadmin'
+        const ids = [p?.id, p?.jid, p?.lid, p?.phoneNumber, p?.phone_number]
+            .map(extractBareId)
+            .filter(Boolean);
+        if (ids.some((id) => botIds.includes(id))) return true;
+    }
+
+    return false;
+}
+
 async function isGroupAdminSender(sock, chatId, candidateJid, explicitAdmin = false, extraJids = [], message = null) {
     if (explicitAdmin) return true;
     if (isSudoOrOwner(sock, message, candidateJid, extraJids)) return true;
@@ -278,6 +298,12 @@ async function autoDeleteLink(sock, chatId, message, userMessage = '', senderId 
 
         // Status/group mentions belong to antigroupmention
         if (isGroupStatusMention(message)) return false;
+
+        // Silently ignore links in groups where the bot is not an admin
+        if (String(chatId).endsWith('@g.us')) {
+            const botIsAdmin = await isBotGroupAdmin(sock, chatId);
+            if (!botIsAdmin) return false;
+        }
 
         const allSenderJids = getSenderJids(message, senderId);
         const [first, ...others] = allSenderJids;
@@ -580,6 +606,12 @@ async function handleLinkDetection(sock, chatId, message, userMessage, senderId,
         // Group status mentions are handled by antigroupmention (no antilink warning)
         if (isGroupStatusMention(message)) return;
 
+        // Silently ignore links in groups where the bot is not an admin
+        if (String(chatId).endsWith('@g.us')) {
+            const botIsAdmin = await isBotGroupAdmin(sock, chatId);
+            if (!botIsAdmin) return;
+        }
+
         const senderJids = getSenderJids(message, senderId);
         const effectiveSender = normalizeJid(
             senderId || senderJids[0] || message?.key?.participant || message?.participant || ''
@@ -669,6 +701,7 @@ module.exports = {
     handleAntilinkCommand,
     handleLinkDetection,
     autoDeleteLink,
+    isBotGroupAdmin,
     isGroupAdminSender,
     isSudoOrOwner
 };
