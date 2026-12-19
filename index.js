@@ -345,25 +345,61 @@ function saveSessionOwner(digits) {
     }
 }
 
+async function waitForReadableStdin(timeoutMs = 15000) {
+    if (!process.stdin) return false;
+    if (process.stdin.readableEnded || process.stdin.destroyed) return false;
+    if (process.stdin.isTTY) return true;
+
+    return new Promise((resolve) => {
+        let done = false;
+        const finish = (ok) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            process.stdin.removeListener('readable', onReady);
+            process.stdin.removeListener('data', onReady);
+            resolve(ok);
+        };
+        const onReady = () => finish(true);
+        const timer = setTimeout(() => finish(true), timeoutMs);
+        process.stdin.once('readable', onReady);
+        process.stdin.once('data', onReady);
+    });
+}
+
 function promptPanelInput(promptText) {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
         if (!process.stdin || process.stdin.destroyed) {
-            reject(new Error('Panel stdin is unavailable for interactive pairing input.'));
+            resolve('');
             return;
         }
+
+        if (typeof process.stdin.resume === 'function') {
+            process.stdin.resume();
+        }
+
         const rl = readline.createInterface({
             input: process.stdin,
-            output: process.stdout
+            output: process.stdout,
+            terminal: Boolean(process.stdin.isTTY)
         });
-        const onClose = () => {
-            reject(new Error('Console input closed before a phone number was submitted.'));
+
+        let settled = false;
+        const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            try { rl.close(); } catch (_) {}
+            resolve(String(val || '').trim());
         };
-        rl.once('close', onClose);
-        rl.question(promptText, (answer) => {
-            rl.removeListener('close', onClose);
-            rl.close();
-            resolve(String(answer || '').trim());
-        });
+
+        rl.once('close', () => finish(''));
+        rl.once('SIGINT', () => finish(''));
+
+        try {
+            rl.question(promptText, (answer) => finish(answer));
+        } catch (_) {
+            finish('');
+        }
     });
 }
 
@@ -377,7 +413,10 @@ async function resolvePairingPhoneNumber() {
         return envNumber;
     }
 
-    // 2. Always ask the user on the panel console for a fresh, guaranteed link
+    // 2. Wait briefly for KataBump's console pipe to settle before prompting
+    await waitForReadableStdin(2000);
+
+    let emptyAttempts = 0;
     while (true) {
         const answer = await promptPanelInput(
             chalk.bgBlack(
@@ -391,6 +430,19 @@ async function resolvePairingPhoneNumber() {
             saveSessionOwner(cleaned);
             return cleaned;
         }
+
+        emptyAttempts += 1;
+        if (!cleaned && emptyAttempts >= 3) {
+            console.log(
+                chalk.yellow(
+                    'No console input received. Set PAIRING_NUMBER in KataBump Startup/Env variables, or run with --qr.'
+                )
+            );
+            await delay(10000);
+            emptyAttempts = 0;
+            continue;
+        }
+
         console.log(
             chalk.red('Invalid phone number. Enter full digits with country code (no + or spaces).')
         );
@@ -842,5 +894,5 @@ process.on('uncaughtException', (err) => {
 });
 
 process.on('unhandledRejection', (err) => {
-    console.error('[UNCAUGHT REJECTION]:', err);
+    console.error('[UNHANDLED REJECTION]:', err);
 });
