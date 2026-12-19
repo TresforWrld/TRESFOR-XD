@@ -316,10 +316,11 @@ function isValidInternationalNumber(digits) {
     if (!digits || digits.length < 10 || digits.length > 15) return false;
     try {
         const pn = PhoneNumber('+' + digits);
-        return Boolean(pn?.isValid?.());
-    } catch (_) {
-        return false;
-    }
+        if (!pn?.isValid?.()) {
+            console.warn(`[PAIRING] Strict number check flagged +${digits}; proceeding with digit validation.`);
+        }
+    } catch (_) {}
+    return true;
 }
 
 function readSavedSessionOwner() {
@@ -410,6 +411,7 @@ async function resolvePairingPhoneNumber() {
     );
     if (isValidInternationalNumber(envNumber)) {
         saveSessionOwner(envNumber);
+        console.log(chalk.green(`[PAIRING] Using env number: +${envNumber}`));
         return envNumber;
     }
 
@@ -426,25 +428,29 @@ async function resolvePairingPhoneNumber() {
             )
         );
         const cleaned = sanitizePhoneNumber(answer);
-        if (isValidInternationalNumber(cleaned)) {
-            saveSessionOwner(cleaned);
-            return cleaned;
-        }
 
-        emptyAttempts += 1;
-        if (!cleaned && emptyAttempts >= 3) {
-            console.log(
-                chalk.yellow(
-                    'No console input received. Set PAIRING_NUMBER in KataBump Startup/Env variables, or run with --qr.'
-                )
-            );
-            await delay(10000);
-            emptyAttempts = 0;
+        if (!cleaned) {
+            emptyAttempts += 1;
+            if (emptyAttempts >= 5) {
+                console.log(
+                    chalk.yellow(
+                        'No console input received. Set PAIRING_NUMBER in KataBump Startup/Env variables, or run with --qr.'
+                    )
+                );
+                await delay(10000);
+                emptyAttempts = 0;
+            }
             continue;
         }
 
+        if (isValidInternationalNumber(cleaned)) {
+            saveSessionOwner(cleaned);
+            console.log(chalk.green(`[PAIRING] Accepted +${cleaned}. Requesting pairing code...`));
+            return cleaned;
+        }
+
         console.log(
-            chalk.red('Invalid phone number. Enter full digits with country code (no + or spaces).')
+            chalk.red('Invalid phone number. Enter 10-15 digits with country code (no + or spaces).')
         );
     }
 }
@@ -706,7 +712,7 @@ async function startXeonBotInc() {
                     );
                 } catch (error) {
                     pairingRequested = false;
-                    console.error('[PAIRING] Error requesting pairing code:', error?.message || error);
+                    console.error('[PAIRING] Error requesting pairing code:', error?.stack || error?.message || error);
                     console.log(chalk.red('Failed to get pairing code. Check the number and restart.'));
                 }
             }, 3000);
