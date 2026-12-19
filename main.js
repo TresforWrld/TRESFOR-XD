@@ -518,7 +518,6 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
 
         if (content && typeof content === 'object' && !content.react && !content.delete) {
             const activeMeta = { ...(sock.__tresforStyleMeta || {}) };
-            // Prevent stale senderJid from leaking across chats or DMs
             delete activeMeta.senderJid;
             delete activeMeta.senderTag;
             delete activeMeta.userDisplay;
@@ -539,7 +538,6 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                 : {};
             delete existingCtx.mentionedJid;
 
-            // Only preserve explicit mentions in groups; never attach implicit/leaked mentions in DMs
             const explicitMentions = !isNewsletterTarget && !isPrivateChat && Array.isArray(updated.mentions)
                 ? [...new Set(updated.mentions.filter(Boolean))]
                 : [];
@@ -1008,6 +1006,7 @@ async function handleLinkSpamBurst(sock, chatId, batch, isGroupAdminExceptionFn,
 
 async function handleAntiChannelForward(sock, chatId, message, senderId, isSenderAdmin, isBotAdmin) {
     if (!chatId?.endsWith('@g.us') || !message?.key || message.key.fromMe) return false;
+    if (!isBotAdmin) return false;
     if (isSenderAdmin) return false;
     if (!isAlwaysOnAntiChannelForwardEnabled(chatId)) return false;
     if (!isForwardedFromChannel(message)) return false;
@@ -1021,7 +1020,7 @@ async function handleAntiChannelForward(sock, chatId, message, senderId, isSende
     await sock.sendMessage(chatId, {
         text: formatCard('ANTI-CHANNEL FORWARD', [
             `${tag}, forwarding channel messages is blocked by default in this group.`,
-            isBotAdmin ? 'Message removed.' : 'Grant bot admin to auto-delete forwarded channel posts.'
+            'Message removed.'
         ], { info: TRESFOR_BOT_INFO }),
         ...(mentionJid ? { mentions: [mentionJid] } : {})
     });
@@ -1296,7 +1295,6 @@ function extractCommandText(message) {
 function syncSocketStyleMeta(sock, commandName = '', modeLabel = null) {
     enforceBotIdentity();
     const activeMode = modeLabel || (readBotAccessMode().isPublic ? 'Public' : 'Private');
-    // Do NOT store senderJid/senderTag on sock so mentions never leak across chats
     attachGlobalNewsletterToSocket(sock, {
         prefix: settings.prefix || '.',
         mode: activeMode,
@@ -1364,7 +1362,7 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 const st = await isAdmin(sock, first.key.remoteJid, sender).catch(() => ({}));
                 return Boolean(st?.isSenderAdmin);
             },
-            async () => await isAdmin(sock, first.key.remoteJid, sock?.user?.id || '').catch(() => ({ isBotAdmin: true }))
+            async () => await isAdmin(sock, first.key.remoteJid, sock?.user?.id || '').catch(() => ({ isBotAdmin: false }))
         ).catch(() => {});
     }
 
@@ -1608,7 +1606,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         }
 
         const { isPublic } = readBotAccessMode();
-        const isOwnerOrSudoCheck = Boolean(message.key.fromMe || senderIsOwnerOrSudo);
+        const isOwnerOrSudoCheck = Boolean(message.key.fromMe || senderIsOwnerOrSudo || senderIsSudo);
 
         try {
             if (isBanned(senderId) && !userMessage.startsWith('.unban')) {
@@ -1745,7 +1743,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 } catch (_) {}
 
                 try {
-                    if (isAlwaysOnAntilinkEnabled(chatId)) {
+                    if (isAlwaysOnAntilinkEnabled(chatId) && guardAdminStatus.isBotAdmin) {
                         await handleLinkDetection(
                             sock,
                             chatId,
@@ -1816,7 +1814,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             isSenderAdmin = adminStatus.isSenderAdmin;
             isBotAdmin = adminStatus.isBotAdmin;
 
-            if (!isBotAdmin) {
+            const isAntilinkCmd = userMessage.startsWith('.antilink');
+            if (!isBotAdmin && !isAntilinkCmd) {
                 await sock.sendMessage(chatId, {
                     text: formatError('ADMIN REQUIRED', 'Please make the bot an admin to use admin commands.', { info: TRESFOR_BOT_INFO }),
                     ...channelInfo
@@ -2293,7 +2292,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 commandExecuted = true;
                 break;
             }
-            case userMessage.startsWith('.antilink'):
+            case userMessage.startsWith('.antilink'): {
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
                         text: formatError('GROUP ONLY', 'This command can only be used in groups.', { info: TRESFOR_BOT_INFO }),
@@ -2301,9 +2300,16 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     }, { quoted: message });
                     return;
                 }
-                if (!isBotAdmin) {
+                const alAdminStatus = await getCachedGroupAdminStatus();
+                const canManageAntilink = Boolean(
+                    message.key.fromMe ||
+                    senderIsOwnerOrSudo ||
+                    senderIsSudo ||
+                    alAdminStatus.isSenderAdmin
+                );
+                if (!canManageAntilink) {
                     await sock.sendMessage(chatId, {
-                        text: formatError('ADMIN REQUIRED', 'Please make the bot an admin first.', { info: TRESFOR_BOT_INFO }),
+                        text: formatError('ADMIN ONLY', 'Only group admins, sudo, or the bot owner can change antilink.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     }, { quoted: message });
                     return;
@@ -2313,9 +2319,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 } else if (/\b(on|enable)\b/i.test(userMessage)) {
                     writeAlwaysOnOverride(chatId, { antilink: true });
                 }
-                await handleAntilinkCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message);
+                await handleAntilinkCommand(sock, chatId, userMessage, senderId, alAdminStatus.isSenderAdmin, message);
                 commandExecuted = true;
                 break;
+            }
             case userMessage.startsWith('.antitag'):
                 if (!isGroup) {
                     await sock.sendMessage(chatId, {
