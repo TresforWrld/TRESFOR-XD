@@ -414,7 +414,7 @@ async function resolvePairingPhoneNumber() {
     );
     if (isValidInternationalNumber(envNumber)) {
         saveSessionOwner(envNumber);
-        console.log(chalk.green(`[PAIRING] Using env number: +${envNumber}`));
+        RAW_INDEX_CONSOLE.log(chalk.green(`[PAIRING] Using env number: +${envNumber}`));
         return envNumber;
     }
 
@@ -434,7 +434,7 @@ async function resolvePairingPhoneNumber() {
         if (!cleaned) {
             emptyAttempts += 1;
             if (emptyAttempts >= 5) {
-                console.log(
+                RAW_INDEX_CONSOLE.log(
                     chalk.yellow(
                         'No console input received. Set PAIRING_NUMBER in KataBump Startup/Env variables, or run with --qr.'
                     )
@@ -447,25 +447,43 @@ async function resolvePairingPhoneNumber() {
 
         if (isValidInternationalNumber(cleaned)) {
             saveSessionOwner(cleaned);
-            console.log(chalk.green(`[PAIRING] Accepted +${cleaned}. Requesting pairing code...`));
+            RAW_INDEX_CONSOLE.log(chalk.green(`[PAIRING] Accepted +${cleaned}. Requesting pairing code...`));
             return cleaned;
         }
 
-        console.log(
+        RAW_INDEX_CONSOLE.log(
             chalk.red('Invalid phone number. Enter 10-15 digits with country code (no + or spaces).')
         );
     }
 }
 
+function withTimeout(promise, ms, label) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+        promise.then(
+            (val) => { clearTimeout(timer); resolve(val); },
+            (err) => { clearTimeout(timer); reject(err); }
+        );
+    });
+}
+
 async function requestPairingCodeSafe(sock, phoneDigits) {
     if (CUSTOM_PAIRING_CODE) {
         try {
-            return await sock.requestPairingCode(phoneDigits, CUSTOM_PAIRING_CODE);
+            return await withTimeout(
+                sock.requestPairingCode(phoneDigits, CUSTOM_PAIRING_CODE),
+                15000,
+                'custom requestPairingCode'
+            );
         } catch (_) {
             // Standard Baileys builds reject custom pairing strings; fall back to server-issued code.
         }
     }
-    return await sock.requestPairingCode(phoneDigits);
+    return await withTimeout(
+        sock.requestPairingCode(phoneDigits),
+        15000,
+        'requestPairingCode'
+    );
 }
 
 let owner = [];
@@ -606,6 +624,11 @@ async function startXeonBotInc() {
             owner = [targetPairingNumber, ...owner.filter((n) => n && n !== targetPairingNumber)];
         }
 
+        let resolveSocketConnecting;
+        const socketConnectingPromise = new Promise((resolve) => {
+            resolveSocketConnecting = resolve;
+        });
+
         const sock = makeWASocket({
             version,
             logger: pino({ level: 'silent' }),
@@ -714,17 +737,21 @@ async function startXeonBotInc() {
         const requestCodeWithRetry = async (attempt = 1) => {
             if (!shouldPairByPhone || !targetPairingNumber || pairingRequested) return;
             pairingRequested = true;
-            await delay(3000);
+
+            await Promise.race([socketConnectingPromise, delay(12000)]);
+            await delay(1500);
+
+            RAW_INDEX_CONSOLE.log(chalk.cyan(`[PAIRING] Attempt ${attempt}: requesting code for +${targetPairingNumber}...`));
             try {
                 let code = await requestPairingCodeSafe(sock, targetPairingNumber);
-                code = code?.match(/.{1,4}/g)?.join('-') || code;
+                code = String(code || '').match(/.{1,4}/g)?.join('-') || code;
                 RAW_INDEX_CONSOLE.log(
                     chalk.black(chalk.bgGreen(' Your Pairing Code : ')),
                     chalk.black(chalk.bgWhite(` ${code} `))
                 );
-                console.log(
+                RAW_INDEX_CONSOLE.log(
                     chalk.yellow(
-                        `\nLinking number : +${targetPairingNumber}\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device" -> "Link with phone number"\n4. Enter the code shown above`
+                        `Linking +${targetPairingNumber}: WhatsApp -> Settings -> Linked Devices -> Link with phone number`
                     )
                 );
             } catch (error) {
@@ -737,7 +764,7 @@ async function startXeonBotInc() {
                     await delay(4000);
                     return requestCodeWithRetry(attempt + 1);
                 }
-                console.log(chalk.red('Failed to get pairing code. Check the number and restart.'));
+                RAW_INDEX_CONSOLE.log(chalk.red('Failed to get pairing code. Check the number or run with --qr.'));
             }
         };
 
@@ -753,10 +780,12 @@ async function startXeonBotInc() {
             }
 
             if (connection === 'connecting') {
+                resolveSocketConnecting?.();
                 console.log(chalk.yellow('🔄 Connecting to WhatsApp...'));
             }
 
             if (connection === 'open') {
+                resolveSocketConnecting?.();
                 isReconnecting = false;
                 pairingRequested = false;
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
