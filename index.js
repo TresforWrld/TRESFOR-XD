@@ -21,7 +21,6 @@ const crypto = require('crypto');
 const fs = require('fs');
 const chalk = require('chalk');
 const path = require('path');
-const readline = require('readline');
 const pino = require('pino');
 const NodeCache = require('node-cache');
 const PhoneNumber = require('awesome-phonenumber');
@@ -321,7 +320,7 @@ function isValidInternationalNumber(digits) {
     try {
         const pn = PhoneNumber('+' + digits);
         if (!pn?.isValid?.()) {
-            console.warn(`[PAIRING] Strict number check flagged +${digits}; proceeding with digit validation.`);
+            RAW_INDEX_CONSOLE.warn(`[PAIRING] Strict number check flagged +${digits}; proceeding with digit validation.`);
         }
     } catch (_) {}
     return true;
@@ -346,65 +345,54 @@ function saveSessionOwner(digits) {
             JSON.stringify({ ownerNumber: digits, updatedAt: new Date().toISOString() }, null, 2)
         );
     } catch (err) {
-        console.warn('[PAIRING] Could not save session owner:', err?.message || err);
+        RAW_INDEX_CONSOLE.warn('[PAIRING] Could not save session owner:', err?.message || err);
     }
-}
-
-async function waitForReadableStdin(timeoutMs = 15000) {
-    if (!process.stdin) return false;
-    if (process.stdin.readableEnded || process.stdin.destroyed) return false;
-    if (process.stdin.isTTY) return true;
-
-    return new Promise((resolve) => {
-        let done = false;
-        const finish = (ok) => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            process.stdin.removeListener('readable', onReady);
-            process.stdin.removeListener('data', onReady);
-            resolve(ok);
-        };
-        const onReady = () => finish(true);
-        const timer = setTimeout(() => finish(true), timeoutMs);
-        process.stdin.once('readable', onReady);
-        process.stdin.once('data', onReady);
-    });
 }
 
 function promptPanelInput(promptText) {
     return new Promise((resolve) => {
-        if (!process.stdin || process.stdin.destroyed) {
+        if (!process.stdin || process.stdin.destroyed || process.stdin.readableEnded) {
             resolve('');
             return;
         }
 
+        RAW_INDEX_CONSOLE.log(promptText.trim());
+        process.stdin.setEncoding('utf8');
         if (typeof process.stdin.resume === 'function') {
             process.stdin.resume();
         }
 
-        const rl = readline.createInterface({
-            input: process.stdin,
-            output: process.stdout,
-            terminal: Boolean(process.stdin.isTTY)
-        });
-
+        let buffer = '';
         let settled = false;
+
+        const cleanup = () => {
+            process.stdin.removeListener('data', onData);
+            process.stdin.removeListener('end', onEnd);
+            process.stdin.removeListener('close', onEnd);
+            process.stdin.removeListener('error', onEnd);
+        };
+
         const finish = (val) => {
             if (settled) return;
             settled = true;
-            try { rl.close(); } catch (_) {}
+            cleanup();
             resolve(String(val || '').trim());
         };
 
-        rl.once('close', () => finish(''));
-        rl.once('SIGINT', () => finish(''));
+        const onData = (chunk) => {
+            buffer += String(chunk || '');
+            const newlineIdx = buffer.search(/[\r\n]/);
+            if (newlineIdx !== -1) {
+                finish(buffer.slice(0, newlineIdx));
+            }
+        };
 
-        try {
-            rl.question(promptText, (answer) => finish(answer));
-        } catch (_) {
-            finish('');
-        }
+        const onEnd = () => finish(buffer);
+
+        process.stdin.on('data', onData);
+        process.stdin.once('end', onEnd);
+        process.stdin.once('close', onEnd);
+        process.stdin.once('error', onEnd);
     });
 }
 
@@ -418,16 +406,10 @@ async function resolvePairingPhoneNumber() {
         return envNumber;
     }
 
-    await waitForReadableStdin(2000);
-
     let emptyAttempts = 0;
     while (true) {
         const answer = await promptPanelInput(
-            chalk.bgBlack(
-                chalk.greenBright(
-                    '\nEnter WhatsApp number to link (with country code, e.g. 260769563483): '
-                )
-            )
+            chalk.greenBright('Enter WhatsApp number to link (with country code, e.g. 260769563483): ')
         );
         const cleaned = sanitizePhoneNumber(answer);
 
