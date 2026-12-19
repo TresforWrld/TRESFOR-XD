@@ -6,6 +6,15 @@
  *               event listeners, memory guards, mini-bot session restoration,
  *               top/bottom blurred edge padding for uncropped images, and
  *               TRESFOR-XD banners.
+ *
+ * PAIRING (Katabump / any panel):
+ *   1. Start the bot and open the Console tab.
+ *   2. When asked, type your WhatsApp number with country code
+ *      (e.g. 260769563483) in the console input box and press Enter.
+ *   3. The pairing code is printed in the console.
+ *   4. WhatsApp -> Settings -> Linked Devices -> Link a device ->
+ *      "Link with phone number instead" -> enter the code.
+ *   Optional: set PAIRING_NUMBER in the Startup/Env variables to skip the prompt.
  * ============================================================================ */
 
 // Must stay first: the parent process only supervises and restarts the bot.
@@ -48,12 +57,19 @@ const { sendUpdateNotice, startAutoUpdate, hasPendingUpdateNotice } = require('.
 let miniSessionsRestored = false;
 let isReconnecting = false;
 let pairingRequested = false;
+// Number the user typed in the console. Kept in memory so reconnects during
+// pairing do NOT ask for the number again.
+let pendingPairingNumber = '';
 
 const SESSION_OWNER_FILE = path.join(process.cwd(), 'session', 'owner.json');
-const CUSTOM_PAIRING_CODE = String(process.env.PAIRING_CODE_CUSTOM || 'TRESFORX')
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 8);
+// WhatsApp custom pairing codes must be exactly 8 chars (A-Z, 0-9).
+const CUSTOM_PAIRING_CODE = (() => {
+    const code = String(process.env.PAIRING_CODE_CUSTOM || 'TRESFORX')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 8);
+    return code.length === 8 ? code : '';
+})();
 const CONSOLE_DEMARCATION = '┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷';
 
 function getBrandTitle() {
@@ -311,6 +327,8 @@ const ramMonitorTimer = setInterval(() => {
 }, 25_000);
 if (typeof ramMonitorTimer.unref === 'function') ramMonitorTimer.unref();
 
+/* ------------------------------ Pairing helpers --------------------------- */
+
 function sanitizePhoneNumber(raw) {
     return String(raw || '').replace(/[^0-9]/g, '');
 }
@@ -349,6 +367,7 @@ function saveSessionOwner(digits) {
     }
 }
 
+// Reads ONE line typed into the panel console (Katabump "Console" input box).
 function promptPanelInput(promptText) {
     return new Promise((resolve) => {
         if (!process.stdin || process.stdin.destroyed || process.stdin.readableEnded) {
@@ -397,19 +416,26 @@ function promptPanelInput(promptText) {
 }
 
 async function resolvePairingPhoneNumber() {
+    // 1) Already typed in this run (reconnect during pairing) -> never ask twice.
+    if (pendingPairingNumber) return pendingPairingNumber;
+
+    // 2) Provided through panel environment variables.
     const envNumber = sanitizePhoneNumber(
         process.env.PAIRING_NUMBER || process.env.PHONE_NUMBER || process.env.BOT_NUMBER || ''
     );
     if (isValidInternationalNumber(envNumber)) {
+        pendingPairingNumber = envNumber;
         saveSessionOwner(envNumber);
         RAW_INDEX_CONSOLE.log(chalk.green(`[PAIRING] Using env number: +${envNumber}`));
         return envNumber;
     }
 
+    // 3) Ask in the console.
+    RAW_INDEX_CONSOLE.log(chalk.cyanBright('\n[PAIRING] No linked WhatsApp session found. Type your number in the console box and press Enter.'));
     let emptyAttempts = 0;
     while (true) {
         const answer = await promptPanelInput(
-            chalk.greenBright('Enter WhatsApp number to link (with country code, e.g. 260769563483): ')
+            chalk.greenBright('📲 Enter WhatsApp number to link (country code, no + or spaces, e.g. 260769563483): ')
         );
         const cleaned = sanitizePhoneNumber(answer);
 
@@ -418,16 +444,19 @@ async function resolvePairingPhoneNumber() {
             if (emptyAttempts >= 5) {
                 RAW_INDEX_CONSOLE.log(
                     chalk.yellow(
-                        'No console input received. Set PAIRING_NUMBER in KataBump Startup/Env variables, or run with --qr.'
+                        'No console input received. Set PAIRING_NUMBER in Katabump Startup/Env variables, or run with --qr.'
                     )
                 );
                 await delay(10000);
                 emptyAttempts = 0;
+            } else {
+                await delay(1000);
             }
             continue;
         }
 
         if (isValidInternationalNumber(cleaned)) {
+            pendingPairingNumber = cleaned;
             saveSessionOwner(cleaned);
             RAW_INDEX_CONSOLE.log(chalk.green(`[PAIRING] Accepted +${cleaned}. Requesting pairing code...`));
             return cleaned;
@@ -583,6 +612,7 @@ setMessageHandler(async (mSock, singleMsg, meta = {}) => {
 async function startXeonBotInc() {
     try {
         isReconnecting = false;
+        pairingRequested = false;
 
         if (global.__mainWhatsAppSock?.ws) {
             try {
@@ -597,6 +627,8 @@ async function startXeonBotInc() {
         const shouldPairByPhone = !isRegistered && !useQrMode;
         const msgRetryCounterCache = new NodeCache({ stdTTL: 300, checkperiod: 120 });
 
+        // Ask for the number BEFORE opening the socket, so the pairing code is
+        // requested while the fresh connection is still alive.
         let targetPairingNumber = '';
         if (shouldPairByPhone) {
             if (useMobile) {
@@ -605,11 +637,6 @@ async function startXeonBotInc() {
             targetPairingNumber = await resolvePairingPhoneNumber();
             owner = [targetPairingNumber, ...owner.filter((n) => n && n !== targetPairingNumber)];
         }
-
-        let resolveSocketConnecting;
-        const socketConnectingPromise = new Promise((resolve) => {
-            resolveSocketConnecting = resolve;
-        });
 
         const sock = makeWASocket({
             version,
@@ -716,24 +743,27 @@ async function startXeonBotInc() {
 
         sock.serializeM = (m) => smsg(sock, m, store);
 
+        // Requests the pairing code once the socket is ready (first `qr` event,
+        // which Baileys emits when it is waiting for a login), with a timed fallback.
         const requestCodeWithRetry = async (attempt = 1) => {
             if (!shouldPairByPhone || !targetPairingNumber || pairingRequested) return;
             pairingRequested = true;
 
-            await Promise.race([socketConnectingPromise, delay(12000)]);
             await delay(1500);
 
             RAW_INDEX_CONSOLE.log(chalk.cyan(`[PAIRING] Attempt ${attempt}: requesting code for +${targetPairingNumber}...`));
             try {
                 let code = await requestPairingCodeSafe(sock, targetPairingNumber);
                 code = String(code || '').match(/.{1,4}/g)?.join('-') || code;
+                RAW_INDEX_CONSOLE.log('\n' + CONSOLE_DEMARCATION);
                 RAW_INDEX_CONSOLE.log(
                     chalk.black(chalk.bgGreen(' Your Pairing Code : ')),
                     chalk.black(chalk.bgWhite(` ${code} `))
                 );
+                RAW_INDEX_CONSOLE.log(CONSOLE_DEMARCATION);
                 RAW_INDEX_CONSOLE.log(
                     chalk.yellow(
-                        `Linking +${targetPairingNumber}: WhatsApp -> Settings -> Linked Devices -> Link with phone number`
+                        `Linking +${targetPairingNumber}: WhatsApp -> Settings -> Linked Devices -> Link a device -> Link with phone number instead -> enter the code above.`
                     )
                 );
             } catch (error) {
@@ -746,30 +776,36 @@ async function startXeonBotInc() {
                     await delay(4000);
                     return requestCodeWithRetry(attempt + 1);
                 }
-                RAW_INDEX_CONSOLE.log(chalk.red('Failed to get pairing code. Check the number or run with --qr.'));
+                RAW_INDEX_CONSOLE.log(chalk.red('Failed to get pairing code. Check the number, restart the bot, or run with --qr.'));
             }
         };
 
         if (shouldPairByPhone && targetPairingNumber) {
-            requestCodeWithRetry(1);
+            // Fallback in case the `qr` event never arrives.
+            setTimeout(() => {
+                if (!sock.authState?.creds?.registered) requestCodeWithRetry(1);
+            }, 8000);
         }
 
         sock.ev.on('connection.update', async (update) => {
             const { connection, lastDisconnect, qr } = update;
 
             if (qr) {
-                console.log(chalk.yellow('📱 QR Code generated. Please scan with WhatsApp.'));
+                if (shouldPairByPhone && targetPairingNumber) {
+                    requestCodeWithRetry(1);
+                } else {
+                    console.log(chalk.yellow('📱 QR Code generated. Please scan with WhatsApp.'));
+                }
             }
 
             if (connection === 'connecting') {
-                resolveSocketConnecting?.();
                 console.log(chalk.yellow('🔄 Connecting to WhatsApp...'));
             }
 
             if (connection === 'open') {
-                resolveSocketConnecting?.();
                 isReconnecting = false;
                 pairingRequested = false;
+                pendingPairingNumber = '';
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
 
                 const updatedRestart = hasPendingUpdateNotice();
@@ -833,10 +869,18 @@ async function startXeonBotInc() {
                     try {
                         if (fs.existsSync('./session')) {
                             fs.rmSync('./session', { recursive: true, force: true });
-                            console.log(chalk.yellow('Session folder deleted. Please re-authenticate.'));
+                            console.log(chalk.yellow('Session folder deleted. Starting a fresh pairing...'));
                         }
                     } catch (error) {
                         console.error('[SESSION] Error deleting session:', error?.message || error);
+                    }
+                    // Start over so the console asks for a number again
+                    // (previously the bot just stopped here and could not be re-linked).
+                    pendingPairingNumber = '';
+                    if (!isReconnecting) {
+                        isReconnecting = true;
+                        await delay(3000);
+                        startXeonBotInc();
                     }
                     return;
                 }
