@@ -3,8 +3,8 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/antidelete.js
  * Description : Captures incoming messages and media (including view-once and
- *               documents), reports deleted messages to the owner, and formats
- *               command and report output in TRESFOR-XD banner style.
+ *               documents), reports deleted messages to the owner in a single
+ *               readable message, and formats output in TRESFOR-XD style.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -419,10 +419,10 @@ async function storeMessage(sock, message) {
                     message.key?.participantAlt || message.key?.remoteJidAlt || ''
                 );
                 const caption = formatAntideleteBanner([
-                    `𝐀𝐧𝐭𝐢-𝐕𝐢𝐞𝐰𝐎𝐧𝐜𝐞 ${mediaType}`,
-                    `𝐅𝐫𝐨𝐦 : @${digits}`,
-                    ...(content ? [`𝐂𝐚𝐩𝐭𝐢𝐨𝐧 : ${content}`] : [])
-                ], '👁️ 𝐀𝐍𝐓𝐈 𝐕𝐈𝐄𝐖 𝐎𝐍𝐂𝐄');
+                    `From : @${digits} (+${digits})`,
+                    `Time : ${formatCatTime()}`,
+                    ...(content ? [`Caption : ${content}`] : [])
+                ], `👁️ ${mediaType.toUpperCase()}`);
 
                 const mediaOptions = {
                     caption,
@@ -485,105 +485,91 @@ async function handleMessageRevocation(sock, revocationMessage) {
 
         const senderInfo = await resolveDisplayJidAndDigits(sock, original.sender || '', original.senderPn || '');
 
-        let groupName = '';
-        if (original.group && typeof sock.groupMetadata === 'function') {
-            try {
-                const meta = await sock.groupMetadata(original.group);
-                groupName = meta?.subject || '';
-            } catch (_) {}
-        }
-
-        const time = formatCatTime();
-
-        const reportLines = [
-            `🗑️ 𝐃𝐞𝐥𝐞𝐭𝐞𝐝 𝐁𝐲 : @${deletedInfo.digits}`,
-            `👤 𝐒𝐞𝐧𝐝𝐞𝐫     : @${senderInfo.digits}`,
-            `📱 𝐍𝐮𝐦𝐛𝐞𝐫     : +${senderInfo.digits}`,
-            `🕒 𝐓𝐢𝐦𝐞       : ${time}`
-        ];
-
-        if (groupName) {
-            reportLines.push(`👥 𝐆𝐫𝐨𝐮𝐩      : ${groupName}`);
-        }
-        if (original.content) {
-            reportLines.push('');
-            reportLines.push('💬 𝐃𝐞𝐥𝐞𝐭𝐞𝐝 𝐌𝐞𝐬𝐬𝐚𝐠𝐞 :');
-            reportLines.push(original.content);
-        }
-
-        const mentions = [...new Set([deletedInfo.mentionJid, senderInfo.mentionJid].filter(Boolean))];
-        await sock.sendMessage(ownerJid, {
-            text: formatAntideleteBanner(reportLines, '🔰 𝐀𝐍𝐓𝐈𝐃𝐄𝐋𝐄𝐓𝐄 𝐑𝐄𝐏𝐎𝐑𝐓'),
-            ...(mentions.length > 0 ? { mentions } : {})
-        });
-
-        let mediaSent = true;
-        if (original.mediaType && original.mediaPath && fs.existsSync(original.mediaPath)) {
-            const mediaCaption = formatAntideleteBanner([
-                `𝐃𝐞𝐥𝐞𝐭𝐞𝐝 ${original.mediaType}`,
-                `𝐅𝐫𝐨𝐦 : @${senderInfo.digits}`
-            ], '📎 𝐃𝐄𝐋𝐄𝐓𝐄𝐃 𝐌𝐄𝐃𝐈𝐀');
-
-            const mediaOptions = {
-                caption: mediaCaption,
-                ...(senderInfo.mentionJid ? { mentions: [senderInfo.mentionJid] } : {})
-            };
-
-            try {
-                switch (original.mediaType) {
-                    case 'image':
-                        await sock.sendMessage(ownerJid, {
-                            image: { url: original.mediaPath },
-                            ...mediaOptions
-                        });
-                        break;
-                    case 'sticker':
-                        await sock.sendMessage(ownerJid, {
-                            sticker: { url: original.mediaPath }
-                        });
-                        break;
-                    case 'video':
-                        await sock.sendMessage(ownerJid, {
-                            video: { url: original.mediaPath },
-                            ...mediaOptions
-                        });
-                        break;
-                    case 'audio':
-                        await sock.sendMessage(ownerJid, {
-                            audio: { url: original.mediaPath },
-                            mimetype: original.mimetype || 'audio/mpeg',
-                            ptt: Boolean(original.isPtt)
-                        });
-                        break;
-                    case 'document':
-                        await sock.sendMessage(ownerJid, {
-                            document: { url: original.mediaPath },
-                            mimetype: original.mimetype || 'application/octet-stream',
-                            fileName: original.fileName || path.basename(original.mediaPath),
-                            ...mediaOptions
-                        });
-                        break;
-                }
-            } catch (err) {
-                mediaSent = false;
+        let whereLabel = 'Direct Message';
+        if (original.group) {
+            whereLabel = 'Group Chat';
+            if (typeof sock.groupMetadata === 'function') {
                 try {
-                    await sock.sendMessage(ownerJid, {
-                        text: formatAntideleteBanner([
-                            '⚠️ 𝐌𝐞𝐝𝐢𝐚 𝐄𝐫𝐫𝐨𝐫',
-                            `𝐄𝐫𝐫𝐨𝐫 𝐬𝐞𝐧𝐝𝐢𝐧𝐠 𝐦𝐞𝐝𝐢𝐚 : ${err?.message || err}`
-                        ], '⚠️ 𝐀𝐍𝐓𝐈𝐃𝐄𝐋𝐄𝐓𝐄 𝐄𝐑𝐑𝐎𝐑')
-                    });
+                    const meta = await sock.groupMetadata(original.group);
+                    if (meta?.subject) whereLabel = meta.subject;
                 } catch (_) {}
             }
+        }
 
-            if (mediaSent) {
-                await safeUnlink(original.mediaPath);
+        const timeCat = formatCatTime();
+        const reportLines = [
+            `By      : @${deletedInfo.digits}`,
+            `Sender  : +${senderInfo.digits}`,
+            `Where   : ${whereLabel}`,
+            `Time    : ${timeCat} (CAT)`
+        ];
+
+        if (original.content) {
+            reportLines.push(`Message : ${original.content}`);
+        }
+
+        const reportText = formatAntideleteBanner(reportLines, '🗑️ 𝐃𝐄𝐋𝐄𝐓𝐄𝐃');
+        const mentions = [...new Set([deletedInfo.mentionJid, senderInfo.mentionJid].filter(Boolean))];
+        const mentionOpts = mentions.length > 0 ? { mentions } : {};
+
+        const hasMedia = Boolean(
+            original.mediaType &&
+            original.mediaPath &&
+            fs.existsSync(original.mediaPath)
+        );
+
+        if (hasMedia) {
+            try {
+                if (original.mediaType === 'image') {
+                    await sock.sendMessage(ownerJid, {
+                        image: { url: original.mediaPath },
+                        caption: reportText,
+                        ...mentionOpts
+                    });
+                } else if (original.mediaType === 'video') {
+                    await sock.sendMessage(ownerJid, {
+                        video: { url: original.mediaPath },
+                        caption: reportText,
+                        ...mentionOpts
+                    });
+                } else if (original.mediaType === 'document') {
+                    await sock.sendMessage(ownerJid, {
+                        document: { url: original.mediaPath },
+                        mimetype: original.mimetype || 'application/octet-stream',
+                        fileName: original.fileName || path.basename(original.mediaPath),
+                        caption: reportText,
+                        ...mentionOpts
+                    });
+                } else if (original.mediaType === 'sticker') {
+                    // Stickers cannot carry captions in WhatsApp; send the single report text instead
+                    await sock.sendMessage(ownerJid, {
+                        text: `${reportText}\n\n[Sticker deleted]`,
+                        ...mentionOpts
+                    });
+                } else if (original.mediaType === 'audio') {
+                    await sock.sendMessage(ownerJid, {
+                        audio: { url: original.mediaPath },
+                        mimetype: original.mimetype || 'audio/mpeg',
+                        ptt: Boolean(original.isPtt)
+                    });
+                }
+            } catch (_) {
+                // Single fallback if media upload fails
+                await sock.sendMessage(ownerJid, {
+                    text: `${reportText}\n\n[Media could not be attached]`,
+                    ...mentionOpts
+                });
             }
+
+            await safeUnlink(original.mediaPath);
+        } else {
+            await sock.sendMessage(ownerJid, {
+                text: reportText,
+                ...mentionOpts
+            });
         }
 
-        if (mediaSent) {
-            messageStore.delete(messageId);
-        }
+        messageStore.delete(messageId);
     } catch (err) {
         console.error('[ANTIDELETE] handleMessageRevocation error:', err?.message || err);
     }
