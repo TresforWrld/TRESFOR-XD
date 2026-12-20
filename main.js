@@ -674,7 +674,7 @@ const emojimixCommand = require('./commands/emojimix');
 const { handlePromotionEvent } = require('./commands/promote');
 const { handleDemotionEvent } = require('./commands/demote');
 const viewOnceCommand = require('./commands/viewonce');
-const { cacheViewOnce } = viewOnceCommand;
+const { vv2Command, antiViewOnceCommand, handleAntiViewOnce } = viewOnceCommand;
 const { installSendTracker, runWithContext, checkReply, senderIds } = require('./lib/replyGate');
 const clearSessionCommand = require('./commands/clearsession');
 const { autoStatusCommand, handleStatusUpdate } = require('./commands/autostatus');
@@ -1098,7 +1098,7 @@ async function cmdGuideCommand(sock, chatId, message, filterArg = '') {
         ['imagine / flux', 'Generates AI images from a text prompt'],
         ['sticker / s', 'Converts an image or short video into a WhatsApp sticker'],
         ['simage', 'Converts a replied sticker back into an image'],
-        ['vv', 'Retrieves/resends cached view-once media'],
+        ['vv / vv2 / antivv', 'Unlocks view-once media, sends to DM, or auto-forwards to DM'],
         ['anime / animerec', 'Searches anime info or gives a random anime recommendation'],
         ['index', 'Opens the interactive anime index'],
         ['ban / kick / warn', 'Moderates group members (warn, mute/timeout, kick, ban)'],
@@ -1343,9 +1343,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
             await reactToIncomingChannelPost(sock, m).catch(() => {});
             continue;
         }
-        cacheViewOnce(m, sock).catch((err) => {
-            console.error('[VIEWONCE] cache error:', err?.message || err);
-        });
     }
 
     if (first?.key?.remoteJid?.endsWith('@g.us')) {
@@ -1445,6 +1442,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         try { await handleAutoread(sock, message); } catch (_) {}
         if (message.message) {
             try { await storeMessage(sock, message); } catch (_) {}
+            try { await handleAntiViewOnce(sock, message); } catch (_) {}
         }
 
         if (message.message?.protocolMessage?.type === 0) {
@@ -1810,7 +1808,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.antigroupmention', '.setgdesc', '.setgname', '.setgpp', '.history'];
         const isAdminCommand = !/^\.bananagen\b/.test(userMessage) && adminCommands.some(cmd => userMessage.startsWith(cmd));
 
-        const ownerCommands = ['.mode', '.autostatus', '.tostatus', '.antidelete', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc', '.update', '.checkupdate'];
+        const ownerCommands = ['.mode', '.autostatus', '.tostatus', '.antidelete', '.antivv', '.antiviewonce', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc', '.update', '.checkupdate'];
         const isOwnerCommand = ownerCommands.some(cmd => userMessage.startsWith(cmd));
 
         let isSenderAdmin = false;
@@ -2766,6 +2764,16 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await viewOnceCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
+            case userMessage === '.vv2':
+                await vv2Command(sock, chatId, message, senderId);
+                commandExecuted = true;
+                break;
+            case userMessage === '.antivv' || userMessage.startsWith('.antivv ') || userMessage === '.antiviewonce' || userMessage.startsWith('.antiviewonce '): {
+                const antiVVArgs = rawText.replace(/^\.(?:antivv|antiviewonce)\b/i, '').trim().split(/\s+/).filter(Boolean);
+                await antiViewOnceCommand(sock, chatId, message, antiVVArgs);
+                commandExecuted = true;
+                break;
+            }
             case userMessage.startsWith('.calc'): {
                 const expr = rawText.slice(5).trim();
                 await calcCommand(sock, chatId, message, expr);
