@@ -5,296 +5,212 @@
  * Description : Caches view-once images, videos, and voice notes/audio as they
  *               arrive and unlocks/resends them when triggered with .vv.
  * ============================================================================ */
-
 const fs = require('fs');
 const path = require('path');
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { unwrapViewOnce, logNoKey, NO_KEY_TEXT, getViewOnceMedia } = require('../lib/viewOnce');
 
-let cfg = {};
-try {
-    cfg = require('../config.js') || {};
-} catch (_) {
+const CONFIG_PATH = path.join(__dirname, '..', 'data', 'antivv.json');
+
+function loadAntiVVState() {
     try {
-        cfg = require('../settings') || {};
-    } catch (_) {
-        cfg = {};
-    }
-}
-
-let formatCard = (title, lines = []) => `*${title}*\n${lines.join('\n')}`;
-let formatError = (title, desc) => `*${title}*\n${desc}`;
-try {
-    const ui = require('../lib/uiFormat');
-    if (typeof ui.formatCard === 'function') formatCard = ui.formatCard;
-    if (typeof ui.formatError === 'function') formatError = ui.formatError;
-} catch (_) {}
-
-const CACHE_DIR = path.join(process.cwd(), 'temp', 'viewonce_cache');
-if (!fs.existsSync(CACHE_DIR)) {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-}
-
-// Map<messageId, { buffer: Buffer, mediaType: 'image'|'video'|'audio', caption: string, ptt: boolean, mimetype: string, savedAt: number }>
-const memoryCache = new Map();
-const MAX_MEMORY_ITEMS = 150;
-const TTL_MS = 24 * 60 * 60 * 1000;
-
-function unwrapViewOnceContent(msgContent) {
-    if (!msgContent || typeof msgContent !== 'object') return null;
-
-    const inner =
-        msgContent?.viewOnceMessage?.message ||
-        msgContent?.viewOnceMessageV2?.message ||
-        msgContent?.viewOnceMessageV2Extension?.message ||
-        null;
-
-    if (!inner || typeof inner !== 'object') return null;
-
-    if (inner.imageMessage) {
-        return {
-            mediaType: 'image',
-            mediaMsg: inner.imageMessage,
-            caption: inner.imageMessage.caption || '',
-            mimetype: inner.imageMessage.mimetype || 'image/jpeg',
-            ptt: false
-        };
-    }
-
-    if (inner.videoMessage) {
-        return {
-            mediaType: 'video',
-            mediaMsg: inner.videoMessage,
-            caption: inner.videoMessage.caption || '',
-            mimetype: inner.videoMessage.mimetype || 'video/mp4',
-            ptt: false
-        };
-    }
-
-    if (inner.audioMessage) {
-        return {
-            mediaType: 'audio',
-            mediaMsg: inner.audioMessage,
-            caption: '',
-            mimetype: inner.audioMessage.mimetype || 'audio/ogg; codecs=opus',
-            ptt: Boolean(inner.audioMessage.ptt)
-        };
-    }
-
-    return null;
-}
-
-function getQuotedMessageObject(message) {
-    const ctx =
-        message?.message?.extendedTextMessage?.contextInfo ||
-        message?.message?.imageMessage?.contextInfo ||
-        message?.message?.videoMessage?.contextInfo ||
-        message?.message?.audioMessage?.contextInfo ||
-        null;
-
-    return {
-        stanzaId: ctx?.stanzaId || null,
-        quotedMessage: ctx?.quotedMessage || null
-    };
-}
-
-async function downloadBufferFromMedia(mediaMsg, mediaType, sock) {
-    const stream = await downloadContentFromMessage(mediaMsg, mediaType);
-    const chunks = [];
-    for await (const chunk of stream) {
-        chunks.push(chunk);
-    }
-    const buffer = Buffer.concat(chunks);
-    if (buffer.length > 0) return buffer;
-
-    if (sock && typeof sock.downloadMediaMessage === 'function') {
-        const fallbackBuf = await sock.downloadMediaMessage(
-            { message: { [`${mediaType}Message`]: mediaMsg } },
-            'buffer'
-        );
-        if (Buffer.isBuffer(fallbackBuf) && fallbackBuf.length > 0) {
-            return fallbackBuf;
+        if (fs.existsSync(CONFIG_PATH)) {
+            const data = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+            return !!data.enabled;
         }
+    } catch (e) {
+        console.error('[antivv] Failed to read config:', e.message);
     }
-
-    return null;
+    return false;
 }
 
-function pruneOldCache() {
-    const now = Date.now();
-    for (const [key, item] of memoryCache.entries()) {
-        if (now - item.savedAt > TTL_MS) {
-            memoryCache.delete(key);
-        }
-    }
-    while (memoryCache.size > MAX_MEMORY_ITEMS) {
-        const oldestKey = memoryCache.keys().next().value;
-        if (!oldestKey) break;
-        memoryCache.delete(oldestKey);
+function saveAntiVVState(enabled) {
+    try {
+        fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify({ enabled: !!enabled }, null, 2));
+    } catch (e) {
+        console.error('[antivv] Failed to save config:', e.message);
     }
 }
 
-async function cacheViewOnce(message, sock = null) {
-    const msgId = message?.key?.id;
-    if (!msgId || !message?.message) return null;
+let antiVVEnabled = loadAntiVVState();
 
-    const extracted = unwrapViewOnceContent(message.message);
-    if (!extracted) return null;
+function normalizeJid(jid) {
+    return String(jid || '').replace(/:\d+@/, '@');
+}
 
-    if (memoryCache.has(msgId)) {
-        return memoryCache.get(msgId);
+function getOwnerJid(sock) {
+    const raw = sock?.user?.id || '';
+    if (!raw) return null;
+    const number = raw.split(':')[0].split('@')[0];
+    return `${number}@s.whatsapp.net`;
+}
+
+function dmJid(message, senderId) {
+    let jid = senderId || message.key?.participant || message.key?.remoteJid || '';
+    if (String(jid).endsWith('@g.us')) {
+        jid = message.key?.participant || '';
     }
+    return normalizeJid(jid);
+}
 
-    const buffer = await downloadBufferFromMedia(extracted.mediaMsg, extracted.mediaType, sock);
-    if (!buffer || !buffer.length) return null;
+function getQuotedContext(message) {
+    const m = message.message;
+    return m?.extendedTextMessage?.contextInfo
+        || m?.imageMessage?.contextInfo
+        || m?.videoMessage?.contextInfo
+        || m?.buttonsResponseMessage?.contextInfo
+        || m?.listResponseMessage?.contextInfo;
+}
 
-    const entry = {
-        buffer,
-        mediaType: extracted.mediaType,
-        caption: extracted.caption,
-        mimetype: extracted.mimetype,
-        ptt: extracted.ptt,
-        savedAt: Date.now()
-    };
+function isViewOnce(q) {
+    return !!(q?.viewOnceMessageV2 || q?.viewOnceMessageV2Extension || q?.viewOnceMessage || q?.viewOnce
+        || q?.imageMessage?.viewOnce || q?.videoMessage?.viewOnce || q?.audioMessage?.viewOnce);
+}
 
-    memoryCache.set(msgId, entry);
-    pruneOldCache();
+function toPayload({ buffer, mtype, caption }) {
+    if (/video/.test(mtype)) return { video: buffer, caption, mimetype: 'video/mp4' };
+    if (/image/.test(mtype)) return { image: buffer, caption, mimetype: 'image/jpeg' };
+    return { audio: buffer, ptt: true, mimetype: 'audio/ogg; codecs=opus' };
+}
+
+/** Shared by .vv and .vv2: the quoted view-once's media, or sends the error and returns null */
+async function resolveViewOnce(sock, chatId, message, cmd) {
+    const fail = (text) => sock.sendMessage(chatId, { text }, { quoted: message }).then(() => null);
+    const ctx = getQuotedContext(message);
+    if (!ctx?.quotedMessage || !ctx?.stanzaId) {
+        return fail(cmd === 'vv2'
+            ? '🗑️ Reply to a *view-once* message.\nIt will be sent to your DM.'
+            : '🗑️ Reply to a *view-once* message to reveal it.');
+    }
+    if (!isViewOnce(ctx.quotedMessage)) return fail('❌ This is not a view-once message!');
+
+    const { actualMsg, mtype } = unwrapViewOnce(ctx.quotedMessage);
+    const got = await getViewOnceMedia(ctx, actualMsg, mtype);
+    if (!got && !mtype) return fail('❌ Unsupported view-once message type.');
+    if (!got) {
+        logNoKey(cmd, message, ctx, actualMsg[mtype]);
+        return fail(NO_KEY_TEXT.replace('.vv', '.' + cmd));
+    }
+    return got;
+}
+
+async function viewonceCommand(sock, chatId, message) {
+    try {
+        const got = await resolveViewOnce(sock, chatId, message, 'vv');
+        if (got) await sock.sendMessage(chatId, toPayload(got), { quoted: message });
+    } catch (error) {
+        console.error('[vv]', error?.message || error);
+        await sock.sendMessage(chatId, { text: '❌ Error processing view-once message: ' + (error.message || 'Unknown error') }, { quoted: message });
+    }
+}
+
+async function vv2Command(sock, chatId, message, senderId) {
+    const fail = (text) => sock.sendMessage(chatId, { text }, { quoted: message });
 
     try {
-        const safeId = String(msgId).replace(/[^a-zA-Z0-9_-]/g, '_');
-        const filePath = path.join(CACHE_DIR, `${safeId}.json`);
-        fs.writeFileSync(
-            filePath,
-            JSON.stringify({
-                mediaType: entry.mediaType,
-                caption: entry.caption,
-                mimetype: entry.mimetype,
-                ptt: entry.ptt,
-                savedAt: entry.savedAt,
-                base64: entry.buffer.toString('base64')
-            })
-        );
-    } catch (_) {}
-
-    return entry;
-}
-
-function readDiskCache(stanzaId) {
-    if (!stanzaId) return null;
-    try {
-        const safeId = String(stanzaId).replace(/[^a-zA-Z0-9_-]/g, '_');
-        const filePath = path.join(CACHE_DIR, `${safeId}.json`);
-        if (!fs.existsSync(filePath)) return null;
-
-        const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        if (!raw?.base64 || !raw?.mediaType) return null;
-
-        const entry = {
-            buffer: Buffer.from(raw.base64, 'base64'),
-            mediaType: raw.mediaType,
-            caption: raw.caption || '',
-            mimetype: raw.mimetype,
-            ptt: Boolean(raw.ptt),
-            savedAt: raw.savedAt || Date.now()
-        };
-        memoryCache.set(stanzaId, entry);
-        return entry;
-    } catch (_) {
-        return null;
-    }
-}
-
-async function revealCachedMedia(sock, chatId, message, entry) {
-    const mediaType = entry.mediaType;
-    const buffer = entry.buffer;
-    const caption = entry.caption;
-    const mimetype = entry.mimetype;
-
-    const botLabel = cfg.botName || 'TRESFOR-XD';
-
-    if (mediaType === 'image') {
-        await sock.sendMessage(
-            chatId,
-            {
-                image: buffer,
-                mimetype: mimetype || 'image/jpeg',
-                caption: caption ? `${caption}\n\n_Unlocked by ${botLabel}_` : `_Unlocked by ${botLabel}_`
-            },
-            { quoted: message }
-        );
-    } else if (mediaType === 'video') {
-        await sock.sendMessage(
-            chatId,
-            {
-                video: buffer,
-                mimetype: mimetype || 'video/mp4',
-                caption: caption ? `${caption}\n\n_Unlocked by ${botLabel}_` : `_Unlocked by ${botLabel}_`
-            },
-            { quoted: message }
-        );
-    } else if (mediaType === 'audio') {
-        await sock.sendMessage(
-            chatId,
-            {
-                audio: buffer,
-                mimetype: mimetype || 'audio/ogg; codecs=opus',
-                ptt: entry.ptt
-            },
-            { quoted: message }
-        );
-    }
-}
-
-async function viewOnceCommand(sock, chatId, message) {
-    const { stanzaId, quotedMessage } = getQuotedMessageObject(message);
-
-    if (!quotedMessage && !stanzaId) {
-        return await sock.sendMessage(
-            chatId,
-            {
-                text: formatError(
-                    'REPLY REQUIRED',
-                    'Reply to a *View Once* photo, video, or voice note with *.vv* to unlock it.'
-                )
-            },
-            { quoted: message }
-        );
-    }
-
-    let entry = stanzaId ? (memoryCache.get(stanzaId) || readDiskCache(stanzaId)) : null;
-
-    if (!entry && quotedMessage) {
-        const extracted = unwrapViewOnceContent(quotedMessage);
-        if (extracted) {
-            const buffer = await downloadBufferFromMedia(extracted.mediaMsg, extracted.mediaType, sock);
-            if (buffer && buffer.length) {
-                entry = {
-                    buffer,
-                    mediaType: extracted.mediaType,
-                    caption: extracted.caption,
-                    mimetype: extracted.mimetype,
-                    ptt: extracted.ptt,
-                    savedAt: Date.now()
-                };
-            }
+        const dest = dmJid(message, senderId);
+        if (!dest || dest.endsWith('@g.us') || dest.endsWith('@broadcast')) {
+            return fail('❌ Could not find your DM.');
         }
-    }
 
-    if (!entry || !entry.buffer?.length) {
-        return await sock.sendMessage(
-            chatId,
-            {
-                text: formatError(
-                    'NOT CACHED',
-                    'Could not retrieve that View Once media. It may have expired or arrived before the bot cached it.'
-                )
-            },
-            { quoted: message }
-        );
-    }
+        const got = await resolveViewOnce(sock, chatId, message, 'vv2');
+        if (!got) return;
 
-    await revealCachedMedia(sock, chatId, message, entry);
+        await sock.sendMessage(dest, toPayload(got));
+
+        if (normalizeJid(dest) !== normalizeJid(chatId)) {
+            await sock.sendMessage(chatId, { text: '✅ Sent to your DM.' }, { quoted: message });
+        }
+    } catch (error) {
+        console.error('[vv2]', error?.message || error);
+        await fail('❌ Error processing view-once message: ' + (error.message || 'Unknown error'));
+    }
 }
 
-viewOnceCommand.cacheViewOnce = cacheViewOnce;
-module.exports = viewOnceCommand;
-module.exports.cacheViewOnce = cacheViewOnce;
+/** Toggle command: .antivv on | off  (or .antiviewonce on | off) */
+async function antiViewOnceCommand(sock, chatId, message, args = []) {
+    try {
+        const arg = (Array.isArray(args) ? args[0] : String(args || '')).toLowerCase().trim();
+
+        if (arg === 'on' || arg === 'enable') {
+            antiVVEnabled = true;
+            saveAntiVVState(true);
+            return await sock.sendMessage(chatId, {
+                text: '✅ *Anti-ViewOnce* is now *ON*.\nIncoming view-once media will be automatically sent to your DM.'
+            }, { quoted: message });
+        }
+
+        if (arg === 'off' || arg === 'disable') {
+            antiVVEnabled = false;
+            saveAntiVVState(false);
+            return await sock.sendMessage(chatId, {
+                text: '🛑 *Anti-ViewOnce* is now *OFF*.'
+            }, { quoted: message });
+        }
+
+        return await sock.sendMessage(chatId, {
+            text: `⚙️ *Anti-ViewOnce Status:* ${antiVVEnabled ? 'ON ✅' : 'OFF ❌'}\n\nUsage:\n• *.antivv on* — Enable auto-send to DM\n• *.antivv off* — Disable auto-send to DM`
+        }, { quoted: message });
+    } catch (error) {
+        console.error('[antivv]', error?.message || error);
+        await sock.sendMessage(chatId, { text: '❌ Error toggling anti-viewonce: ' + (error.message || 'Unknown error') }, { quoted: message });
+    }
+}
+
+/**
+ * Auto-interceptor: call this in main.js inside messages.upsert
+ * Automatically unlocks incoming view-once messages and sends them to the user's own DM.
+ */
+async function handleAntiViewOnce(sock, message) {
+    try {
+        if (!antiVVEnabled) return;
+        if (!message?.message || message.key?.fromMe) return;
+
+        const m = message.message;
+        if (!isViewOnce(m)) return;
+
+        const ownerJid = getOwnerJid(sock);
+        if (!ownerJid) return;
+
+        const { actualMsg, mtype } = unwrapViewOnce(m);
+        if (!actualMsg || !mtype) return;
+
+        const fakeCtx = {
+            stanzaId: message.key.id,
+            participant: message.key.participant || message.key.remoteJid,
+            quotedMessage: m
+        };
+
+        const got = await getViewOnceMedia(fakeCtx, actualMsg, mtype);
+        if (!got) {
+            logNoKey('antivv', message, fakeCtx, actualMsg[mtype]);
+            return;
+        }
+
+        const fromChat = message.key.remoteJid || '';
+        const sender = message.key.participant || fromChat;
+        const senderNum = sender.split('@')[0];
+        const infoLine = fromChat.endsWith('@g.us')
+            ? `🔓 *Anti-ViewOnce* from @${senderNum} in group`
+            : `🔓 *Anti-ViewOnce* from @${senderNum}`;
+
+        const payload = toPayload({
+            ...got,
+            caption: got.caption ? `${infoLine}\n\n${got.caption}` : infoLine
+        });
+
+        await sock.sendMessage(ownerJid, {
+            ...payload,
+            mentions: [sender]
+        });
+    } catch (error) {
+        console.error('[antivv:auto]', error?.message || error);
+    }
+}
+
+module.exports = viewonceCommand;
+module.exports.vv2Command = vv2Command;
+module.exports.resolveViewOnce = resolveViewOnce;
+module.exports.toPayload = toPayload;
+module.exports.antiViewOnceCommand = antiViewOnceCommand;
+module.exports.handleAntiViewOnce = handleAntiViewOnce;
