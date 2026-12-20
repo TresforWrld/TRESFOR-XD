@@ -3216,18 +3216,6 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                             react: { text: '❌', key: message.key }
                         });
                     } catch (_) {}
-
-                    const unknownCmd = userMessage.split(/\s+/)[0];
-                    await sock.sendMessage(chatId, {
-                        text: formatCard('UNKNOWN COMMAND', [
-                            `Command not recognized : *${unknownCmd}*`,
-                            'Type *.help* or *.menu* to see the list of commands.',
-                            'Want a new command? Use *.reqcmd <idea>*.'
-                        ], { includeFooterEmoji: false, info: TRESFOR_BOT_INFO }),
-                        contextInfo: {
-                            ...channelInfo.contextInfo
-                        }
-                    }, { quoted: message });
                     commandExecuted = false;
                     break;
                 }
