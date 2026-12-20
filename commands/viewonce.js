@@ -10,6 +10,7 @@ const path = require('path');
 const { unwrapViewOnce, logNoKey, NO_KEY_TEXT, getViewOnceMedia } = require('../lib/viewOnce');
 
 const CONFIG_PATH = path.join(__dirname, '..', 'data', 'antivv.json');
+const POWERED_LINE = 'Powered by ANICADE Tech';
 
 function loadAntiVVState() {
     try {
@@ -67,9 +68,16 @@ function isViewOnce(q) {
         || q?.imageMessage?.viewOnce || q?.videoMessage?.viewOnce || q?.audioMessage?.viewOnce);
 }
 
+function appendPoweredBy(caption = '') {
+    const clean = String(caption || '').trim();
+    if (/powered by anicade tech/i.test(clean)) return clean;
+    return clean ? `${clean}\n\n${POWERED_LINE}` : POWERED_LINE;
+}
+
 function toPayload({ buffer, mtype, caption }) {
-    if (/video/.test(mtype)) return { video: buffer, caption, mimetype: 'video/mp4' };
-    if (/image/.test(mtype)) return { image: buffer, caption, mimetype: 'image/jpeg' };
+    const poweredCaption = appendPoweredBy(caption);
+    if (/video/.test(mtype)) return { video: buffer, caption: poweredCaption, mimetype: 'video/mp4' };
+    if (/image/.test(mtype)) return { image: buffer, caption: poweredCaption, mimetype: 'image/jpeg' };
     return { audio: buffer, ptt: true, mimetype: 'audio/ogg; codecs=opus' };
 }
 
@@ -97,7 +105,13 @@ async function resolveViewOnce(sock, chatId, message, cmd) {
 async function viewonceCommand(sock, chatId, message) {
     try {
         const got = await resolveViewOnce(sock, chatId, message, 'vv');
-        if (got) await sock.sendMessage(chatId, toPayload(got), { quoted: message });
+        if (got) {
+            const payload = toPayload(got);
+            await sock.sendMessage(chatId, payload, { quoted: message });
+            if (/audio/.test(got.mtype)) {
+                await sock.sendMessage(chatId, { text: POWERED_LINE }, { quoted: message });
+            }
+        }
     } catch (error) {
         console.error('[vv]', error?.message || error);
         await sock.sendMessage(chatId, { text: '❌ Error processing view-once message: ' + (error.message || 'Unknown error') }, { quoted: message });
@@ -117,9 +131,12 @@ async function vv2Command(sock, chatId, message, senderId) {
         if (!got) return;
 
         await sock.sendMessage(dest, toPayload(got));
+        if (/audio/.test(got.mtype)) {
+            await sock.sendMessage(dest, { text: POWERED_LINE });
+        }
 
         if (normalizeJid(dest) !== normalizeJid(chatId)) {
-            await sock.sendMessage(chatId, { text: '✅ Sent to your DM.' }, { quoted: message });
+            await sock.sendMessage(chatId, { text: `✅ Sent to your DM.\n${POWERED_LINE}` }, { quoted: message });
         }
     } catch (error) {
         console.error('[vv2]', error?.message || error);
@@ -136,7 +153,7 @@ async function antiViewOnceCommand(sock, chatId, message, args = []) {
             antiVVEnabled = true;
             saveAntiVVState(true);
             return await sock.sendMessage(chatId, {
-                text: '✅ *Anti-ViewOnce* is now *ON*.\nIncoming view-once media will be automatically sent to your DM.'
+                text: `✅ *Anti-ViewOnce* is now *ON*.\nIncoming view-once media will be automatically sent to your DM.\n${POWERED_LINE}`
             }, { quoted: message });
         }
 
@@ -144,12 +161,12 @@ async function antiViewOnceCommand(sock, chatId, message, args = []) {
             antiVVEnabled = false;
             saveAntiVVState(false);
             return await sock.sendMessage(chatId, {
-                text: '🛑 *Anti-ViewOnce* is now *OFF*.'
+                text: `🛑 *Anti-ViewOnce* is now *OFF*.\n${POWERED_LINE}`
             }, { quoted: message });
         }
 
         return await sock.sendMessage(chatId, {
-            text: `⚙️ *Anti-ViewOnce Status:* ${antiVVEnabled ? 'ON ✅' : 'OFF ❌'}\n\nUsage:\n• *.antivv on* — Enable auto-send to DM\n• *.antivv off* — Disable auto-send to DM`
+            text: `⚙️ *Anti-ViewOnce Status:* ${antiVVEnabled ? 'ON ✅' : 'OFF ❌'}\n\nUsage:\n• *.antivv on* — Enable auto-send to DM\n• *.antivv off* — Disable auto-send to DM\n\n${POWERED_LINE}`
         }, { quoted: message });
     } catch (error) {
         console.error('[antivv]', error?.message || error);
@@ -158,7 +175,7 @@ async function antiViewOnceCommand(sock, chatId, message, args = []) {
 }
 
 /**
- * Auto-interceptor: call this in main.js inside messages.upsert
+ * Auto-interceptor: call this in main.js inside handleMessagesInner
  * Automatically unlocks incoming view-once messages and sends them to the user's own DM.
  */
 async function handleAntiViewOnce(sock, message) {
@@ -203,6 +220,13 @@ async function handleAntiViewOnce(sock, message) {
             ...payload,
             mentions: [sender]
         });
+
+        if (/audio/.test(got.mtype)) {
+            await sock.sendMessage(ownerJid, {
+                text: `${infoLine}\n${POWERED_LINE}`,
+                mentions: [sender]
+            });
+        }
     } catch (error) {
         console.error('[antivv:auto]', error?.message || error);
     }
