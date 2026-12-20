@@ -674,7 +674,11 @@ const emojimixCommand = require('./commands/emojimix');
 const { handlePromotionEvent } = require('./commands/promote');
 const { handleDemotionEvent } = require('./commands/demote');
 const viewOnceCommand = require('./commands/viewonce');
-const { vv2Command, antiViewOnceCommand, handleAntiViewOnce } = viewOnceCommand;
+const {
+    viewonceDmCommand: vv2Command,
+    antiviewonceCommand: antiViewOnceCommand,
+    handleIncomingViewOnce: handleAntiViewOnce
+} = viewOnceCommand;
 const { installSendTracker, runWithContext, checkReply, senderIds } = require('./lib/replyGate');
 const clearSessionCommand = require('./commands/clearsession');
 const { autoStatusCommand, handleStatusUpdate } = require('./commands/autostatus');
@@ -2769,8 +2773,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 commandExecuted = true;
                 break;
             case userMessage === '.antivv' || userMessage.startsWith('.antivv ') || userMessage === '.antiviewonce' || userMessage.startsWith('.antiviewonce '): {
-                const antiVVArgs = rawText.replace(/^\.(?:antivv|antiviewonce)\b/i, '').trim().split(/\s+/).filter(Boolean);
-                await antiViewOnceCommand(sock, chatId, message, antiVVArgs);
+                const antiVVArg = rawText.replace(/^\.(?:antivv|antiviewonce)\b/i, '').trim().split(/\s+/)[0] || '';
+                await antiViewOnceCommand(sock, chatId, message, antiVVArg);
                 commandExecuted = true;
                 break;
             }
