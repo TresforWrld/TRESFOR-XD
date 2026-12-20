@@ -148,43 +148,42 @@ async function resolveTargetMedia(ctx, message) {
     const cachedEntry = stanzaId ? viewOnceCache.get(stanzaId) : null;
     const cachedMsg = cachedEntry?.message || null;
 
-    const quotedSource = ctx?.quotedMessage || cachedMsg?.message || null;
-    if (!quotedSource) {
+    const sources = [
+        ctx?.quotedMessage,
+        cachedMsg?.message
+    ].filter(Boolean);
+
+    let lastMsg = null;
+    let lastType = null;
+
+    for (const src of sources) {
+        const { actualMsg, mtype } = unwrapViewOnce(src);
+        if (!mtype || !actualMsg?.[mtype]) continue;
+        lastMsg = actualMsg;
+        lastType = mtype;
+
+        const keyCandidates = [
+            cachedMsg,
+            cachedMsg?.key,
+            message
+        ].filter(Boolean);
+
+        for (const ref of keyCandidates) {
+            try {
+                const media = await getViewOnceMedia(ref, actualMsg, mtype);
+                if (media?.buffer) {
+                    const authorJid = resolveSenderJid(message, ctx, cachedMsg);
+                    return { media, authorJid, cachedMsg };
+                }
+            } catch (_) {}
+        }
+    }
+
+    if (!lastType) {
         return { error: '❌ Reply to a view-once image, video, or voice note.' };
     }
 
-    const { actualMsg, mtype } = unwrapViewOnce(quotedSource);
-    if (!mtype || !actualMsg?.[mtype]) {
-        return { error: '❌ That message is not a supported view-once media type.' };
-    }
-
-    const sourceJid = ctx?.remoteJid || message?.key?.remoteJid || cachedMsg?.key?.remoteJid;
-    const sourceParticipant = ctx?.participant || cachedMsg?.key?.participant || message?.key?.participant;
-
-    const syntheticKey = {
-        remoteJid: cachedMsg?.key?.remoteJid || sourceJid,
-        fromMe: Boolean(cachedMsg?.key?.fromMe),
-        id: stanzaId || cachedMsg?.key?.id || message?.key?.id,
-        ...(sourceParticipant ? { participant: sourceParticipant } : {})
-    };
-
-    const keyCandidates = [
-        cachedMsg?.key,
-        syntheticKey,
-        ctx
-    ].filter(Boolean);
-
-    for (const keyRef of keyCandidates) {
-        try {
-            const media = await getViewOnceMedia(keyRef, actualMsg, mtype);
-            if (media?.buffer) {
-                const authorJid = resolveSenderJid(message, ctx, cachedMsg);
-                return { media, authorJid, cachedMsg };
-            }
-        } catch (_) {}
-    }
-
-    logNoKey('vv', message, ctx, actualMsg[mtype]);
+    logNoKey('vv', message, ctx, lastMsg?.[lastType]);
     return { error: NO_KEY_TEXT };
 }
 
@@ -286,8 +285,7 @@ async function handleViewOnceCommand(sock, chatId, message, { toOwnerDm = false 
             {
                 text: buildViewOnceFrame({
                     userDisplay,
-                    statusLabel: 'View-once sent to owner DM',
-                    mentions: authorJid ? [authorJid] : undefined
+                    statusLabel: 'View-once sent to owner DM'
                 }),
                 ...(authorJid ? { mentions: [authorJid] } : {})
             },
@@ -348,12 +346,11 @@ async function handleIncomingViewOnce(sock, message) {
     const ownerJid = getOwnerJid(sock);
     if (!ownerJid) return;
 
-    // Avoid forwarding our own already-unlocked DM echoes
     const dedupKey = `${chatId}:${msgId}`;
     if (forwardedMessageIds.has(dedupKey)) return;
 
     try {
-        const media = await getViewOnceMedia(message.key, actualMsg, mtype);
+        const media = await getViewOnceMedia(message, actualMsg, mtype);
         if (!media?.buffer) return;
 
         forwardedMessageIds.add(dedupKey);
