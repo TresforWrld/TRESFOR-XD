@@ -129,6 +129,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}jid` },
                 { cmd: `${prefix}url` },
                 { cmd: `${prefix}vv` },
+                { cmd: `${prefix}vv2`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}getpp <@user/reply>`, addedAt: UNI_ADDED_AT }
             ]
         },
@@ -188,6 +189,8 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}clearsession` },
                 { cmd: `${prefix}cleartmp` },
                 { cmd: `${prefix}antidelete` },
+                { cmd: `${prefix}antivv <on/off>`, addedAt: TODAY_ADDED_AT },
+                { cmd: `${prefix}antiviewonce <on/off>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}anticall <on/off>` },
                 { cmd: `${prefix}setpp` },
                 { cmd: `${prefix}autoreact <on/off>` },
