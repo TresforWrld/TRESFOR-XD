@@ -514,6 +514,13 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                     updated.caption = applyNewUnicodeOverride(updated.caption, activeMeta);
                 }
             }
+            // Footer must be "> *© ...*" with a space, or WhatsApp
+            // shows the asterisks instead of rendering bold.
+            for (const k of ['text', 'caption']) {
+                if (typeof updated[k] === 'string') {
+                    updated[k] = updated[k].replace(/>\*©/g, '> *©');
+                }
+            }
 
             const existingCtx = updated.contextInfo && typeof updated.contextInfo === 'object'
                 ? { ...updated.contextInfo }
