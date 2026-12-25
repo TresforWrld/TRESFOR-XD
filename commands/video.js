@@ -285,7 +285,7 @@ async function searchYouTubeVideo(query) {
         const primarySearch = await yts(searchQuery);
         const primaryVids = Array.isArray(primarySearch?.videos) ? primarySearch.videos : [];
         if (primaryVids.length) {
-            const top = [...primaryVids.slice(0, 8)].sort(
+            const top = [...primaryVids.slice(0, 15)].sort(
                 (a, b) => scoreVideoCandidate(b, query) - scoreVideoCandidate(a, query)
             );
             return top[0];
@@ -410,15 +410,17 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
         await execFfmpeg([
             '-y',
             '-i', inPath,
+            '-vf', 'scale=min(640\,iw):-2',
+            '-r', '24',
             '-c:v', 'libx264',
             '-preset', 'ultrafast',
-            '-crf', '26',
+            '-crf', '28',
             '-pix_fmt', 'yuv420p',
             '-c:a', 'aac',
-            '-b:a', '128k',
+            '-b:a', '96k',
             '-movflags', '+faststart',
             outPath
-        ], 90000);
+        ], 300000);
 
         const normalized = fs.readFileSync(outPath);
         if (Buffer.isBuffer(normalized) && normalized.length >= MIN_VALID_BYTES && isIsoMp4Buffer(normalized)) {
@@ -426,12 +428,14 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
             return { buffer: normalized, forceDocument: false };
         }
     } catch (err) {
-        console.warn('[VIDEO] ffmpeg normalization skipped/failed:', err?.message || err);
+        console.warn('[VIDEO] ffmpeg normalization failed:', String(err?.message || err).split('\n').filter(Boolean).pop());
     } finally {
         try { fs.unlinkSync(inPath); } catch (_) {}
         try { fs.unlinkSync(outPath); } catch (_) {}
     }
 
+    // Never send a file WhatsApp cannot open.
+    if (badCodec) return { buffer: null, forceDocument: false, unplayable: true };
     return {
         buffer: inputBuffer,
         forceDocument: true
@@ -793,6 +797,14 @@ async function videoCommand(sock, chatId, message) {
         }
 
         const prepared = await normalizeWhatsAppMp4(buffer, progress);
+        if (!prepared.buffer) {
+            const failText = formatError('❌ VIDEO FORMAT', 'That video came in a format WhatsApp cannot play and conversion failed. Try *.video* again.');
+            await progress.fail(failText);
+            if (!progress.getStatusMsg()?.key) {
+                await sock.sendMessage(chatId, { text: failText }, { quoted: message });
+            }
+            return;
+        }
         const finalBuffer = prepared.buffer;
         const title = videoMeta?.title || 'video';
         const safeTitle = title.replace(/[\\/:*?"<>|]/g, '').slice(0, 60) || 'video';
