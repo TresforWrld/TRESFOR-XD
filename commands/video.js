@@ -362,7 +362,13 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
         return { buffer: inputBuffer, forceDocument: false };
     }
 
-    if (isIsoMp4Buffer(inputBuffer)) {
+    // WhatsApp only plays H.264 + AAC. An MP4 holding AV1/VP9/HEVC
+    // shows "something is wrong with the video file", so those must
+    // be transcoded even though the container looks fine.
+    const head = inputBuffer.subarray(0, Math.min(inputBuffer.length, 2 * 1024 * 1024)).toString('latin1');
+    const badCodec = /av01|vp09|vp9 |hev1|hvc1/.test(head);
+    const hasH264 = head.includes('avc1');
+    if (isIsoMp4Buffer(inputBuffer) && hasH264 && !badCodec) {
         return { buffer: inputBuffer, forceDocument: false };
     }
 
@@ -382,6 +388,7 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
         if (progress) await progress.update(82, 'Remuxing video container...', formatBytes(inputBuffer.length));
 
         try {
+            if (badCodec) throw new Error('codec needs transcode');
             await execFfmpeg([
                 '-y',
                 '-i', inPath,
