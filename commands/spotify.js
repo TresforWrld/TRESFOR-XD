@@ -183,6 +183,18 @@ async function spotifyCommand(sock, chatId, message) {
         const duration = r.duration || 'N/A';
         const trackUrl = r.url || 'N/A';
 
+        const thumbUrl = typeof r.thumbnails === 'string' && r.thumbnails.trim()
+            ? r.thumbnails.trim()
+            : (Array.isArray(r.thumbnails) && r.thumbnails[0] ? String(r.thumbnails[0]).trim() : '');
+        if (thumbUrl) {
+            try {
+                await sock.sendMessage(chatId, {
+                    image: { url: thumbUrl },
+                    caption: `🎵 ${title} — ${artist}`
+                }, { quoted: message });
+            } catch (_) {}
+        }
+
         const voiceNote = await prepareVoiceNoteAudio(audioBuffer, contentType);
         const safeName = sanitizeFileName(title, 'spotify_track');
 

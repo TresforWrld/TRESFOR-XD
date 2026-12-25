@@ -51,6 +51,7 @@ const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotMana
 const { cacheViewOnce, notePlaceholder } = require('./commands/viewonce');
 const { attachBoldCommands, plainIncoming } = require('./lib/boldCommands');
 const { sendUpdateNotice, startAutoUpdate, hasPendingUpdateNotice } = require('./commands/update');
+const { formatUniversalText } = require('./lib/universalStyle');
 
 let miniSessionsRestored = false;
 let isReconnecting = false;
@@ -66,19 +67,11 @@ function getBrandTitle() {
     return global.botname || settings?.botName || '𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗';
 }
 
-function formatIndexBanner(lines, headerTag = '⚡ 𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗') {
-    const brand = getBrandTitle();
-    const body = lines.map((line) => (line === '' ? '' : `✩ ${line}`)).join('\n');
-    return `
-┏━━━━━━━━━━━━━❥❥❥
-┃ ❄️🌹${brand}🌹❄️
-┃ ${headerTag}
-┗━━━━━━━━━━━━━❥❥❥
-
-${body}
-
-🚘 ❄️🌹${brand}🌹❄️
-`.trim();
+function formatIndexBanner(lines, headerTag = '') {
+    const body = [headerTag, ...(Array.isArray(lines) ? lines : [lines])]
+        .filter(Boolean)
+        .join('\n');
+    return formatUniversalText(body, { botName: 'TRESFOR-XD' });
 }
 
 // Reverted console card layout with demarcation lines and neat connection output

@@ -437,7 +437,16 @@ async function tiktokCommand(sock, chatId, message) {
             }, { quoted: message });
         }
 
+        let coverBuffer = null;
+        if (mediaInfo.coverUrl) {
+            try {
+                const buf = await downloadBuffer(mediaInfo.coverUrl, 20000, 10 * 1024 * 1024);
+                if (Buffer.isBuffer(buf) && buf.length > 512) coverBuffer = buf;
+            } catch (_) {}
+        }
+
         const sentMenu = await sendOptionMenu(sock, chatId, {
+            image: coverBuffer,
             text: [
                 "🎬 TikTok Download",
                 `Title : ${mediaInfo.title || "TikTok Video"}`,

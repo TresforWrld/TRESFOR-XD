@@ -40,7 +40,7 @@ function toTinyCaps(text = '') {
 }
 
 function buildTinyCapsFooter(brandName = 'TRESFOR-XD') {
-    return `> *© ${toTinyCaps(`powered by ${brandName}`)}*`;
+    return `>*© ${toTinyCaps(`powered by ${brandName}`)}*`;
 }
 
 function getNewsletterContext(mentions = []) {
@@ -539,6 +539,91 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}afk [reason]`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}poll <q|a|b>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}tagadmins`, addedAt: EXTRA_ADDED_AT }
+            ]
+        },
+        {
+            title: '🤖 AI MODELS',
+            commands: [
+                { cmd: `${prefix}ai <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}chatgpt <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}gpt4 <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}gpt5 <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}gemini25 <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}deepseek <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}claude <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}grok <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}llama3 <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}mistral <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}copilot <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}perplexity <question>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}qwen3 <question>`, addedAt: '2026-12-25T00:00:00Z' }
+            ]
+        },
+        {
+            title: '✨ EXTRA FUN',
+            commands: [
+                { cmd: `${prefix}aura @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}compatibility @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}lovetest @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}sigma @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}boyfriend @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}girlfriend @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}bestfriend @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}clap @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}dance @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}bonk @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}neko`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}megumin`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}maid`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}garl`, addedAt: '2026-12-25T00:00:00Z' }
+            ]
+        },
+        {
+            title: '📥 EXTRA DOWNLOAD',
+            commands: [
+                { cmd: `${prefix}dl <link>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}igdl <link>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}ttdl <link>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}fbdl <link>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}gitclone <link>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}yts <song>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}drama <title>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}cartoon <title>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}chipmunk`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}baby`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}demon`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}toptt`, addedAt: '2026-12-25T00:00:00Z' }
+            ]
+        },
+        {
+            title: '🎨 LOGO & FONTS',
+            commands: [
+                { cmd: `${prefix}logo <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}advglow <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}amongus <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}galaxy <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}clouds <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}beach <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}typography <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}font1 <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}fancy <text>`, addedAt: '2026-12-25T00:00:00Z' }
+            ]
+        },
+        {
+            title: '👑 EXTRA OWNER',
+            commands: [
+                { cmd: `${prefix}restart`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}shutdown`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}setppbot`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}block @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}unblock @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}blocklist`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}getbio @user`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}leave`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}uptime`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}link`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}join <link>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}everyone`, addedAt: '2026-12-25T00:00:00Z' }
             ]
         },
         {

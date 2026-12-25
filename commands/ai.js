@@ -160,18 +160,9 @@ async function aiCommand(sock, chatId, message) {
             );
         }
 
-        if (command !== 'gpt' && command !== 'gemini') {
-            return await sock.sendMessage(
-                chatId,
-                {
-                    text: formatAiBanner([
-                        `𝐔𝐧𝐬𝐮𝐩𝐩𝐨𝐫𝐭𝐞𝐝 𝐀𝐈 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 : *${parts[0]}*`,
-                        `𝐔𝐬𝐞 *${prefix}gpt <prompt>* 𝐨𝐫 *${prefix}gemini <prompt>*`
-                    ], '⚠️ 𝐀𝐈 𝐔𝐒𝐀𝐆𝐄')
-                },
-                { quoted: message }
-            );
-        }
+        // Model aliases (gpt4, gemini15, deepseek, claude, grok, ...)
+        // route to the closest available backend.
+        const backend = command.startsWith('gemini') || command === 'bard' ? 'gemini' : 'gpt';
 
         try {
             if (typeof sock.sendMessage === 'function') {
@@ -180,7 +171,7 @@ async function aiCommand(sock, chatId, message) {
                 }).catch(() => {});
             }
 
-            const answer = command === 'gpt'
+            const answer = backend === 'gpt'
                 ? await queryGpt(query)
                 : await queryGemini(query);
 

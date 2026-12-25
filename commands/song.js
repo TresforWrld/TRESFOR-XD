@@ -787,7 +787,18 @@ async function songCommand(sock, chatId, message) {
 			}
 		}
 
+		let coverBuffer = null;
+		if (video.thumbnail) {
+			try {
+				const coverRes = await downloadBuffer(video.thumbnail, 20000, 10 * 1024 * 1024);
+				if (Buffer.isBuffer(coverRes.buffer) && coverRes.buffer.length > 512) {
+					coverBuffer = coverRes.buffer;
+				}
+			} catch (_) {}
+		}
+
 		const sentMenu = await sendOptionMenu(sock, chatId, {
+			image: coverBuffer,
 			text: [
 				'🎶 Now Queued',
 				`Track : ${video.title || 'Unknown Title'}`,

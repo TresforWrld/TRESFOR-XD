@@ -211,18 +211,10 @@ async function getChanges(fromSha, latest) {
 // ---------------------------------------------------------------------------
 function progressCard(percent, stage) {
     const filled = Math.round(percent / 10);
-    const brand = '❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️';
-    return [
-        '┏━━━━━━━━━━━━━❥❥❥',
-        `┃ ${brand}`,
-        '┗━━━━━━━━━━━━━❥❥❥',
-        '',
-        '✩ 🔄 𝐔𝐩𝐝𝐚𝐭𝐢𝐧𝐠 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃...',
-        `✩ 📊 [${'█'.repeat(filled)}${'░'.repeat(10 - filled)}] ${percent}%`,
-        `✩ ⚙️ ${stage}`,
-        '',
-        `🚘 ${brand}`
-    ].join('\n');
+    return formatCard('UPDATING', [
+        `[${'█'.repeat(filled)}${'░'.repeat(10 - filled)}] ${percent}%`,
+        String(stage || '')
+    ]);
 }
 
 function createProgress(sock, chatId, key) {

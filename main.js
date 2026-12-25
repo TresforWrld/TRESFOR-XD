@@ -748,6 +748,7 @@ const { handleTikTokReply } = require('./commands/tiktok');
 const songCommand = require('./commands/song');
 const { handleSongReply } = require('./commands/song');
 const aiCommand = require('./commands/ai');
+const { handleExtraCommand: extraCommandsRouter } = require('./commands/extraCommands');
 const urlCommand = require('./commands/url');
 const { handleTranslateCommand } = require('./commands/translate');
 const { handleSsCommand } = require('./commands/ss');
@@ -2708,7 +2709,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await igsCommand(sock, chatId, message, false);
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.fb') || userMessage.startsWith('.facebook'):
+            case /^\.(?:fb|facebook)(?:\s|$)/.test(userMessage):
                 await facebookCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
@@ -3218,6 +3219,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 break;
 
             default:
+                if (userMessage.startsWith('.') && await extraCommandsRouter(sock, chatId, message, userMessage, rawText, { isOwnerOrSudo: isOwnerOrSudoCheck })) {
+                    commandExecuted = true;
+                    break;
+                }
                 if (userMessage.startsWith('.')) {
                     try {
                         await sock.sendMessage(chatId, {

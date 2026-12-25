@@ -484,6 +484,15 @@ async function playCommand(sock, chatId, message) {
             track = { buf: alt.buffer, contentType: alt.contentType, title: videoTitle, provider: alt.source || 'yt-dlp' };
         }
         const { buf: rawAudioBuffer, contentType, title, provider } = track;
+
+        if (video.thumbnail) {
+            try {
+                await sock.sendMessage(chatId, {
+                    image: { url: video.thumbnail },
+                    caption: `🎼 ${video.title || title}`
+                }, { quoted: message });
+            } catch (_) {}
+        }
         const playable = await preparePlayableAudio(rawAudioBuffer, contentType, title);
 
 
