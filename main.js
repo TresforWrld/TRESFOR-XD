@@ -1292,11 +1292,29 @@ function isReplyToBotMessage(sock, message) {
 }
 
 function extractSelectionId(message) {
-    const m = message?.message || {};
+    // Unwrap ephemeral/view-once/device-sent wrappers first: a tap from
+    // the owner's own phone arrives wrapped in deviceSentMessage, and
+    // group taps can arrive inside ephemeralMessage.
+    let m = message?.message || {};
+    for (let i = 0; i < 8; i++) {
+        const next =
+            m.ephemeralMessage?.message ||
+            m.viewOnceMessage?.message ||
+            m.viewOnceMessageV2?.message ||
+            m.viewOnceMessageV2Extension?.message ||
+            m.deviceSentMessage?.message ||
+            m.documentWithCaptionMessage?.message ||
+            m.editedMessage?.message;
+        if (!next) break;
+        m = next;
+    }
     const params = m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
     let interactiveId = '';
     if (params) {
-        try { interactiveId = JSON.parse(params)?.id || ''; } catch (_) {}
+        try {
+            const parsed = JSON.parse(params) || {};
+            interactiveId = parsed.id || parsed.selectedId || parsed.rowId || '';
+        } catch (_) {}
     }
     return (
         m.buttonsResponseMessage?.selectedButtonId ||
@@ -1652,6 +1670,28 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             message.message?.videoMessage?.caption?.trim() ||
             ''
         );
+
+        // Tapped option selections route FIRST, before ban checks,
+        // guards, chatbot or any other handler can swallow them.
+        if (/^(?:tt|song):[1-3]$/.test(userMessage)
+            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage)) {
+            console.log('[SELECTION] tap received:', userMessage, 'chat:', chatId);
+            try {
+                if (await handleTikTokReply(sock, chatId, message)) return;
+                if (await handleSongReply(sock, chatId, message)) return;
+                if (await handleMenuSelection(sock, chatId, message)) return;
+                if (await handleDocFormatReply(sock, chatId, message, userMessage)) return;
+                console.warn('[SELECTION] no handler accepted:', userMessage);
+            } catch (err) {
+                console.error('[SELECTION] handler error:', err?.message || err);
+                try {
+                    await sock.sendMessage(chatId, {
+                        text: '😅 That tap hit a snag — send *.menu* and try again.'
+                    }, { quoted: message });
+                } catch (_) {}
+            }
+            return;
+        }
 
         if (userMessage.startsWith('.')) {
             logCommandCard('COMMAND', [
