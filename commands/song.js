@@ -14,7 +14,7 @@ const path = require('path');
 const { toAudio } = require('../lib/converter');
 const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
-const { adeelAudio, abzAudio } = require('../lib/ytSources');
+const { adeelAudio, abzAudio, emmyToolkitAudio } = require('../lib/ytSources');
 const {
 	getMessageText: getText,
 	getCommandArg,
@@ -438,6 +438,7 @@ function cleanupTempAudioFiles() {
 async function resolveSongAudio(video, targetMode = 'mp3') {
 	const sources = [
 		{ name: 'Adeel', run: () => fetchEmmySource(adeelAudio, video) },
+		{ name: 'Emmy-ytoolkit', run: () => fetchEmmySource(emmyToolkitAudio, video) },
 		{ name: 'SaveTube', run: () => fetchEmmySource(abzAudio, video) },
 		{ name: 'yt-dlp', run: async () => { const r = await require('../lib/ytdlp').getAudio(video); return { buffer: r.buffer, title: r.title }; } },
 		{ name: 'Emmy-YouTube', run: () => fetchEmmySource(emmyYoutubeAudio, video) },

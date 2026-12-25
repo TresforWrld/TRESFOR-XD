@@ -18,7 +18,7 @@ const os = require('os');
 const crypto = require('crypto');
 const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
-const { adeelAudio, abzAudio } = require('../lib/ytSources');
+const { adeelAudio, abzAudio, emmyToolkitAudio } = require('../lib/ytSources');
 
 const API_TIMEOUT_MS = 60000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 180000;
@@ -441,7 +441,7 @@ function musicKey(chatId, message) {
 async function downloadTrackAudio(video, videoTitle) {
     const failures = [];
     const urlSources = [
-        ['Adeel', adeelAudio], ['SaveTube', abzAudio], ['Emmy YouTube', emmyYoutubeAudio]
+        ['Adeel', adeelAudio], ['Emmy-ytoolkit', emmyToolkitAudio], ['SaveTube', abzAudio], ['Emmy YouTube', emmyYoutubeAudio]
     ];
     for (const [name, fn] of urlSources) {
         try {

@@ -715,6 +715,7 @@ function makePublicProvider(endpointBuilder) {
 // before the next even started — that was the multi-minute .video delay.
 const PROVIDER_GROUPS = [
     [
+        { name: 'emmy-ytoolkit', run: async (u, signal) => { const r = await require('../lib/ytSources').emmyToolkitVideo({ youtubeUrl: u, title: '', timeout: 20000, signal }); return { url: r.downloadUrl }; } },
         { name: 'ytdl-neww', run: async (u, signal) => { const r = await require('../lib/ytSources').newwVideo({ youtubeUrl: u, title: '', timeout: 20000, signal }); return { url: r.downloadUrl }; } },
         { name: 'emmy-mux', run: providerEmmyMux },
         { name: 'adeel', run: async (u, signal) => { const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl: u, title: '', timeout: 10000, signal }); return { url: r.downloadUrl }; } },
