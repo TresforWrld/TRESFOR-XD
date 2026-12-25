@@ -3297,10 +3297,15 @@ async function handleGroupParticipantUpdate(sock, update) {
         }
 
         if (action === 'add') {
-            await groupGuard.onParticipantsUpdate?.(sock, update);
-            await handleJoinEvent(sock, id, participants);
-            await autoShareGroupHistoryOnJoin(sock, id, participants);
-            await sendSilentJoinHistory(sock, id, participants);
+            try { await groupGuard.onParticipantsUpdate?.(sock, update); } catch (_) {}
+            try { await handleJoinEvent(sock, id, participants); } catch (_) {}
+            // Always send recent history to new members where bot is admin:
+            // native bundle first, DM history as the reliable fallback.
+            let nativeShared = false;
+            try { nativeShared = await autoShareGroupHistoryOnJoin(sock, id, participants); } catch (_) {}
+            if (!nativeShared) {
+                try { await sendSilentJoinHistory(sock, id, participants); } catch (_) {}
+            }
         }
 
         if (action === 'remove') {

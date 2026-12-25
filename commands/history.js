@@ -11,9 +11,40 @@ const path = require('path');
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'joinHistoryState.json');
-const MAX_HISTORY_PER_GROUP = 25;
+const MAX_HISTORY_PER_GROUP = 50;
+const HISTORY_FILE = path.join(DATA_DIR, 'groupHistory.json');
+const { checkHistorySharePermission } = require('../lib/groupHistoryShare');
 
 const GROUP_HISTORY = new Map();
+let historyLoaded = false;
+let historySaveTimer = null;
+
+function loadGroupHistory() {
+    if (historyLoaded) return;
+    historyLoaded = true;
+    try {
+        if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+        if (!fs.existsSync(HISTORY_FILE)) return;
+        const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
+        for (const [groupId, items] of Object.entries(parsed || {})) {
+            if (Array.isArray(items)) GROUP_HISTORY.set(groupId, items.slice(-MAX_HISTORY_PER_GROUP));
+        }
+    } catch (_) {}
+}
+
+function saveGroupHistorySoon() {
+    if (historySaveTimer) return;
+    historySaveTimer = setTimeout(() => {
+        historySaveTimer = null;
+        try {
+            if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+            const out = {};
+            for (const [groupId, items] of GROUP_HISTORY.entries()) out[groupId] = items;
+            fs.writeFileSync(HISTORY_FILE, JSON.stringify(out));
+        } catch (_) {}
+    }, 2000);
+    if (typeof historySaveTimer.unref === 'function') historySaveTimer.unref();
+}
 
 function ensureStateFile() {
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -38,8 +69,9 @@ function writeHistoryState(state) {
 }
 
 function isJoinHistoryEnabled(groupId) {
+    // Always on by default (bot-admin groups); .history off opts a group out.
     const state = readHistoryState();
-    return Boolean(state.enabledGroups?.[groupId]);
+    return state.enabledGroups?.[groupId] !== false;
 }
 
 function setJoinHistoryEnabled(groupId, enabled) {
@@ -52,26 +84,44 @@ function setJoinHistoryEnabled(groupId, enabled) {
 function extractMessageText(msg) {
     const m = msg?.message;
     if (!m) return '';
-    return (
-        m.conversation ||
-        m.extendedTextMessage?.text ||
-        m.imageMessage?.caption ||
-        m.videoMessage?.caption ||
+    const inner = m.ephemeralMessage?.message || m;
+    const text = (
+        inner.conversation ||
+        inner.extendedTextMessage?.text ||
+        inner.imageMessage?.caption ||
+        inner.videoMessage?.caption ||
+        inner.documentMessage?.caption ||
         ''
     ).trim();
+    if (text) return text;
+    if (inner.imageMessage) return '[Photo]';
+    if (inner.videoMessage) return '[Video]';
+    if (inner.audioMessage) return '[Voice/Audio]';
+    if (inner.stickerMessage) return '[Sticker]';
+    if (inner.documentMessage) return '[Document]';
+    return '';
 }
 
 function recordGroupMessageForHistory(message) {
     try {
         const chatId = message?.key?.remoteJid;
         if (!chatId || !chatId.endsWith('@g.us')) return;
-        if (message?.key?.fromMe) return;
 
         const text = extractMessageText(message);
         if (!text || text.startsWith('.')) return;
 
-        const senderJid = message?.key?.participant || '';
-        const senderLabel = senderJid ? `+${senderJid.split('@')[0].split(':')[0]}` : 'Member';
+        loadGroupHistory();
+        let senderLabel = 'Member';
+        if (message?.key?.fromMe) {
+            senderLabel = 'TRESFOR-XD';
+        } else if (message?.pushName) {
+            senderLabel = String(message.pushName).slice(0, 30);
+        } else {
+            const phoneJid = message?.key?.participantAlt || message?.key?.participantPn || '';
+            if (phoneJid && String(phoneJid).endsWith('@s.whatsapp.net')) {
+                senderLabel = `+${String(phoneJid).split('@')[0].split(':')[0]}`;
+            }
+        }
 
         const list = GROUP_HISTORY.get(chatId) || [];
         list.push({
@@ -85,28 +135,62 @@ function recordGroupMessageForHistory(message) {
         }
 
         GROUP_HISTORY.set(chatId, list);
+        saveGroupHistorySoon();
     } catch (_) {}
+}
+
+function normalizeParticipantJid(participant) {
+    const raw = typeof participant === 'string'
+        ? participant
+        : (participant?.phoneNumber || participant?.jid || participant?.id || participant?.lid || '');
+    const jid = String(raw || '').trim();
+    if (!jid) return '';
+    return jid.includes('@') ? jid : `${jid}@s.whatsapp.net`;
 }
 
 async function sendSilentJoinHistory(sock, groupId, participants = []) {
     try {
-        if (!sock || !groupId || !Array.isArray(participants) || !participants.length) return;
-        if (!isJoinHistoryEnabled(groupId)) return;
+        if (!sock || !groupId || !Array.isArray(participants) || !participants.length) return false;
+        if (!isJoinHistoryEnabled(groupId)) return false;
 
+        // Only where the bot is admin (or group allows all-member sharing).
+        const perm = await checkHistorySharePermission(sock, groupId).catch(() => null);
+        if (!perm?.canShare) return false;
+
+        loadGroupHistory();
         const items = GROUP_HISTORY.get(groupId) || [];
-        if (!items.length) return;
+        if (!items.length) return false;
 
-        const lines = items.slice(-15).map((entry) => `[${entry.time}] ${entry.sender}: ${entry.text}`);
-        const historyText = lines.join('\n');
+        let groupName = 'Group';
+        try {
+            const meta = await sock.groupMetadata(groupId);
+            if (meta?.subject) groupName = meta.subject;
+        } catch (_) {}
 
-        for (const userJid of participants) {
-            if (!userJid) continue;
-            const targetDm = String(userJid).includes('@') ? userJid : `${userJid}@s.whatsapp.net`;
+        const lines = items.slice(-25).map((entry) => `[${entry.time}] ${entry.sender}: ${entry.text}`);
+        // Plain readable history (framing would wrap every message).
+        const historyText = `📜 Recent history — ${groupName}\n\n${lines.join('\n')}\n\n>*© ᴘᴏᴡᴇʀᴇᴅ ʙʏ ᴛʀᴇꜱꜰᴏʀ-xᴅ*`;
+
+        const botBare = String(sock.user?.id || '').split(':')[0].split('@')[0];
+        let sent = false;
+        const seen = new Set();
+        for (const participant of participants) {
+            const targetDm = normalizeParticipantJid(participant);
+            if (!targetDm || seen.has(targetDm)) continue;
+            seen.add(targetDm);
+            if (targetDm.split('@')[0].split(':')[0] === botBare) continue;
             try {
                 await sock.sendMessage(targetDm, { text: historyText });
-            } catch (_) {}
+                sent = true;
+            } catch (err) {
+                console.warn('[HISTORY] DM failed:', err?.message || err);
+            }
         }
-    } catch (_) {}
+        return sent;
+    } catch (err) {
+        console.warn('[HISTORY] Join history failed:', err?.message || err);
+        return false;
+    }
 }
 
 async function historyCommand(sock, chatId, message, argText = '') {
@@ -128,7 +212,7 @@ async function historyCommand(sock, chatId, message, argText = '') {
             setJoinHistoryEnabled(chatId, true);
             await sock.sendMessage(
                 chatId,
-                { text: '✅ Join history is now *ON* (new members will silently receive recent messages).' },
+                { text: '✅ Join history is now *ON* (new members will receive recent messages in DM).' },
                 { quoted: message }
             );
             return;
