@@ -111,6 +111,12 @@ function getRawMenuSections(prefix) {
         {
             title: '🌐 CORE INFO',
             commands: [
+                { cmd: `${prefix}cmdsections` },
+                { cmd: `${prefix}sec <name|#>` },
+                { cmd: `${prefix}new` },
+                { cmd: `${prefix}requestcmd <idea>` },
+                { cmd: `${prefix}topmembers` },
+                { cmd: `${prefix}categories` },
                 { cmd: `${prefix}help` },
                 { cmd: `${prefix}menu` },
                 { cmd: `${prefix}newcmds`, addedAt: '2026-12-09T19:28:00Z' },
@@ -137,6 +143,13 @@ function getRawMenuSections(prefix) {
         {
             title: '👮 GROUP ADMIN',
             commands: [
+                { cmd: `${prefix}infogp` },
+                { cmd: `${prefix}infogrupo` },
+                { cmd: `${prefix}listreqs` },
+                { cmd: `${prefix}anularlink` },
+                { cmd: `${prefix}listadmin` },
+                { cmd: `${prefix}revoke` },
+                { cmd: `${prefix}antimention <on/off>` },
                 { cmd: `${prefix}add <number/@user>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}antigroupmention <on/off/kick>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}save [phone/@user/latest/list]`, addedAt: '2026-12-09T19:28:00Z' },
@@ -180,6 +193,9 @@ function getRawMenuSections(prefix) {
         {
             title: '🔐 OWNER CONTROLS',
             commands: [
+                { cmd: `${prefix}clearsesi` },
+                { cmd: `${prefix}areact <on/off>` },
+                { cmd: `${prefix}autoreaction <on/off>` },
                 { cmd: `${prefix}tostatus [text/media]`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}broadcast [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}bc [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
@@ -223,6 +239,12 @@ function getRawMenuSections(prefix) {
         {
             title: '🎓 UNIVERSITY',
             commands: [
+                { cmd: `${prefix}dict <word>` },
+                { cmd: `${prefix}thesaurus <word>` },
+                { cmd: `${prefix}finddoc <topic>` },
+                { cmd: `${prefix}translate <text> <lang>` },
+                { cmd: `${prefix}cancelremind <id>` },
+                { cmd: `${prefix}myreminders` },
                 { cmd: `${prefix}define <word>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}docfind <topic> [pdf|doc|md]`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}cite <auth|yr|title|src>`, addedAt: '2026-12-10T00:00:00Z' },
@@ -247,6 +269,15 @@ function getRawMenuSections(prefix) {
         {
             title: '🎌 ANIME ANICADE',
             commands: [
+                { cmd: `${prefix}anirec` },
+                { cmd: `${prefix}anisite` },
+                { cmd: `${prefix}animewall` },
+                { cmd: `${prefix}animu` },
+                { cmd: `${prefix}animuquote` },
+                { cmd: `${prefix}randanime` },
+                { cmd: `${prefix}watchanime <title>` },
+                { cmd: `${prefix}wallpaper <query>` },
+                { cmd: `${prefix}awall` },
                 { cmd: `${prefix}anicade`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}anime <title>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}animerec`, addedAt: TODAY_ADDED_AT },
@@ -258,6 +289,11 @@ function getRawMenuSections(prefix) {
         {
             title: '🛠️ USEFUL TOOLS',
             commands: [
+                { cmd: `${prefix}tourl (reply media)` },
+                { cmd: `${prefix}screenshot <link>` },
+                { cmd: `${prefix}ssweb <link>` },
+                { cmd: `${prefix}iss` },
+                { cmd: `${prefix}app <name>` },
                 { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}qr <text>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}shorten <link>`, addedAt: '2026-12-09T00:00:00Z' },
@@ -281,6 +317,7 @@ function getRawMenuSections(prefix) {
         {
             title: '🤖 AI CHAT',
             commands: [
+                { cmd: `${prefix}dalle <prompt>` },
                 { cmd: `${prefix}gpt <question>` },
                 { cmd: `${prefix}gemini <question>` },
                 { cmd: `${prefix}imagine <prompt>` },
@@ -299,6 +336,12 @@ function getRawMenuSections(prefix) {
         {
             title: '📥 MEDIA DOWNLOADS',
             commands: [
+                { cmd: `${prefix}mp3 <song>` },
+                { cmd: `${prefix}music <song>` },
+                { cmd: `${prefix}ytmp3 <link>` },
+                { cmd: `${prefix}ig <link>` },
+                { cmd: `${prefix}insta <link>` },
+                { cmd: `${prefix}gdl <link>` },
                 { cmd: `${prefix}movie <title>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}apk <app name>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}yvideo <video name>`, addedAt: '2026-12-09T19:28:00Z' },
@@ -318,6 +361,18 @@ function getRawMenuSections(prefix) {
         {
             title: '🎨 MEDIA EDITOR',
             commands: [
+                { cmd: `${prefix}emix <emj1>+<emj2>` },
+                { cmd: `${prefix}enhance (reply image)` },
+                { cmd: `${prefix}upscale (reply image)` },
+                { cmd: `${prefix}rmbg (reply image)` },
+                { cmd: `${prefix}nobg (reply image)` },
+                { cmd: `${prefix}steal <packname>` },
+                { cmd: `${prefix}tg <link>` },
+                { cmd: `${prefix}stickertelegram <link>` },
+                { cmd: `${prefix}telesticker <link>` },
+                { cmd: `${prefix}spack <pack>` },
+                { cmd: `${prefix}ssearch <query>` },
+                { cmd: `${prefix}tomp3 (reply video)` },
                 { cmd: `${prefix}audiosticker (reply audio)`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}asticker (reply audio)`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}sticker` },
@@ -362,6 +417,9 @@ function getRawMenuSections(prefix) {
         {
             title: '🎮 ARCADE GAMES',
             commands: [
+                { cmd: `${prefix}move <1-9>` },
+                { cmd: `${prefix}surrender` },
+                { cmd: `${prefix}gn <number>` },
                 { cmd: `${prefix}connect4 @user`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}c4 @user`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: 'c1-c7', addedAt: '2026-12-09T00:00:00Z' },
@@ -403,6 +461,12 @@ function getRawMenuSections(prefix) {
         {
             title: '🎉 SOCIAL FUN',
             commands: [
+                { cmd: `${prefix}shayri` },
+                { cmd: `${prefix}vibecheck @user` },
+                { cmd: `${prefix}lovenight @user` },
+                { cmd: `${prefix}char @user` },
+                { cmd: `${prefix}charcheck @user` },
+                { cmd: `${prefix}waste @user` },
                 { cmd: `${prefix}roast @user`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}flip`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}coin`, addedAt: '2026-12-09T00:00:00Z' },
@@ -427,6 +491,7 @@ function getRawMenuSections(prefix) {
         {
             title: '🧩 CARDS EFFECTS',
             commands: [
+                { cmd: `${prefix}itssostupid` },
                 { cmd: `${prefix}heart` },
                 { cmd: `${prefix}horny` },
                 { cmd: `${prefix}circle` },
@@ -1061,13 +1126,6 @@ async function helpCommand(sock, chatId, message, _channelLink = null, forceFull
     try {
         if (!sock || !chatId || !message?.key) return;
 
-        const rawCmd = String(
-            message.message?.conversation || message.message?.extendedTextMessage?.text || ''
-        ).trim().toLowerCase();
-        if (!forceFull && !/\ball\b/.test(rawCmd)) {
-            await sendMenuSelector(sock, chatId, message);
-            return;
-        }
 
         const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
         const version = settings.version || '2.0';
@@ -1137,6 +1195,10 @@ async function helpCommand(sock, chatId, message, _channelLink = null, forceFull
                 },
                 { quoted: message }
             );
+        }
+
+        if (!forceFull) {
+            try { await sendMenuSelector(sock, chatId, message); } catch (_) {}
         }
     } catch (error) {
         console.error('[HELP] Error in help command:', error?.message || error);
