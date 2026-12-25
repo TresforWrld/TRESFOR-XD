@@ -1,19 +1,81 @@
 const TicTacToe = require('../lib/tictactoe');
 const { sendOptionMenu } = require('../lib/downloadOptions');
 
+const SQUARE_NAMES = ['Top-left', 'Top-middle', 'Top-right', 'Middle-left', 'Center', 'Middle-right', 'Bottom-left', 'Bottom-middle', 'Bottom-right'];
+const NUM_EMOJI = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣'];
+const tttScores = new Map(); // chatId -> {x, o, draws}
+
+function prettyBoard(game, winLine = null) {
+    const cell = (v, i) => {
+        if (winLine && winLine.includes(i)) return v === 'X' ? '🟥' : '🟦';
+        if (v === 'X') return '❎';
+        if (v === 'O') return '⭕';
+        return NUM_EMOJI[i];
+    };
+    const b = game.render().map(cell);
+    return [
+        `${b[0]} ┃ ${b[1]} ┃ ${b[2]}`,
+        '━━╋━━╋━━',
+        `${b[3]} ┃ ${b[4]} ┃ ${b[5]}`,
+        '━━╋━━╋━━',
+        `${b[6]} ┃ ${b[7]} ┃ ${b[8]}`
+    ];
+}
+
+function winningLine(game) {
+    const board = game.render();
+    const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+    return lines.find((l) => board[l[0]] === board[l[1]] && board[l[1]] === board[l[2]]
+        && (board[l[0]] === 'X' || board[l[0]] === 'O')) || null;
+}
+
+function playerLabel(jid) {
+    return jid === BOT_JID ? '🤖 TRESFOR-XD' : `@${String(jid || '').split('@')[0]}`;
+}
+
 async function sendBoardWithMoves(sock, chatId, room, headerLines) {
-    const [row1, row2, row3] = renderBoardRows(room.game);
     const board = room.game.render();
     const empty = board.map((v, i) => (v === 'X' || v === 'O' ? null : i + 1)).filter(Boolean);
     const turnJid = room.game.currentTurn;
-    const turnLabel = turnJid === BOT_JID ? '🤖 Bot' : `@${String(turnJid).split('@')[0]}`;
+    const turnMark = turnJid === room.game.playerO ? '⭕' : '❎';
+    const score = tttScores.get(chatId);
+    const scoreLine = score
+        ? `🏆 Score — ❎ ${score.x} · ⭕ ${score.o} · 🤝 ${score.draws}`
+        : null;
     await sendOptionMenu(sock, chatId, {
-        text: [...headerLines, row1, row2, row3, `🎲 Turn: ${turnLabel}`, '👇 Tap a square to move:'].join('\n'),
+        text: [
+            ...headerLines,
+            `❎ ${playerLabel(room.game.playerX)}`,
+            `⭕ ${playerLabel(room.game.playerO)}`,
+            ...(scoreLine ? [scoreLine] : []),
+            '',
+            ...prettyBoard(room.game),
+            '',
+            `🎲 Turn: ${playerLabel(turnJid)} ${turnMark}`,
+            '👇 Tap a square to move:'
+        ].join('\n'),
         options: [
-            ...empty.map((n) => ({ id: `ttt:${n}`, title: `Square ${n}`, description: `Place your mark on ${n}` })),
+            ...empty.map((n) => ({
+                id: `ttt:${n}`,
+                title: `${NUM_EMOJI[n - 1]} ${SQUARE_NAMES[n - 1]}`,
+                description: `Place ${turnMark} on square ${n}`
+            })),
             { id: 'ttt:quit', title: '🏳️ Surrender', description: 'Give up this game' }
         ],
-        buttonText: 'Tap your move'
+        buttonText: '🎮 Tap your move',
+        hideOptionsList: true
+    });
+}
+
+async function sendFinalWithRematch(sock, chatId, room, finalStr) {
+    await sendOptionMenu(sock, chatId, {
+        text: finalStr,
+        options: [
+            { id: 'ttt:again', title: '🤖 Play vs Bot', description: 'Rematch against TRESFOR-XD' },
+            { id: 'ttt:friend', title: '👥 Play a Friend', description: 'Open a PvP room' }
+        ],
+        buttonText: '🔁 Play again',
+        hideOptionsList: true
     });
 }
 
@@ -57,8 +119,8 @@ function renderBoardRows(game) {
 }
 
 function buildFinalResultsMessage({ room, winnerJid, loserJid, isTie, isSurrender }) {
-    const tag = (jid) => `@${String(jid || '').split('@')[0]}`;
-    const [row1, row2, row3] = renderBoardRows(room.game);
+    const tag = (jid) => (jid === BOT_JID ? '🤖 TRESFOR-XD' : `@${String(jid || '').split('@')[0]}`);
+    const [row1, , row2, , row3] = prettyBoard(room.game, winningLine(room.game));
     const totalTurns = Number(room.game.turns || 0);
 
     const outcomeLines = [];
@@ -261,23 +323,15 @@ async function handleTicTacToeMove(sock, chatId, senderId, text) {
                 isSurrender
             });
 
-            const mentions = [
-                room.game.playerX,
-                room.game.playerO,
-                winner,
-                loser
-            ].filter(Boolean);
+            const score = tttScores.get(room.x) || { x: 0, o: 0, draws: 0 };
+            if (isTie) score.draws += 1;
+            else if (winner === room.game.playerX) score.x += 1;
+            else if (winner === room.game.playerO) score.o += 1;
+            tttScores.set(room.x, score);
 
-            await sock.sendMessage(room.x, {
-                text: finalStr,
-                mentions
-            });
-
+            await sendFinalWithRematch(sock, room.x, room, finalStr);
             if (room.o && room.x !== room.o) {
-                await sock.sendMessage(room.o, {
-                    text: finalStr,
-                    mentions
-                });
+                await sendFinalWithRematch(sock, room.o, room, finalStr);
             }
 
             delete games[room.id];
