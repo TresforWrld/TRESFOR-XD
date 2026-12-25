@@ -604,6 +604,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}rules [set/clear]`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}afk [reason]`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}poll <q|a|b>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}autopoll [on/off]`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}tagadmins`, addedAt: EXTRA_ADDED_AT }
             ]
         },
@@ -1074,7 +1075,7 @@ async function newCommandsCommand(sock, chatId, message) {
     }
 }
 
-async function sendMenuSelector(sock, chatId, message) {
+async function sendMenuSelector(sock, chatId, message, fullMenuText = null, imageBuffer = null) {
     const prefix = settings.prefix || '.';
     const sections = getMenuSections(prefix);
     const activeCount = sections.flatMap((sec) => sec.commands).length;
@@ -1087,10 +1088,12 @@ async function sendMenuSelector(sock, chatId, message) {
         }))
     ];
     await sendOptionMenu(sock, chatId, {
-        text: `🤖 TRESFOR-XD Menu\n${activeCount} Commands • Online 24/7\nChoose a section:`,
+        text: fullMenuText || `🤖 TRESFOR-XD Menu\n${activeCount} Commands • Online 24/7\nChoose a section:`,
         options,
         quoted: message,
-        buttonText: 'Choose a section'
+        buttonText: 'Choose a section',
+        image: imageBuffer || undefined,
+        rawBody: Boolean(fullMenuText)
     });
 }
 
@@ -1173,32 +1176,26 @@ async function helpCommand(sock, chatId, message, _channelLink = null, forceFull
             path.join(__dirname, '../assets/bot_image.jpg')
         ];
         const imagePath = candidatePaths.find((p) => fs.existsSync(p));
+        const imageBuffer = imagePath ? fs.readFileSync(imagePath) : null;
 
-        if (imagePath) {
-            const imageBuffer = fs.readFileSync(imagePath);
-            await sock.sendMessage(
-                chatId,
-                {
+        if (forceFull) {
+            // Selector "All Commands": plain full menu, no selector again.
+            if (imageBuffer) {
+                await sock.sendMessage(chatId, {
                     image: imageBuffer,
                     caption: helpMessage,
                     ...getNewsletterContext(mentions)
-                },
-                { quoted: message }
-            );
-        } else {
-            console.error('[HELP] Bot image not found in:', candidatePaths);
-            await sock.sendMessage(
-                chatId,
-                {
+                }, { quoted: message });
+            } else {
+                await sock.sendMessage(chatId, {
                     text: helpMessage,
                     ...getNewsletterContext(mentions)
-                },
-                { quoted: message }
-            );
-        }
-
-        if (!forceFull) {
-            try { await sendMenuSelector(sock, chatId, message); } catch (_) {}
+                }, { quoted: message });
+            }
+        } else {
+            // One single message: full menu as the body, bot image as
+            // header, section selector attached as the button.
+            await sendMenuSelector(sock, chatId, message, helpMessage, imageBuffer);
         }
     } catch (error) {
         console.error('[HELP] Error in help command:', error?.message || error);

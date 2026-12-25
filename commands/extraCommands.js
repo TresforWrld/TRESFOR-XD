@@ -40,6 +40,57 @@ const audioFx = require('./audioFx');
 const BOOT_AT = Date.now();
 const guessGames = new Map(); // chatId:sender -> {n, tries}
 const mathGames = new Map(); // chatId:sender -> answer
+const AUTOPOLL_QUESTIONS = [
+    ['Best time to chat?', 'Morning', 'Afternoon', 'Evening', 'Midnight'],
+    ['Tea or coffee?', 'Tea', 'Coffee', 'Both', 'Neither'],
+    ['Weekend plan?', 'Rest', 'Outing', 'Work', 'Church'],
+    ['Favourite music?', 'Afrobeats', 'Gospel', 'Hip-hop', 'Amapiano'],
+    ['Phone brand?', 'Samsung', 'Tecno', 'Infinix', 'iPhone'],
+    ['Best Zambian food?', 'Nshima + chicken', 'Nshima + fish', 'Ifisashi', 'T-bone'],
+    ['Football team?', 'Man United', 'Arsenal', 'Chelsea', 'Liverpool'],
+    ['Movie night pick?', 'Action', 'Comedy', 'Drama', 'Horror']
+];
+let autopollTimer = null;
+let autopollSock = null;
+function autopollState() {
+    try {
+        const fs = require('fs'); const path = require('path');
+        const file = path.join(process.cwd(), 'data', 'autopoll.json');
+        return { file, data: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {} };
+    } catch (_) { return { file: null, data: {} }; }
+}
+function saveAutopoll(file, data) {
+    try {
+        const fs = require('fs'); const path = require('path');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    } catch (_) {}
+}
+async function sendAutoPoll(sock, chatId, custom) {
+    const q = custom || AUTOPOLL_QUESTIONS[Math.floor(Math.random() * AUTOPOLL_QUESTIONS.length)];
+    await sock.sendMessage(chatId, {
+        poll: { name: String(q[0]).slice(0, 250), values: q.slice(1, 13).map((v) => String(v).slice(0, 100)), selectableCount: 1 }
+    });
+}
+function startAutopollScheduler(sock) {
+    autopollSock = sock;
+    if (autopollTimer) return;
+    autopollTimer = setInterval(async () => {
+        try {
+            const { file, data } = autopollState();
+            let changed = false;
+            for (const [chatId, cfg] of Object.entries(data)) {
+                if (!cfg?.enabled) continue;
+                if (Date.now() - (cfg.lastAt || 0) < 20 * 60 * 60 * 1000) continue;
+                await sendAutoPoll(autopollSock, chatId).catch(() => {});
+                cfg.lastAt = Date.now();
+                changed = true;
+            }
+            if (changed && file) saveAutopoll(file, data);
+        } catch (_) {}
+    }, 60 * 60 * 1000);
+    if (autopollTimer.unref) autopollTimer.unref();
+}
 
 function cloneWithText(message, text) {
     return {
@@ -530,6 +581,37 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
         } catch (_) {
             await sock.sendMessage(chatId, { react: { text: '❤️', key: quotedKey } }).catch(() => {});
         }
+        return true;
+    }
+
+    if (cmd === 'autopoll') {
+        startAutopollScheduler(sock);
+        const sub = arg.trim().toLowerCase();
+        if (sub === 'on' || sub === 'off') {
+            if (!chatId.endsWith('@g.us')) {
+                await reply(sock, chatId, message, '📊 AutoPoll daily mode works in groups. Use *.autopoll* for an instant poll.');
+                return true;
+            }
+            const { file, data } = autopollState();
+            data[chatId] = { enabled: sub === 'on', lastAt: sub === 'on' ? 0 : (data[chatId]?.lastAt || 0) };
+            if (file) saveAutopoll(file, data);
+            await reply(sock, chatId, message,
+                sub === 'on'
+                    ? '📊 AutoPoll ON — a fresh poll will be posted here daily.'
+                    : '📊 AutoPoll OFF for this group.');
+            if (sub === 'on') await sendAutoPoll(sock, chatId).catch(() => {});
+            return true;
+        }
+        if (arg.includes('|')) {
+            const parts = arg.split('|').map((x) => x.trim()).filter(Boolean);
+            if (parts.length < 3) {
+                await reply(sock, chatId, message, '📊 Usage: *.autopoll Question | option 1 | option 2*');
+                return true;
+            }
+            await sendAutoPoll(sock, chatId, parts);
+            return true;
+        }
+        await sendAutoPoll(sock, chatId);
         return true;
     }
 
