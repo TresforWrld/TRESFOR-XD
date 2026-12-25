@@ -494,6 +494,18 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
 
             let updated = { ...content };
 
+            // Full image, no cropped/blurred sides: tell WhatsApp the
+            // real aspect ratio of every image buffer we send.
+            if (Buffer.isBuffer(updated.image) && !updated.width && !updated.height) {
+                try {
+                    const dims = imageSize(updated.image);
+                    if (dims?.width && dims?.height) {
+                        updated.width = dims.width;
+                        updated.height = dims.height;
+                    }
+                } catch (_) {}
+            }
+
             if (!isNewsletterTarget) {
                 if (typeof updated.text === 'string' && updated.text.trim()) {
                     updated.text = applyNewUnicodeOverride(updated.text, activeMeta);
@@ -650,6 +662,7 @@ const {
     handleIncomingViewOnce: handleAntiViewOnce
 } = viewOnceCommand;
 const { installSendTracker, runWithContext, checkReply, senderIds } = require('./lib/replyGate');
+const { imageSize } = require('./lib/imageSize');
 const clearSessionCommand = require('./commands/clearsession');
 const { autoStatusCommand, handleStatusUpdate } = require('./commands/autostatus');
 const { cacheStatusMessage, saveStatusCommand } = require('./commands/save');
@@ -664,7 +677,8 @@ const antiGroupMentionCommand = require('./commands/antigroupmention');
 const { handleAntiGroupMention } = require('./commands/antigroupmention');
 const apkCommand = require('./commands/apk');
 const movieCommand = require('./commands/movie');
-const { handleDocFormatReply } = require('./commands/docfind');
+const docFindCommand = require('./commands/docfind');
+const { handleDocFormatReply } = docFindCommand;
 const { requestCommandCmd, listCommandRequestsCmd } = require('./commands/cmdreq');
 
 // ----------------------------------------------------------------------------
@@ -1669,7 +1683,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         } catch (_) {}
 
         try {
-            if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage) || /^(?:tt|song):[1-3]$/.test(userMessage) || /^menu:(?:all|s\d+)$/.test(userMessage)) {
+            if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage) || /^(?:tt|song):[1-3]$/.test(userMessage) || /^(?:menu:(?:all|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage)) {
                 const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
                 if (menuGate.allowed) {
                     adoptGate(gateCtx, menuGate);
@@ -1682,6 +1696,9 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                     const handledMenu = await handleMenuSelection(sock, chatId, message);
                     if (handledMenu) return;
+
+                    const handledDoc = await handleDocFormatReply(sock, chatId, message, userMessage);
+                    if (handledDoc) return;
                 }
             }
         } catch (_) {}
@@ -2119,7 +2136,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
             case userMessage.startsWith('.docfind') || userMessage.startsWith('.finddoc'): {
                 const docArgs = rawText.replace(/^\.(?:docfind|finddoc)\b/i, '').trim().split(/\s+/).filter(Boolean);
-                await uniDocfindCommand(sock, chatId, message, docArgs);
+                await docFindCommand(sock, chatId, message, docArgs);
                 commandExecuted = true;
                 break;
             }

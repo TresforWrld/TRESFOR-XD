@@ -190,7 +190,12 @@ async function getChanges(fromSha, latest) {
         try {
             const cmp = await gh(`/repos/${REPO}/compare/${fromSha}...${latest.sha}?per_page=100`);
             const out = summarizeChanges({ commits: cmp.commits || [], files: cmp.files || [] });
-            out.behind = cmp.total_commits || cmp.ahead_by || out.commitCount;
+            // status 'behind'/'identical' or ahead_by 0 means the installed
+            // version is NOT older than latest — no update available.
+            out.behind = (cmp.status === 'behind' || cmp.status === 'identical')
+                ? 0
+                : (cmp.ahead_by || 0);
+            out.status = cmp.status;
             return out;
         } catch (err) {
             console.warn('[UPDATE] compare failed, using recent commits:', err?.response?.status || err?.message || err);
@@ -425,6 +430,15 @@ async function checkUpdateCommand(sock, chatId, message) {
         }
 
         const changes = await getChanges(state.sha, latest);
+        if (state.sha && changes && !changes.behind) {
+            await sock.sendMessage(chatId, {
+                text: formatCard('✅ 𝐔𝐏 𝐓𝐎 𝐃𝐀𝐓𝐄', [
+                    `Version : ${state.sha.slice(0, 7)}`,
+                    'You are on the newest version.'
+                ], { includeFooterEmoji: false })
+            }, { quoted: message });
+            return;
+        }
         await sock.sendMessage(chatId, {
             text: formatCard('🆕 𝐔𝐏𝐃𝐀𝐓𝐄 𝐀𝐕𝐀𝐈𝐋𝐀𝐁𝐋𝐄', [
                 `Latest  : ${latest.short} (${latest.branch})`,
@@ -498,6 +512,11 @@ function startAutoUpdate(sock, ownerJid, everyHours = 6) {
             const latest = await getLatest();
             const state = readState();
             if (state.sha === latest.sha) return;
+            // Installed version is newer than (or same age as) latest:
+            // never warn about a "new" update that is actually older.
+            if (state.date && latest.iso && latest.iso <= state.date) return;
+            const preChanges = state.sha ? await getChanges(state.sha, latest) : null;
+            if (state.sha && preChanges && !preChanges.behind) return;
 
             if (String(process.env.AUTO_UPDATE).toLowerCase() === 'true') {
                 busy = true;
@@ -510,7 +529,7 @@ function startAutoUpdate(sock, ownerJid, everyHours = 6) {
 
             if (state.notifiedSha === latest.sha) return; // already warned about this version
 
-            const changes = await getChanges(state.sha, latest);
+            const changes = preChanges || await getChanges(state.sha, latest);
             const { date, time } = fmtDateTime(latest.iso);
             const behind = changes?.behind;
             await currentSock.sendMessage(ownerJid, {

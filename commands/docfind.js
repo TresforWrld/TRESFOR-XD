@@ -10,6 +10,7 @@
 const axios = require('axios');
 const { formatCard, formatError } = require('../lib/uiFormat');
 const { runSelfEditingProgress } = require('../lib/progressReporter');
+const { sendOptionMenu, getChoice } = require('../lib/downloadOptions');
 
 const HTTP_TIMEOUT_MS = 12000;
 const PENDING_DOC_TTL_MS = 5 * 60 * 1000;
@@ -36,7 +37,8 @@ function normalizeFormat(token = '') {
     const clean = String(token || '').trim().toLowerCase().replace(/^\.+/, '');
     if (clean === 'pdf') return 'pdf';
     if (clean === 'doc' || clean === 'docx' || clean === 'word') return 'doc';
-    if (clean === 'md' || clean === 'markdown' || clean === 'txt') return 'md';
+    if (clean === 'txt' || clean === 'text' || clean === 'plain') return 'txt';
+    if (clean === 'md' || clean === 'markdown') return 'md';
     return null;
 }
 
@@ -92,7 +94,27 @@ async function searchInternetDocs(query, limit = 3) {
         console.warn('[DOCFIND] OpenAlex search warning:', err?.message || err);
     }
 
-    if (!items.length) {
+    try {
+        const ssUrl = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(query)}&limit=${limit}&fields=title,year,authors,abstract,openAccessPdf,externalIds,venue`;
+        const ssRes = await axios.get(ssUrl, { timeout: HTTP_TIMEOUT_MS });
+        for (const w of (ssRes.data?.data || [])) {
+            if (items.some((i) => i.title.toLowerCase() === String(w.title || '').toLowerCase())) continue;
+            items.push({
+                title: w.title || 'Untitled Document',
+                year: w.year || 'n.d.',
+                authors: (w.authors || []).map((a) => a?.name).filter(Boolean),
+                venue: w.venue || 'Semantic Scholar',
+                doi: w.externalIds?.DOI ? `https://doi.org/${w.externalIds.DOI}` : '',
+                pdfUrl: w.openAccessPdf?.url || '',
+                url: w.externalIds?.DOI ? `https://doi.org/${w.externalIds.DOI}` : '',
+                abstract: w.abstract || ''
+            });
+        }
+    } catch (err) {
+        console.warn('[DOCFIND] Semantic Scholar warning:', err?.message || err);
+    }
+
+    if (items.length < limit) {
         try {
             const crUrl = `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(query)}&rows=${limit}`;
             const crRes = await axios.get(crUrl, {
@@ -171,6 +193,43 @@ function safeFileSlug(title = 'document') {
         .slice(0, 40) || 'research_doc';
 }
 
+function makeSimplePdf(title, bodyText) {
+    const esc = (t) => String(t).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
+        .replace(/[^\x20-\x7E]/g, '');
+    const lines = [];
+    for (const raw of `${title}\n\n${bodyText}`.split('\n')) {
+        let line = raw;
+        while (line.length > 92) { lines.push(line.slice(0, 92)); line = line.slice(92); }
+        lines.push(line);
+    }
+    const pages = [];
+    for (let i = 0; i < lines.length; i += 46) pages.push(lines.slice(i, i + 46));
+    if (!pages.length) pages.push([]);
+    let pdf = '%PDF-1.4\n';
+    const offsets = [];
+    const addObj = (content) => {
+        offsets.push(Buffer.byteLength(pdf));
+        pdf += `${offsets.length} 0 obj\n${content}\nendobj\n`;
+        return offsets.length;
+    };
+    const fontId = 3 + pages.length * 2;
+    addObj('<< /Type /Catalog /Pages 2 0 R >>');
+    addObj(`<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}] /Count ${pages.length} >>`);
+    pages.forEach((pageLines, i) => {
+        const stream = ['BT /F1 11 Tf 48 792 Td 14 TL',
+            ...pageLines.map((l, j) => `${j ? 'T* ' : ''}(${esc(l)}) Tj`),
+            'ET'].join('\n');
+        addObj(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`);
+        addObj(`<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`);
+    });
+    addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+    const xrefAt = Buffer.byteLength(pdf);
+    pdf += `xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n`;
+    for (const off of offsets) pdf += `${String(off).padStart(10, '0')} 00000 n \n`;
+    pdf += `trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`;
+    return Buffer.from(pdf, 'latin1');
+}
+
 async function deliverDocumentItem(sock, chatId, message, docItem, format, existingMsg = null) {
     const slug = safeFileSlug(docItem.title);
     const chosenFmt = normalizeFormat(format) || 'md';
@@ -184,7 +243,7 @@ async function deliverDocumentItem(sock, chatId, message, docItem, format, exist
             '📥 𝐃𝐎𝐂𝐔𝐌𝐄𝐍𝐓 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃',
             [
                 { lines: [`⬇️ Downloading PDF: *${docItem.title}*...`, `Source : ${docItem.pdfUrl}`] },
-                { delayMs: 3500, lines: ['⚙️ Preparing PDF attachment...', 'Almost ready...'] }
+                { lines: ['⚙️ Preparing PDF attachment...', 'Almost ready...'] }
             ],
             existingMsg
         );
@@ -255,13 +314,26 @@ async function deliverDocumentItem(sock, chatId, message, docItem, format, exist
         '📥 𝐃𝐎𝐂𝐔𝐌𝐄𝐍𝐓 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃',
         [
             { lines: [`⬇️ Fetching *${docItem.title}* (${chosenFmt.toUpperCase()})...`, 'Source : Online Scholarly Index'] },
-            { delayMs: 3500, lines: [`⚙️ Packaging *.${chosenFmt}* file...`, 'Almost ready...'] }
+            { lines: [`⚙️ Packaging *.${chosenFmt}* file...`, 'Almost ready...'] }
         ],
         existingMsg
     );
 
-    const fileContent = buildDocumentText(docItem, chosenFmt);
-    const ext = chosenFmt === 'doc' ? 'doc' : (chosenFmt === 'pdf' ? 'txt' : 'md');
+    const fileContent = buildDocumentText(docItem, chosenFmt === 'txt' ? 'txt' : chosenFmt);
+    if (chosenFmt === 'txt') {
+        await sock.sendMessage(chatId, { text: fileContent.slice(0, 6000) }, { quoted: message });
+        return;
+    }
+    if (chosenFmt === 'pdf') {
+        await sock.sendMessage(chatId, {
+            document: makeSimplePdf(docItem.title, fileContent),
+            mimetype: 'application/pdf',
+            fileName: `${slug}.pdf`,
+            caption: `📄 *${docItem.title}* (${docItem.year})`
+        }, { quoted: message });
+        return;
+    }
+    const ext = chosenFmt === 'doc' ? 'doc' : 'md';
     const mime = chosenFmt === 'doc' ? 'application/msword' : 'text/plain';
 
     await sock.sendMessage(
@@ -311,7 +383,7 @@ async function docFindCommand(sock, chatId, message, args = [], existingMsg = nu
             '🔎 𝐃𝐎𝐂𝐔𝐌𝐄𝐍𝐓 𝐒𝐄𝐀𝐑𝐂𝐇',
             [
                 { lines: [`Searching online scholarly repositories for *${topic}*...`, 'Sources : OpenAlex & Crossref'] },
-                { delayMs: 3500, lines: [`Matching papers & links for *${topic}*...`, 'Almost ready...'] }
+                { lines: [`Matching papers & links for *${topic}*...`, 'Almost ready...'] }
             ],
             existingMsg
         );
@@ -342,24 +414,16 @@ async function docFindCommand(sock, chatId, message, args = [], existingMsg = nu
             return `${idx + 1}. *${r.title}* (${r.year}) — ${firstAuthor}\n   ↳ ${linkStr}`;
         });
 
-        await runSelfEditingProgress(
-            sock,
-            chatId,
-            message,
-            '📄 𝐅𝐎𝐔𝐍𝐃 𝐃𝐎𝐂𝐔𝐌𝐄𝐍𝐓𝐒',
-            [
-                {
-                    lines: [
-                        `Top matches for *${topic}* (default format: *${preferredFormat}*):`,
-                        '━━━━━━━━━━━━━━━━━━━━',
-                        ...listLines,
-                        '━━━━━━━━━━━━━━━━━━━━',
-                        'Reply *1*, *2*, or *3* (optionally with *pdf*, *doc*, or *md*, e.g. *1 pdf*) within 5 mins.'
-                    ]
-                }
-            ],
-            progressMsg
-        );
+        await sendOptionMenu(sock, chatId, {
+            text: `📄 Found documents for *${topic}*:\n${listLines.join('\n')}\n\nChoose a document:`,
+            options: results.map((r, idx) => ({
+                id: `doc:${idx + 1}`,
+                title: `${idx + 1}. ${r.title}`.slice(0, 24),
+                description: `${r.year} • ${r.authors?.[0] || 'Unknown'}`
+            })),
+            quoted: message,
+            buttonText: 'Choose a document'
+        });
     } catch (err) {
         console.error('[DOCFIND] Error:', err?.message || err);
         await sock.sendMessage(
@@ -383,7 +447,35 @@ async function handleDocFormatReply(sock, chatId, message, rawText = '') {
         }
 
         const text = String(rawText || '').trim();
-        const match = text.match(/^(?:[1-3]|\b(?:pdf|doc|docx|word|md|markdown|txt)\b)(?:\s+(?:pdf|doc|docx|word|md|markdown|txt))?$/i);
+
+        const docChoice = getChoice(message, 'doc');
+        if (docChoice && !pending.pickedItem) {
+            const item = pending.items?.[Number(docChoice) - 1];
+            if (!item) return false;
+            pending.pickedItem = item;
+            pending.expiresAt = Date.now() + PENDING_DOC_TTL_MS;
+            await sendOptionMenu(sock, chatId, {
+                text: `📄 *${item.title}* (${item.year})\nChoose format:`,
+                options: [
+                    { id: 'docfmt:txt', title: '📝 Plain Text', description: 'Read in chat' },
+                    { id: 'docfmt:pdf', title: '📕 PDF', description: 'PDF document' },
+                    { id: 'docfmt:doc', title: '📘 Doc', description: 'Word document' }
+                ],
+                quoted: message,
+                buttonText: 'Choose format'
+            });
+            return true;
+        }
+
+        const fmtChoice = getChoice(message, 'docfmt');
+        if (fmtChoice && pending.pickedItem) {
+            const item = pending.pickedItem;
+            pendingDocSearches.delete(key);
+            await deliverDocumentItem(sock, chatId, message, item, fmtChoice, null);
+            return true;
+        }
+
+        const match = text.match(/^(?:[1-3]|\b(?:pdf|doc|docx|word|md|markdown|txt|text|plain)\b)(?:\s+(?:pdf|doc|docx|word|md|markdown|txt|text|plain))?$/i);
         if (!match) return false;
 
         const tokens = text.toLowerCase().split(/\s+/).filter(Boolean);
