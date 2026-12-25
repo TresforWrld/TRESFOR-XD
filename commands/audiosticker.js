@@ -12,6 +12,11 @@ const ffmpeg = require('fluent-ffmpeg');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const settings = require('../settings');
 
+// Two-step pairing: reply .audiosticker to audio, then to a sticker/image
+// (or the other way round) within 2 minutes.
+const pendingAudio = new Map(); // chatId:sender -> {buf, at}
+const pendingVisual = new Map();
+
 function tempPath(ext) {
     const dir = process.env.TMPDIR || path.join(process.cwd(), 'temp');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -81,18 +86,42 @@ async function audioStickerCommand(sock, chatId, message) {
         const imageMsg = quoted?.imageMessage || message.message?.imageMessage;
         const audioMsg = quoted?.audioMessage || message.message?.audioMessage;
 
-        if (!audioMsg) {
+        const sender = message.key.participant || message.key.remoteJid;
+        const pairKey = `${chatId}:${sender}`;
+        const fresh = (entry) => entry && Date.now() - entry.at < 2 * 60 * 1000;
+
+        let audioBuf = null;
+        if (audioMsg) {
+            audioBuf = await downloadToBuffer(audioMsg, 'audio');
+            pendingAudio.set(pairKey, { buf: audioBuf, at: Date.now() });
+        } else if (fresh(pendingAudio.get(pairKey))) {
+            audioBuf = pendingAudio.get(pairKey).buf;
+        }
+
+        if (!audioBuf) {
+            if (stickerMsg || imageMsg) {
+                const visualBuf0 = await downloadToBuffer(
+                    stickerMsg || imageMsg, stickerMsg ? 'sticker' : 'image'
+                );
+                pendingVisual.set(pairKey, {
+                    buf: visualBuf0,
+                    isAnimated: Boolean(stickerMsg?.isAnimated),
+                    at: Date.now()
+                });
+                await sock.sendMessage(chatId, {
+                    text: '🖼️ Sticker saved. Now reply *.audiosticker* to an audio / voice note.'
+                }, { quoted: message });
+                return;
+            }
             await sock.sendMessage(
                 chatId,
                 {
-                    text: '❌ Reply to an *audio / voice note* (with a sticker or image replied/attached) using *.audiosticker*.'
+                    text: '❌ Reply *.audiosticker* to an *audio / voice note*, or first to a sticker/image then to audio.'
                 },
                 { quoted: message }
             );
             return;
         }
-
-        const audioBuf = await downloadToBuffer(audioMsg, 'audio');
         fs.writeFileSync(audioIn, audioBuf);
         await trimAudioClip(audioIn, audioOut);
 
@@ -105,9 +134,33 @@ async function audioStickerCommand(sock, chatId, message) {
         } else if (imageMsg) {
             visualBuf = await downloadToBuffer(imageMsg, 'image');
             isAnimated = false;
+        } else if (fresh(pendingVisual.get(pairKey))) {
+            visualBuf = pendingVisual.get(pairKey).buf;
+            isAnimated = pendingVisual.get(pairKey).isAnimated;
         }
 
-        if (visualBuf && visualBuf.length) {
+        if (!visualBuf || !visualBuf.length) {
+            // Audio only: make a waveform sticker from the clip itself.
+            try {
+                await new Promise((resolve, reject) => {
+                    ffmpeg(audioOut)
+                        .outputOptions([
+                            '-filter_complex',
+                            'showwavespic=s=512x512:colors=0x25D366',
+                            '-frames:v', '1'
+                        ])
+                        .format('webp')
+                        .on('end', resolve)
+                        .on('error', reject)
+                        .save(webpOut);
+                });
+                await sock.sendMessage(chatId, {
+                    sticker: fs.readFileSync(webpOut),
+                    packname: settings?.packname || 'TRESFOR-XD',
+                    author: settings?.author || 'ANICADE Tech'
+                }, { quoted: message });
+            } catch (_) {}
+        } else {
             fs.writeFileSync(visualIn, visualBuf);
             await buildAnimatedWebpWithAudio(visualIn, isAnimated, audioOut, webpOut);
             await sock.sendMessage(

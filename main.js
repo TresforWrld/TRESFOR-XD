@@ -580,7 +580,7 @@ function triggerAutoFollowForSocket(sock) {
 // ============================================================================
 const tagAllCommand = require('./commands/tagall');
 const helpCommand = require('./commands/help');
-const { newCommandsCommand, sectionsCommand, sectionCommand } = require('./commands/help');
+const { newCommandsCommand, sectionsCommand, sectionCommand, handleMenuSelection } = require('./commands/help');
 const progressCommandsCmd = require('./commands/progresscmds');
 const banCommand = require('./commands/ban');
 const { promoteCommand } = require('./commands/promote');
@@ -594,7 +594,7 @@ const isAdmin = require('./lib/isAdmin');
 const warnCommand = require('./commands/warn');
 const warningsCommand = require('./commands/warnings');
 const ttsCommand = require('./commands/tts');
-const { tictactoeCommand, handleTicTacToeMove } = require('./commands/tictactoe');
+const { tictactoeCommand, handleTicTacToeMove, hasActiveTicTacToe } = require('./commands/tictactoe');
 const { incrementMessageCount, topMembers } = require('./commands/topmembers');
 const ownerCommand = require('./commands/owner');
 const deleteCommand = require('./commands/delete');
@@ -1669,7 +1669,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         } catch (_) {}
 
         try {
-            if (/^[1-3](?:[.)\s]|$)/.test(userMessage) || /^(?:tt|song):[1-3]$/.test(userMessage)) {
+            if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage) || /^(?:tt|song):[1-3]$/.test(userMessage) || /^menu:(?:all|s\d+)$/.test(userMessage)) {
                 const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
                 if (menuGate.allowed) {
                     adoptGate(gateCtx, menuGate);
@@ -1679,6 +1679,9 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
                     const handledSong = await handleSongReply(sock, chatId, message);
                     if (handledSong) return;
+
+                    const handledMenu = await handleMenuSelection(sock, chatId, message);
+                    if (handledMenu) return;
                 }
             }
         } catch (_) {}
@@ -1703,17 +1706,16 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         } catch (_) {}
 
         try {
-            if (/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') {
+            if ((/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') &&
+                hasActiveTicTacToe(senderId)) {
                 await handleTicTacToeMove(sock, chatId, senderId, userMessage);
                 return;
             }
         } catch (_) {}
 
         try {
-            if (!userMessage.startsWith('.') && rawText && hasActiveTrivia(chatId)) {
-                await answerTrivia(sock, chatId, rawText);
-                return;
-            }
+            // Trivia answers go through .answer so normal group chat
+            // does not accidentally end the round.
         } catch (triviaErr) {
             console.warn('[TRIVIA] Reply check warning:', triviaErr?.message || triviaErr);
         }
@@ -2525,7 +2527,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await progressCommandsCmd(sock, chatId, message);
                 commandExecuted = true;
                 break;
-            case userMessage === '.help' || userMessage === '.menu' || userMessage === '.bot' || userMessage === '.list':
+            case /^\.(?:help|menu|bot|list)(?:\s+all)?$/.test(userMessage):
                 await helpCommand(sock, chatId, message, global.channelLink);
                 commandExecuted = true;
                 break;

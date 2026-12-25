@@ -8,7 +8,7 @@
 
 const settings = require('../settings');
 
-const words = ['javascript', 'bot', 'hangman', 'whatsapp', 'nodejs'];
+const words = ['javascript','whatsapp','computer','elephant','rainbow','guitar','library','journey','planet','banana','football','zambia','lusaka','victoria','zambezi','copper','safari','keyboard','internet','chocolate','adventure','mountain','river','school','university','friendship','happiness','butterfly','pineapple','strawberry'];
 const hangmanGames = {};
 
 function formatHangmanBanner(lines, headerTag = '🎮 𝐇𝐀𝐍𝐆𝐌𝐀𝐍') {
@@ -196,4 +196,4 @@ async function guessLetter(sock, chatId, letter, message) {
     }
 }
 
-module.exports = { startHangman, guessLetter };
+module.exports = { startHangman, guessLetter, isHangmanActive: (chatId) => Boolean(hangmanGames[chatId]) };

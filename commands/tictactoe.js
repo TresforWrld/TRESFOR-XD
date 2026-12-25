@@ -73,6 +73,21 @@ function buildFinalResultsMessage({ room, winnerJid, loserJid, isTie, isSurrende
     ]);
 }
 
+const BOT_JID = 'tresfor-bot@s.whatsapp.net';
+
+function botBestMove(game) {
+    const board = game.render();
+    const empty = board.map((v, i) => (v === 'X' || v === 'O' ? null : i)).filter((v) => v !== null);
+    const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+    const wins = (mark) => lines.some((l) => l.every((i) => board[i] === mark));
+    for (const i of empty) { board[i] = 'O'; if (wins('O')) return i; board[i] = String(i + 1); }
+    for (const i of empty) { board[i] = 'X'; if (wins('X')) return i; board[i] = String(i + 1); }
+    if (empty.includes(4)) return 4;
+    const corners = empty.filter((i) => [0, 2, 6, 8].includes(i));
+    if (corners.length) return corners[Math.floor(Math.random() * corners.length)];
+    return empty[Math.floor(Math.random() * empty.length)];
+}
+
 async function tictactoeCommand(sock, chatId, senderId, text) {
     try {
         // Check if player is already in a game
@@ -89,7 +104,36 @@ async function tictactoeCommand(sock, chatId, senderId, text) {
             return;
         }
 
-        // Look for existing room
+        const vsBot = /^(bot|ai|computer)$/i.test(String(text || '').trim());
+        if (vsBot) {
+            const room = {
+                id: 'tictactoe-' + (+new Date()),
+                x: chatId,
+                o: chatId,
+                game: new TicTacToe(senderId, BOT_JID),
+                state: 'PLAYING',
+                bot: true
+            };
+            games[room.id] = room;
+            const [row1, row2, row3] = renderBoardRows(room.game);
+            await sock.sendMessage(chatId, {
+                text: formatTicTacToeBanner([
+                    '🎮 TicTacToe vs Bot!',
+                    'You are ❎ — type 1–9 to move',
+                    row1, row2, row3,
+                    'Quit: type *surrender*'
+                ]),
+                mentions: [senderId]
+            });
+            return;
+        }
+
+        // Look for existing room (expire stale waiting rooms)
+        for (const [id, r] of Object.entries(games)) {
+            if (r.state === 'WAITING' && Date.now() - Number(id.split('-')[1] || 0) > 5 * 60 * 1000) {
+                delete games[id];
+            }
+        }
         let room = Object.values(games).find((room) =>
             room.state === 'WAITING' &&
             (text ? room.name === text : true)
@@ -188,6 +232,12 @@ async function handleTicTacToeMove(sock, chatId, senderId, text) {
             return;
         }
 
+        if (room.bot && !isSurrender && !room.game.winner && room.game.turns < 9 &&
+            room.game.currentTurn === BOT_JID) {
+            const move = botBestMove(room.game);
+            if (move !== undefined && move !== null) room.game.turn(true, move);
+        }
+
         const isTie = !isSurrender && !room.game.winner && room.game.turns === 9;
         let winner = room.game.winner || null;
         let loser = null;
@@ -270,7 +320,15 @@ async function handleTicTacToeMove(sock, chatId, senderId, text) {
     }
 }
 
+function hasActiveTicTacToe(senderId) {
+    return Object.values(games).some((room) =>
+        room.state === 'PLAYING' &&
+        [room.game.playerX, room.game.playerO].includes(senderId)
+    );
+}
+
 module.exports = {
     tictactoeCommand,
-    handleTicTacToeMove
+    handleTicTacToeMove,
+    hasActiveTicTacToe
 };

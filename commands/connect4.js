@@ -153,6 +153,9 @@ async function handleConnect4Drop(sock, chatId, senderJid, colNumber, message) {
     const colIndex = colNumber - 1;
     if (colIndex < 0 || colIndex >= COLS) return false;
 
+    if (game.isBotOpponent && senderJid !== game.p1) {
+        return false; // bystanders cannot play the solo game
+    }
     if (!game.isBotOpponent && game.turn !== senderJid) {
         await sock.sendMessage(chatId, { text: '⏳ It is not your turn in Connect Four!' }, { quoted: message });
         return true;

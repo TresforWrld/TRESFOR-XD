@@ -10,6 +10,7 @@
  * ============================================================================ */
 
 const settings = require('../settings');
+const { sendOptionMenu, getChoice } = require('../lib/downloadOptions');
 const fs = require('fs');
 const path = require('path');
 
@@ -623,7 +624,16 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}uptime`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}link`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}join <link>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}everyone`, addedAt: '2026-12-25T00:00:00Z' }
+                { cmd: `${prefix}everyone`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}ttt bot`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}guessnumber`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}mathquiz`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}anagram`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}lottery`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}bmi <kg> <m>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}password`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}sreact`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}audiosticker`, addedAt: '2026-12-25T00:00:00Z' }
             ]
         },
         {
@@ -999,11 +1009,65 @@ async function newCommandsCommand(sock, chatId, message) {
     }
 }
 
-async function helpCommand(sock, chatId, message) {
+async function sendMenuSelector(sock, chatId, message) {
+    const prefix = settings.prefix || '.';
+    const sections = getMenuSections(prefix);
+    const activeCount = sections.flatMap((sec) => sec.commands).length;
+    const options = [
+        { id: 'menu:all', title: '📋 All Commands', description: `${activeCount} commands` },
+        ...sections.map((sec, i) => ({
+            id: `menu:s${i + 1}`,
+            title: sec.title.slice(0, 24),
+            description: `${sec.commands.length} commands`
+        }))
+    ];
+    await sendOptionMenu(sock, chatId, {
+        text: `🤖 TRESFOR-XD Menu\n${activeCount} Commands • Online 24/7\nChoose a section:`,
+        options,
+        quoted: message,
+        buttonText: 'Choose a section'
+    });
+}
+
+async function handleMenuSelection(sock, chatId, message) {
+    const choice = getChoice(message, 'menu');
+    if (!choice) return false;
+    const prefix = settings.prefix || '.';
+    if (choice === 'all') {
+        await helpCommand(sock, chatId, message, null, true);
+        return true;
+    }
+    const sections = getMenuSections(prefix);
+    let section = null;
+    if (/^s\d+$/.test(choice)) {
+        section = sections[Number(choice.slice(1)) - 1];
+    } else {
+        // Typed replies: 1 = All Commands, 2.. = sections in selector order.
+        const index = Number(choice);
+        if (index === 1) {
+            await helpCommand(sock, chatId, message, null, true);
+            return true;
+        }
+        section = sections[index - 2];
+    }
+    if (!section) return false;
+    await sectionCommand(sock, chatId, message, section.title);
+    return true;
+}
+
+async function helpCommand(sock, chatId, message, _channelLink = null, forceFull = false) {
     let helpMessage = '';
 
     try {
         if (!sock || !chatId || !message?.key) return;
+
+        const rawCmd = String(
+            message.message?.conversation || message.message?.extendedTextMessage?.text || ''
+        ).trim().toLowerCase();
+        if (!forceFull && !/\ball\b/.test(rawCmd)) {
+            await sendMenuSelector(sock, chatId, message);
+            return;
+        }
 
         const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
         const version = settings.version || '2.0';
@@ -1098,3 +1162,5 @@ module.exports.sectionsCommand = sectionsCommand;
 module.exports.getSectionsMenuText = getSectionsMenuText;
 module.exports.sectionCommand = sectionCommand;
 module.exports.getSectionMenuText = getSectionMenuText;
+module.exports.handleMenuSelection = handleMenuSelection;
+module.exports.sendMenuSelector = sendMenuSelector;

@@ -38,6 +38,8 @@ const utilitiesCommand = require('./utilities');
 const audioFx = require('./audioFx');
 
 const BOOT_AT = Date.now();
+const guessGames = new Map(); // chatId:sender -> {n, tries}
+const mathGames = new Map(); // chatId:sender -> answer
 
 function cloneWithText(message, text) {
     return {
@@ -429,6 +431,105 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
             else await sock.updateProfileStatus(arg);
             await reply(sock, chatId, message, '✅ Updated.');
         } catch (_) { await reply(sock, chatId, message, '❌ Update failed.'); }
+        return true;
+    }
+
+    // More games
+    if (cmd === 'guessnumber' || cmd === 'gn') {
+        const key = `${chatId}:${senderJid(message)}`;
+        const guess = parseInt(arg, 10);
+        if (!guessGames.has(key) || !Number.isFinite(guess)) {
+            guessGames.set(key, { n: 1 + Math.floor(Math.random() * 100), tries: 0 });
+            await reply(sock, chatId, message, '🔢 I picked a number 1–100. Guess with *.gn <number>*');
+            return true;
+        }
+        const game = guessGames.get(key);
+        game.tries++;
+        if (guess === game.n) {
+            guessGames.delete(key);
+            await reply(sock, chatId, message, `🎉 Correct! It was ${game.n} — ${game.tries} tries.`);
+        } else {
+            await reply(sock, chatId, message, guess < game.n ? '⬆️ Higher!' : '⬇️ Lower!');
+        }
+        return true;
+    }
+    if (cmd === 'mathquiz' || cmd === 'math') {
+        const key = `${chatId}:${senderJid(message)}`;
+        const answer = parseInt(arg, 10);
+        if (mathGames.has(key) && Number.isFinite(answer)) {
+            const correct = mathGames.get(key);
+            mathGames.delete(key);
+            await reply(sock, chatId, message,
+                answer === correct ? '🎉 Correct! Type *.math* for another.' : `❌ Wrong — answer was ${correct}. Type *.math* to retry.`);
+            return true;
+        }
+        const a = 2 + Math.floor(Math.random() * 48);
+        const b = 2 + Math.floor(Math.random() * 48);
+        const op = pick(['+', '-', '×']);
+        const result = op === '+' ? a + b : op === '-' ? a - b : a * b;
+        mathGames.set(key, result);
+        await reply(sock, chatId, message, `🧮 ${a} ${op} ${b} = ?\nAnswer with *.math <answer>*`);
+        return true;
+    }
+    if (cmd === 'anagram') {
+        const words = ['planet', 'banana', 'computer', 'guitar', 'elephant', 'rainbow', 'library', 'journey'];
+        const word = pick(words);
+        const scrambled = word.split('').sort(() => Math.random() - 0.5).join('');
+        await reply(sock, chatId, message, `🔤 Unscramble: *${scrambled}*\nAnswer: ||${word}||`);
+        return true;
+    }
+    if (cmd === 'wheel' || cmd === 'lottery') {
+        const nums = new Set();
+        while (nums.size < 6) nums.add(1 + Math.floor(Math.random() * 49));
+        await reply(sock, chatId, message, `🎡 Lucky numbers: ${[...nums].sort((a, b) => a - b).join(' • ')}`);
+        return true;
+    }
+    if (cmd === 'typingtest') {
+        await reply(sock, chatId, message, '⌨️ Type this exactly:\n*The quick brown fox jumps over the lazy dog*');
+        return true;
+    }
+
+    // Likable utility commands
+    if (cmd === 'bmi') {
+        const parts = arg.split(/\s+/).map(Number).filter((n) => n > 0);
+        if (parts.length < 2) { await reply(sock, chatId, message, '⚖️ Usage: *.bmi <weight kg> <height m>*'); return true; }
+        const bmi = parts[0] / (parts[1] * parts[1]);
+        const label = bmi < 18.5 ? 'Underweight' : bmi < 25 ? 'Healthy' : bmi < 30 ? 'Overweight' : 'Obese';
+        await reply(sock, chatId, message, `⚖️ BMI: ${bmi.toFixed(1)} (${label})`);
+        return true;
+    }
+    if (cmd === 'password' || cmd === 'genpass') {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
+        let out = '';
+        for (let i = 0; i < 16; i++) out += chars[Math.floor(Math.random() * chars.length)];
+        await reply(sock, chatId, message, `🔑 ${out}`);
+        return true;
+    }
+    if (cmd === 'uuid') {
+        await reply(sock, chatId, message, `🆔 ${require('crypto').randomUUID()}`);
+        return true;
+    }
+    if (cmd === 'time' || cmd === 'date') {
+        await reply(sock, chatId, message, `🕐 ${new Date().toLocaleString('en-GB', { timeZone: 'Africa/Lusaka' })} CAT`);
+        return true;
+    }
+    if (cmd === 'sreact' || cmd === 'stickerreact') {
+        // React to the replied message with a sticker (quoted sticker send).
+        const ctx = message.message?.extendedTextMessage?.contextInfo;
+        const quotedKey = ctx?.stanzaId
+            ? { id: ctx.stanzaId, remoteJid: chatId, participant: ctx.participant, fromMe: false }
+            : message.key;
+        try {
+            const res = await fetch('https://api.waifu.pics/sfw/happy');
+            const data = await res.json();
+            if (!data?.url) throw new Error('no sticker');
+            const img = Buffer.from(await (await fetch(data.url)).arrayBuffer());
+            await sock.sendMessage(chatId, { sticker: img }, {
+                quoted: { key: quotedKey, message: ctx?.quotedMessage || { conversation: '' } }
+            });
+        } catch (_) {
+            await sock.sendMessage(chatId, { react: { text: '❤️', key: quotedKey } }).catch(() => {});
+        }
         return true;
     }
 
