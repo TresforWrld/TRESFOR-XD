@@ -943,7 +943,8 @@ async function getSectionsMenuText(prefix = settings.prefix || '.', message = nu
             `✩ 𝐎𝐰𝐧𝐞𝐫    : ${settings.botOwner || 'Tresfor Wrld'}`,
             `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${global.ytch || 'N/A'}`,
             `✩ 𝐀𝐜𝐭𝐢𝐯𝐞 : ${totalCommands} Commands`,
-            `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`
+            `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`,
+            `🔗 𝐋𝐢𝐧𝐤 𝐒𝐢𝐭𝐞 : tresfor-xd-link.onrender.com`
         ],
         sections: [
             {
