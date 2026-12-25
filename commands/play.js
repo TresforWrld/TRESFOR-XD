@@ -453,8 +453,11 @@ async function playCommand(sock, chatId, message) {
             return;
         }
 
-        // --- Step 2: Search YouTube ---
-        const { videos } = await yts(searchQuery);
+        // --- Step 2: Search YouTube (or use a pasted/replied link) ---
+        const isLink = /^https?:\/\//i.test(searchQuery);
+        const { videos } = isLink
+            ? { videos: [{ url: searchQuery, title: searchQuery }] }
+            : await yts(searchQuery);
         if (!Array.isArray(videos) || videos.length === 0) {
             await sock.sendMessage(chatId, {
                 text: formatPlayBanner([

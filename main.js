@@ -300,7 +300,7 @@ const TRESFOR_BOT_INFO = {
     version: settings.version || '2.0',
     owner: ENFORCED_OWNER,
     youtube: 'N/A',
-    active: '⚡ 336+ Commands',
+    active: '336+ Commands',
     status: '🟢 Online 24/7'
 };
 

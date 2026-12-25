@@ -755,7 +755,7 @@ async function getSectionsMenuText(prefix = settings.prefix || '.', message = nu
             `✩ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧  : ${settings.version || '2.0'}`,
             `✩ 𝐎𝐰𝐧𝐞𝐫    : ${settings.botOwner || 'Tresfor Wrld'}`,
             `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${global.ytch || 'N/A'}`,
-            `✩ 𝐀𝐜𝐭𝐢𝐯𝐞   : ⚡ ${totalCommands} Commands`,
+            `✩ 𝐀𝐜𝐭𝐢𝐯𝐞 : ${totalCommands} Commands`,
             `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`
         ],
         sections: [
@@ -952,7 +952,7 @@ async function helpCommand(sock, chatId, message) {
                 `✩ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧  : ${version}`,
                 `✩ 𝐎𝐰𝐧𝐞𝐫    : ${owner}`,
                 `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${ytChannel}`,
-                `✩ 𝐀𝐜𝐭𝐢𝐯𝐞   : ⚡ ${activeCount} Commands`,
+                `✩ 𝐀𝐜𝐭𝐢𝐯𝐞 : ${activeCount} Commands`,
                 `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`
             ],
             sections: [
