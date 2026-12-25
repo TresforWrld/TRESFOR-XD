@@ -41,7 +41,27 @@ const MAX_MINUTES = 20;
 const COBALT_API_URL = process.env.COBALT_API_URL || 'https://api.cobalt.tools/';
 const COBALT_API_KEY = process.env.COBALT_API_KEY || '';
 const YTDLP_PATH = process.env.YTDLP_PATH || 'yt-dlp';
-const FFMPEG_PATH = process.env.FFMPEG_PATH || 'ffmpeg';
+let FFMPEG_PATH = process.env.FFMPEG_PATH || '';
+function resolveFfmpeg() {
+    if (FFMPEG_PATH) return FFMPEG_PATH;
+    // Explicit ffmpeg-static path: PATH prepend in index.js may not reach
+    // panel child processes, and .update does not run npm install.
+    try { const p = require('ffmpeg-static'); if (p && fs.existsSync(p)) { FFMPEG_PATH = p; } } catch (_) {}
+    if (!FFMPEG_PATH) FFMPEG_PATH = 'ffmpeg';
+    console.log(`[VIDEO] ffmpeg=${FFMPEG_PATH}`);
+    return FFMPEG_PATH;
+}
+// Codec probe without ffprobe binary: scan head+tail (moov may be at end).
+function probeCodecs(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 12) return { video: 'none', audio: 'none', playable: false, bad: false };
+    const head = buf.subarray(0, Math.min(buf.length, 2*1024*1024)).toString('latin1');
+    const tail = buf.length > 2*1024*1024 ? buf.subarray(buf.length - 4*1024*1024).toString('latin1') : '';
+    const scan = head + tail;
+    const bad = /av01|vp09|vp9 |hev1|hvc1/.test(scan);
+    const video = scan.includes('avc1') ? 'h264' : bad ? 'vp9/av1/hevc' : 'unknown';
+    const audio = scan.includes('mp4a') ? 'aac' : /opus|Opus/.test(scan) ? 'opus' : 'unknown';
+    return { video, audio, bad, playable: isIsoMp4Buffer(buf) && video === 'h264' && !bad && audio !== 'opus' };
+}
 
 const KNIGHTBOT_API_BASE =
     process.env.KNIGHTBOT_API_URL ||
@@ -279,7 +299,7 @@ async function searchYouTubeVideo(query) {
             const top = [...primaryVids.slice(0, 15)].sort(
                 (a, b) => scoreVideoCandidate(b, query) - scoreVideoCandidate(a, query)
             );
-            return top[0];
+            return top.filter((v)=>!v.seconds||v.seconds<=MAX_MINUTES*60).slice(0,4);
         }
     } catch (_) {}
 
@@ -289,11 +309,11 @@ async function searchYouTubeVideo(query) {
         const vids = Array.isArray(fallbackSearch?.videos) ? fallbackSearch.videos : [];
         if (vids.length) {
             vids.sort((a, b) => scoreVideoCandidate(b, query) - scoreVideoCandidate(a, query));
-            return vids[0];
+            return vids.filter((v)=>!v.seconds||v.seconds<=MAX_MINUTES*60).slice(0,4);
         }
     } catch (_) {}
 
-    return null;
+    return [];
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +341,7 @@ async function downloadBuffer(url, onProgress = null, signal = null, timeoutMs =
 
 function execFfmpeg(args, timeoutMs = 60000) {
     return new Promise((resolve, reject) => {
-        execFile(FFMPEG_PATH, ['-nostdin', '-loglevel', 'error', '-nostats', ...args],
+        execFile(resolveFfmpeg(), ['-nostdin', '-loglevel', 'error', '-nostats', ...args],
             { timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 }, (err, _stdout, stderr) => {
             if (err) {
                 if (err.code === 'ENOENT') {
@@ -346,12 +366,10 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
     // WhatsApp only plays H.264 + AAC. An MP4 holding AV1/VP9/HEVC
     // shows "something is wrong with the video file", so those must
     // be transcoded even though the container looks fine.
-    const head = inputBuffer.subarray(0, Math.min(inputBuffer.length, 2 * 1024 * 1024)).toString('latin1');
-    const badCodec = /av01|vp09|vp9 |hev1|hvc1/.test(head);
-    const hasH264 = head.includes('avc1');
-    if (isIsoMp4Buffer(inputBuffer) && hasH264 && !badCodec) {
-        return { buffer: inputBuffer, forceDocument: false };
-    }
+    const probe = probeCodecs(inputBuffer);
+    const badCodec = probe.bad;
+    console.log(`[VIDEO] probe video=${probe.video} audio=${probe.audio} playable=${probe.playable}`);
+    if (probe.playable) return { buffer: inputBuffer, forceDocument: false };
 
     if (ffmpegMissing) {
         return { buffer: inputBuffer, forceDocument: true };
@@ -380,7 +398,7 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
                 outPath
             ], 30000);
             const remuxed = fs.readFileSync(outPath);
-            if (Buffer.isBuffer(remuxed) && remuxed.length >= MIN_VALID_BYTES && isIsoMp4Buffer(remuxed)) {
+            if (Buffer.isBuffer(remuxed) && remuxed.length >= MIN_VALID_BYTES && probeCodecs(remuxed).playable) {
                 console.log(`[VIDEO] fast-remuxed via ffmpeg (${remuxed.length} bytes)`);
                 return { buffer: remuxed, forceDocument: false };
             }
@@ -391,7 +409,7 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
         // Retry ladder: smaller/faster each time. -threads 2 avoids
         // panel OOM kills from x264 spawning a thread per core.
         let lastErr = null;
-        for (const [width, crf, tmo] of [[640, '28', 90000], [480, '30', 60000], [360, '32', 45000]]) {
+        for (const [width, crf, tmo] of [[640, '30', 75000], [480, '30', 50000], [360, '32', 40000]]) {
             try {
                 await execFfmpeg([
                     '-y',
@@ -409,7 +427,7 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
                     outPath
                 ], tmo);
                 const normalized = fs.readFileSync(outPath);
-                if (Buffer.isBuffer(normalized) && normalized.length >= MIN_VALID_BYTES && isIsoMp4Buffer(normalized)) {
+                if (Buffer.isBuffer(normalized) && normalized.length >= MIN_VALID_BYTES && probeCodecs(normalized).playable) {
                     console.log(`[VIDEO] transcoded via ffmpeg (${normalized.length} bytes, ${width}px)`);
                     return { buffer: normalized, forceDocument: false };
                 }
@@ -531,9 +549,11 @@ async function providerEmmyMux(youtubeUrl, signal) {
     });
     const medias = res?.data?.result?.medias || res?.data?.medias || [];
     const vids = medias.filter((m) => m?.url && Number(m.height) > 0 && Number(m.height) <= 720
-        && /avc1/i.test(String(m.mimeType || '')) && Number(m.contentLength || 0) < 55 * 1024 * 1024);
-    vids.sort((a, b) => Math.abs(Number(a.height) - 480) - Math.abs(Number(b.height) - 480));
-    const auds = medias.filter((m) => m?.url && m.audioQuality && /mp4a/i.test(String(m.mimeType || '')));
+        && /avc1/i.test(String(m.mimeType || '')) && !/vp9|vp09|av01|opus/i.test(String(m.mimeType || ''))
+        && Number(m.contentLength || 0) < 55 * 1024 * 1024);
+    vids.sort((a, b) => (Number(b.height) <= 480 ? Number(b.height) : 480 - (Number(b.height) - 480)) - (Number(a.height) <= 480 ? Number(a.height) : 480 - (Number(a.height) - 480))); // prefer largest <=480p: fast + WhatsApp-friendly
+    const auds = medias.filter((m) => m?.url && m.audioQuality && /mp4a/i.test(String(m.mimeType || ''))
+        && !/opus/i.test(String(m.mimeType || '')));
     auds.sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0));
     if (!vids[0] || !auds[0]) throw new Error('Emmy: no avc1+m4a pair');
     const [vBuf, aBuf] = await Promise.all([
@@ -551,7 +571,9 @@ async function providerEmmyMux(youtubeUrl, signal) {
         fs.writeFileSync(aPath, aBuf);
         await execFfmpeg(['-y', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', oPath], 30000);
         const buffer = fs.readFileSync(oPath);
-        if (buffer.length < MIN_VALID_BYTES) throw new Error('Emmy mux produced small file');
+        const probe = probeCodecs(buffer);
+        console.log(`[VIDEO] emmy-mux probe video=${probe.video} audio=${probe.audio}`);
+        if (buffer.length < MIN_VALID_BYTES || !probe.playable) throw new Error(`Emmy mux unplayable (${probe.video}/${probe.audio})`);
         return { buffer };
     } finally {
         for (const f of [vPath, aPath, oPath]) { try { fs.unlinkSync(f); } catch (_) {} }
@@ -694,21 +716,22 @@ function makePublicProvider(endpointBuilder) {
 const PROVIDER_GROUPS = [
     [
         { name: 'adeel', run: async (u, signal) => { const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl: u, title: '', timeout: 12000, signal }); return { url: r.downloadUrl }; } },
-        { name: 'yt-dlp', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 60, timeout: 85000, ladders: [null], signal }); return { buffer: r.buffer }; } },
+        { name: 'yt-dlp', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 60, timeout: 70000, ladders: [null], signal }); return { buffer: r.buffer }; } },
         { name: 'emmy-mux', run: providerEmmyMux }
     ],
     [
-        { name: 'yt-dlp-tv', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 60, timeout: 60000, ladders: ['tv,web_safari'], signal }); return { buffer: r.buffer }; } },
+        { name: 'yt-dlp-tv', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 60, timeout: 50000, ladders: ['tv,web_safari'], signal }); return { buffer: r.buffer }; } },
         { name: 'cobalt', run: providerCobalt },
         { name: 'knightbot', run: providerKnightBot },
         { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
         { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) }
     ]
 ];
-const GROUP_BUDGET_MS = [95000, 70000];
+const GROUP_BUDGET_MS = [80000, 60000];
 
 async function fetchVideoBuffer(youtubeUrl, progress = null) {
     const failures = [];
+    let badFallback = null;
     for (let g = 0; g < PROVIDER_GROUPS.length; g += 1) {
         const group = PROVIDER_GROUPS[g];
         const ctrl = new AbortController();
@@ -719,8 +742,13 @@ async function fetchVideoBuffer(youtubeUrl, progress = null) {
                 const pt = Date.now();
                 try {
                     const result = await provider.run(youtubeUrl, ctrl.signal);
-                    const buffer = result.buffer || await downloadBuffer(result.url, null, ctrl.signal, 70000);
-                    console.log(`[VIDEO] source=${provider.name} ok ms=${Date.now() - pt} bytes=${buffer.length}`);
+                    const buffer = result.buffer || await downloadBuffer(result.url, null, ctrl.signal, 60000);
+                    const probe = probeCodecs(buffer);
+                    console.log(`[VIDEO] source=${provider.name} probe video=${probe.video} audio=${probe.audio} ms=${Date.now() - pt} bytes=${buffer.length}`);
+                    if (!probe.playable) {
+                        if (!badFallback) badFallback = buffer;
+                        throw new Error(`unplayable codec ${probe.video}/${probe.audio}`);
+                    }
                     return { buffer, provider: provider.name };
                 } catch (err) {
                     const reason = ctrl.signal.aborted ? 'aborted (lost race/budget)' : describeError(err);
@@ -738,6 +766,8 @@ async function fetchVideoBuffer(youtubeUrl, progress = null) {
             clearTimeout(budget);
         }
     }
+    // All sources gave unplayable codecs: hand back one for transcode attempt.
+    if (badFallback) return { buffer: badFallback, provider: 'transcode-fallback', failures };
     return { buffer: null, provider: null, failures };
 }
 
@@ -757,7 +787,11 @@ function cacheGet(videoId) {
         const meta = JSON.parse(fs.readFileSync(c.meta, 'utf8'));
         if (Date.now() - (meta.at || 0) > CACHE_TTL_MS) return null;
         const buffer = fs.readFileSync(c.file);
-        if (buffer.length < MIN_VALID_BYTES) return null;
+        if (buffer.length < MIN_VALID_BYTES || !probeCodecs(buffer).playable) {
+            try { fs.unlinkSync(c.file); fs.unlinkSync(c.meta); } catch (_) {}
+            console.warn('[VIDEO] deleted unplayable cache entry', videoId);
+            return null;
+        }
         fs.utimesSync(c.file, new Date(), new Date());
         return { buffer, title: meta.title || 'video', forceDocument: !!meta.forceDocument };
     } catch (_) { return null; }
@@ -765,7 +799,7 @@ function cacheGet(videoId) {
 function cachePut(videoId, buffer, title, forceDocument) {
     try {
         const c = cachePaths(videoId);
-        if (!c || !buffer) return;
+        if (!c || !buffer || !probeCodecs(buffer).playable) return;
         fs.mkdirSync(CACHE_DIR, { recursive: true });
         fs.writeFileSync(c.file, buffer);
         fs.writeFileSync(c.meta, JSON.stringify({ at: Date.now(), title, forceDocument: !!forceDocument }));
@@ -781,6 +815,9 @@ function cachePut(videoId, buffer, title, forceDocument) {
             }
         }
     } catch (_) {}
+}
+function cacheDelete(videoId) {
+    try { const c = cachePaths(videoId); if (c) { fs.unlinkSync(c.file); fs.unlinkSync(c.meta); } } catch (_) {}
 }
 // query -> videoId memory so a repeat search skips YouTube search too
 const queryCache = new Map();
@@ -807,7 +844,7 @@ async function videoCommand(sock, chatId, message) {
     // Watchdog: never leave the user hanging in silence. The download keeps
     // running in the background and lands in cache, so a repeat of the same
     // command then sends instantly.
-    const watchdog = new Promise((resolve) => setTimeout(resolve, 175000));
+    const watchdog = new Promise((resolve) => setTimeout(resolve, 160000));
     const done = await Promise.race([work.then(() => true), watchdog.then(() => false)]);
     if (!done && !replied) {
         console.warn(`[VIDEO] watchdog fired ms=${Date.now() - t0}`);
@@ -849,6 +886,7 @@ async function videoCommandInner(sock, chatId, message, t0 = Date.now()) {
 
         let targetUrl = query;
         let videoMeta = null;
+        let candidates = [];
 
         const qKey = query.toLowerCase().replace(/\s+/g, ' ').trim();
         if (!/^https?:\/\//i.test(query) && queryCache.has(qKey)) {
@@ -856,13 +894,15 @@ async function videoCommandInner(sock, chatId, message, t0 = Date.now()) {
             if (Date.now() - hit.at < CACHE_TTL_MS) {
                 targetUrl = hit.url;
                 videoMeta = hit.meta;
+                candidates = hit.candidates || [hit.meta];
                 console.log(`[VIDEO] search cache hit ms=${Date.now() - t0}`);
             }
         }
         if (!videoMeta && !/^https?:\/\//i.test(query)) {
             const ts = Date.now();
-            const bestMatch = await searchYouTubeVideo(query);
-            console.log(`[VIDEO] search ms=${Date.now() - ts} found=${!!bestMatch}`);
+            candidates = await searchYouTubeVideo(query);
+            const bestMatch = candidates[0];
+            console.log(`[VIDEO] search ms=${Date.now() - ts} found=${candidates.length}`);
             if (!bestMatch) {
                 const errText = formatError('🔍 𝐍𝐎 𝐕𝐈𝐃𝐄𝐎 𝐅𝐎𝐔𝐍𝐃', `No YouTube results for "${query}".`);
                 await progress.fail(errText);
@@ -873,7 +913,7 @@ async function videoCommandInner(sock, chatId, message, t0 = Date.now()) {
             }
             targetUrl = bestMatch.url;
             videoMeta = bestMatch;
-            queryCache.set(qKey, { at: Date.now(), url: targetUrl, meta: bestMatch });
+            queryCache.set(qKey, { at: Date.now(), url: targetUrl, meta: bestMatch, candidates });
         } else {
             const id = extractVideoId(query);
             if (id) {
@@ -911,29 +951,45 @@ async function videoCommandInner(sock, chatId, message, t0 = Date.now()) {
             return;
         }
 
-        const td = Date.now();
-        const { buffer, failures } = await fetchDeduped(targetUrl, progress);
-        console.log(`[VIDEO] download ms=${Date.now() - td}`);
-        const thumbBuffer = await thumbPromise;
-
-        if (!buffer) {
-            console.error('[VIDEO] all providers failed:', failures.join(' | '));
+        // Try candidates in order: download/format failure on one result
+        // automatically moves to the next instead of an error card.
+        let prepared = null;
+        let thumbBuffer = await thumbPromise;
+        const tries = candidates.length ? candidates.slice(0, 3) : [videoMeta];
+        for (let ci = 0; ci < tries.length; ci += 1) {
+            const meta = tries[ci];
+            const url = meta?.url || targetUrl;
+            const vid = meta?.videoId || extractVideoId(url);
+            if (ci > 0) {
+                console.log(`[VIDEO] trying next result ${ci + 1}/${tries.length}: ${meta?.title || url}`);
+                const c2 = cacheGet(vid);
+                if (c2) { prepared = { buffer: c2.buffer, forceDocument: c2.forceDocument }; videoMeta = meta; targetUrl = url; break; }
+            }
+            const td = Date.now();
+            const { buffer, failures } = await fetchDeduped(url, progress);
+            console.log(`[VIDEO] download ms=${Date.now() - td} candidate=${ci + 1}`);
+            if (!buffer) {
+                console.error('[VIDEO] candidate providers failed:', failures.join(' | '));
+                continue;
+            }
+            const tn = Date.now();
+            const prep = await normalizeWhatsAppMp4(buffer, progress);
+            console.log(`[VIDEO] normalize/transcode ms=${Date.now() - tn} candidate=${ci + 1}`);
+            if (!prep.buffer) {
+                cacheDelete(vid); // never poison retry with bad format
+                console.warn('[VIDEO] format fail, moving to next source/result');
+                continue;
+            }
+            prepared = prep;
+            videoMeta = meta;
+            targetUrl = url;
+            break;
+        }
+        if (!prepared?.buffer) {
             const failText = formatError(
                 '❌ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃 𝐅𝐀𝐈𝐋𝐄𝐃',
                 'Video download servers are currently busy or blocking this link. Try another query or try again later.'
             );
-            await progress.fail(failText);
-            if (!progress.getStatusMsg()?.key) {
-                await sock.sendMessage(chatId, { text: failText }, { quoted: message });
-            }
-            return;
-        }
-
-        const tn = Date.now();
-        const prepared = await normalizeWhatsAppMp4(buffer, progress);
-        console.log(`[VIDEO] normalize/transcode ms=${Date.now() - tn}`);
-        if (!prepared.buffer) {
-            const failText = formatError('❌ VIDEO FORMAT', 'That video came in a format WhatsApp cannot play and conversion failed. Try *.video* again.');
             await progress.fail(failText);
             if (!progress.getStatusMsg()?.key) {
                 await sock.sendMessage(chatId, { text: failText }, { quoted: message });
@@ -945,7 +1001,7 @@ async function videoCommandInner(sock, chatId, message, t0 = Date.now()) {
         const safeTitle = title.replace(/[\\/:*?"<>|]/g, '').slice(0, 60) || 'video';
         const caption = `🎬 *${title}*`;
 
-        cachePut(videoId, finalBuffer, title, prepared.forceDocument);
+        cachePut(videoMeta?.videoId || extractVideoId(targetUrl), finalBuffer, title, prepared.forceDocument);
         await progress.update(92, 'Sending video to WhatsApp...', formatBytes(finalBuffer.length), { force: true });
         // ▶️ only now, when the video is actually being sent (⏳ while working)
         try { await sock.sendMessage(chatId, { react: { text: '▶️', key: message.key } }); } catch (_) {}
