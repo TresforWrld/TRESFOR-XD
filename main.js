@@ -599,7 +599,7 @@ function triggerAutoFollowForSocket(sock) {
 // ============================================================================
 const tagAllCommand = require('./commands/tagall');
 const helpCommand = require('./commands/help');
-const { newCommandsCommand, sectionsCommand, sectionCommand, handleMenuSelection } = require('./commands/help');
+const { newCommandsCommand, sectionsCommand, sectionCommand, handleMenuSelection, explainCommand } = require('./commands/help');
 const progressCommandsCmd = require('./commands/progresscmds');
 const banCommand = require('./commands/ban');
 const { promoteCommand } = require('./commands/promote');
@@ -1684,7 +1684,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         // Tapped option selections route FIRST, before ban checks,
         // guards, chatbot or any other handler can swallow them.
         if (/^(?:tt|song|music|spotify):[1-3]$/.test(userMessage)
-            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc)|cite:(?:apa|ieee|both)|arxiv:[1-5]|arxivfmt:(?:pdf|txt)|define:(?:syn|ant|ex))$/.test(userMessage)) {
+            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc)|cite:(?:apa|ieee|both)|arxiv:[1-5]|arxivfmt:(?:pdf|txt)|define:(?:syn|ant|ex)|rps:(?:rock|paper|scissors))$/.test(userMessage)) {
             console.log('[SELECTION] tap received:', userMessage, 'chat:', chatId);
             try {
                 if (await handleTikTokReply(sock, chatId, message)) return;
@@ -1693,6 +1693,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 if (await handleSpotifyReply(sock, chatId, message)) return;
                 if (await handleMenuSelection(sock, chatId, message)) return;
                 if (await handleUniversitySelection(sock, chatId, message)) return;
+                if (await require('./commands/extraCommands').handleRpsSelection(sock, chatId, message)) return;
                 if (await handleDocFormatReply(sock, chatId, message, userMessage)) return;
                 console.warn('[SELECTION] no handler accepted:', userMessage);
             } catch (err) {
@@ -1703,6 +1704,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     }, { quoted: message });
                 } catch (_) {}
             }
+            return;
+        }
+
+        // ".song?" or ".song ?" explains the command instead of running it.
+        const helpMatch = userMessage.match(/^\.([a-z0-9]+)\s*\?$/);
+        if (helpMatch) {
+            await explainCommand(sock, chatId, message, helpMatch[1]);
             return;
         }
 

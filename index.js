@@ -255,25 +255,37 @@ async function loadImageBuffer(image) {
 }
 
 function attachTopBottomBlurToSendMessage(sock) {
+    // Full image, always: NO blur padding, NO square crop. Every image
+    // is sent as-is with its real pixel dimensions so WhatsApp shows
+    // the complete picture without cropped or blurred sides.
     if (!sock || typeof sock.sendMessage !== 'function' || sock.__blurPadWrapped) {
         return sock;
     }
-
     const origSendMessage = sock.sendMessage.bind(sock);
     sock.sendMessage = async (jid, content, options = {}) => {
         let nextContent = content;
-        const skipBlur = content?.noBlur === true || noBlurContext.getStore()?.skip === true;
         if (content && 'noBlur' in content) {
             const { noBlur, ...rest } = content;
             nextContent = rest;
         }
-        const imageBuffer = !skipBlur && content?.image ? await loadImageBuffer(content.image) : null;
-        if (imageBuffer) {
-            nextContent = { ...nextContent, image: await addTopBottomBlurPadding(imageBuffer) };
+        if (nextContent?.image) {
+            try {
+                const buf = await loadImageBuffer(nextContent.image);
+                if (buf && buf.length > 64) {
+                    const { imageSize } = require('./lib/imageSize');
+                    const dims = imageSize(buf);
+                    nextContent = {
+                        ...nextContent,
+                        image: buf,
+                        ...(dims?.width && dims?.height
+                            ? { width: dims.width, height: dims.height }
+                            : {})
+                    };
+                }
+            } catch (_) {}
         }
         return await origSendMessage(jid, nextContent, options);
     };
-
     sock.__blurPadWrapped = true;
     return sock;
 }

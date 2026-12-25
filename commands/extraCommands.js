@@ -272,6 +272,24 @@ const SETTINGS_INFO = {
 };
 
 /* --------------------------------- Router -------------------------------- */
+async function playRps(sock, chatId, message, mine) {
+    const choices = ['rock', 'paper', 'scissors'];
+    const icons = { rock: '✊', paper: '✋', scissors: '✌️' };
+    const bot = choices[Math.floor(Math.random() * 3)];
+    const beats = { rock: 'scissors', paper: 'rock', scissors: 'paper' };
+    const result = mine === bot ? '🤝 Draw!' : beats[mine] === bot ? '🏆 You win!' : '🤖 Bot wins!';
+    await reply(sock, chatId, message,
+        `${icons[mine]} You: *${mine}*\n${icons[bot]} TRESFOR-XD: *${bot}*\n${result}\nSend *.rps* to play again.`);
+    return true;
+}
+
+async function handleRpsSelection(sock, chatId, message) {
+    const { getChoice } = require('../lib/downloadOptions');
+    const choice = getChoice(message, 'rps');
+    if (!['rock', 'paper', 'scissors'].includes(choice)) return false;
+    return playRps(sock, chatId, message, choice);
+}
+
 async function handleExtraCommand(sock, chatId, message, userMessage, rawText, ctx = {}) {
     const token = String(userMessage || '').split(/\s+/)[0] || '';
     if (!token.startsWith('.')) return false;
@@ -426,7 +444,7 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
         await reply(sock, chatId, message, '🤖 TRESFOR-XD\nOwner: Tresfor Wrld\nPowered: ANICADE Tech\nMode: Public');
         return true;
     }
-    if (cmd === 'convert' || cmd === 'caption' || cmd === 'getimage' || cmd === 'cpp' || cmd === 'sts' || cmd === 'rs') {
+    if (cmd === 'caption' || cmd === 'getimage' || cmd === 'cpp' || cmd === 'sts' || cmd === 'rs') {
         await reply(sock, chatId, message, '🛠️ Use .sticker, .simage, .toaudio or .url depending on the media.');
         return true;
     }
@@ -615,6 +633,76 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
         return true;
     }
 
+    if (cmd === 'calc' || cmd === 'calculator') {
+        const expr = arg.replace(/[^0-9+\-*/().% ^]/g, '').replace(/\^/g, '**');
+        if (!expr.trim()) { await reply(sock, chatId, message, '🧮 Usage: *.calc 12*8+5*'); return true; }
+        try {
+            const value = Function(`"use strict"; return (${expr})`)();
+            await reply(sock, chatId, message, `🧮 ${arg} = *${Math.round(value * 1e10) / 1e10}*`);
+        } catch (_) { await reply(sock, chatId, message, '🧮 Could not calculate that. Try *.calc (12+8)/4*'); }
+        return true;
+    }
+    if (cmd === 'convert') {
+        const m = arg.match(/^([\d.]+)\s*(\w+)\s+(?:to\s+)?(\w+)$/i);
+        const units = { km: 1000, m: 1, cm: 0.01, mm: 0.001, mi: 1609.34, yd: 0.9144, ft: 0.3048, in: 0.0254,
+            kg: 1, g: 0.001, lb: 0.4536, oz: 0.02835, l: 1, ml: 0.001, gal: 3.785 };
+        if (!m || !(m[2].toLowerCase() in units) || !(m[3].toLowerCase() in units)) {
+            await reply(sock, chatId, message, '🔁 Usage: *.convert 5 km mi* (km m cm mm mi yd ft in kg g lb oz l ml gal)');
+            return true;
+        }
+        const out = Number(m[1]) * units[m[2].toLowerCase()] / units[m[3].toLowerCase()];
+        await reply(sock, chatId, message, `🔁 ${m[1]} ${m[2]} = *${Math.round(out * 1e6) / 1e6} ${m[3]}*`);
+        return true;
+    }
+    if (cmd === 'element') {
+        const elements = { h: ['Hydrogen', 1, 1.008], he: ['Helium', 2, 4.003], c: ['Carbon', 6, 12.011],
+            n: ['Nitrogen', 7, 14.007], o: ['Oxygen', 8, 15.999], na: ['Sodium', 11, 22.99],
+            mg: ['Magnesium', 12, 24.305], al: ['Aluminium', 13, 26.982], si: ['Silicon', 14, 28.085],
+            p: ['Phosphorus', 15, 30.974], s: ['Sulfur', 16, 32.06], cl: ['Chlorine', 17, 35.45],
+            k: ['Potassium', 19, 39.098], ca: ['Calcium', 20, 40.078], fe: ['Iron', 26, 55.845],
+            cu: ['Copper', 29, 63.546], zn: ['Zinc', 30, 65.38], ag: ['Silver', 47, 107.87],
+            au: ['Gold', 79, 196.97], pb: ['Lead', 82, 207.2] };
+        const key = arg.trim().toLowerCase();
+        const hit = elements[key] || Object.entries(elements).find(([, v]) => v[0].toLowerCase() === key)?.[1];
+        const sym = elements[key] ? key : Object.entries(elements).find(([, v]) => v[0].toLowerCase() === key)?.[0];
+        if (!hit) { await reply(sock, chatId, message, '⚛️ Usage: *.element Fe* or *.element iron*'); return true; }
+        await reply(sock, chatId, message, `⚛️ *${hit[0]}* (${sym.toUpperCase()})\nAtomic number: ${hit[1]}\nAtomic mass: ${hit[2]} u`);
+        return true;
+    }
+    if (cmd === 'percentage') {
+        const [part, whole] = arg.split(/\s+/).map(Number);
+        if (!part || !whole) { await reply(sock, chatId, message, '📊 Usage: *.percentage 45 60*'); return true; }
+        await reply(sock, chatId, message, `📊 ${part}/${whole} = *${Math.round(part / whole * 10000) / 100}%*`);
+        return true;
+    }
+    if (cmd === 'rps') {
+        const choices = ['rock', 'paper', 'scissors'];
+        const mine = choices.find((c) => arg.toLowerCase().includes(c));
+        if (!mine) {
+            const { sendOptionMenu } = require('../lib/downloadOptions');
+            await sendOptionMenu(sock, chatId, {
+                text: '✊✋✌️ Rock Paper Scissors vs TRESFOR-XD — choose:',
+                options: [
+                    { id: 'rps:rock', title: '✊ Rock' },
+                    { id: 'rps:paper', title: '✋ Paper' },
+                    { id: 'rps:scissors', title: '✌️ Scissors' }
+                ],
+                quoted: message,
+                buttonText: 'Choose your move'
+            });
+            return true;
+        }
+        return playRps(sock, chatId, message, mine);
+    }
+    if (cmd === 'dicebot') {
+        const you = 1 + Math.floor(Math.random() * 6);
+        const bot = 1 + Math.floor(Math.random() * 6);
+        const faces = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
+        const result = you > bot ? '🏆 You win!' : you < bot ? '🤖 Bot wins!' : '🤝 Draw!';
+        await reply(sock, chatId, message, `🎲 You: ${faces[you - 1]} ${you}\n🤖 TRESFOR-XD: ${faces[bot - 1]} ${bot}\n${result}`);
+        return true;
+    }
+
     // Settings info aliases
     if (SETTINGS_INFO[cmd]) { await reply(sock, chatId, message, SETTINGS_INFO[cmd]); return true; }
     if (cmd === 'settings2') { await settingsCommand(sock, chatId, message); return true; }
@@ -622,4 +710,4 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
     return false;
 }
 
-module.exports = { handleExtraCommand, AI_ALIASES };
+module.exports = { handleExtraCommand, handleRpsSelection, AI_ALIASES };

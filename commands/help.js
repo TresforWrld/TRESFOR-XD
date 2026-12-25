@@ -263,7 +263,11 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}evidence <statement>`, addedAt: UNI_ADDED_AT },
                 { cmd: `${prefix}essayplan <question>`, addedAt: UNI_ADDED_AT },
                 { cmd: `${prefix}grammar <text>`, addedAt: UNI_ADDED_AT },
-                { cmd: `${prefix}wordcount (reply)`, addedAt: UNI_ADDED_AT }
+                { cmd: `${prefix}wordcount (reply)`, addedAt: UNI_ADDED_AT },
+                { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}convert <value> <from> <to>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}element <symbol/name>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}percentage <part> <whole>`, addedAt: '2026-12-25T00:00:00Z' }
             ]
         },
         {
@@ -693,6 +697,9 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}everyone`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}ttt bot`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}guessnumber`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}rps [rock/paper/scissors]`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}dicebot`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}c4 bot`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}mathquiz`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}anagram`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}lottery`, addedAt: '2026-12-25T00:00:00Z' },
@@ -1250,7 +1257,43 @@ module.exports.newCommandsCommand = newCommandsCommand;
 module.exports.getNewCommandsMenuText = getNewCommandsMenuText;
 module.exports.sectionsCommand = sectionsCommand;
 module.exports.getSectionsMenuText = getSectionsMenuText;
+async function explainCommand(sock, chatId, message, name) {
+    const prefix = settings.prefix || '.';
+    const clean = String(name || '').toLowerCase().replace(/^\./, '').replace(/\?$/, '');
+    const sections = getMenuSections(prefix);
+    for (const sec of sections) {
+        const hit = sec.commands.find((c) => {
+            const cmdName = String(c.cmd).replace(/^\./, '').split(/[\s<\[]/)[0].toLowerCase();
+            return cmdName === clean;
+        });
+        if (hit) {
+            const text = buildUnicodeFrame({
+                botName: settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
+                userDisplay: resolveSenderInfo(message).userDisplay,
+                prefix,
+                mode: resolveModeLabel(),
+                sections: [{
+                    title: '❓ COMMAND HELP',
+                    items: [
+                        `Command : ${hit.cmd}`,
+                        `Section : ${sec.title}`,
+                        `Usage   : ${hit.cmd}`,
+                        'Tip     : send it without ? to run it'
+                    ]
+                }]
+            });
+            await sock.sendMessage(chatId, { text }, { quoted: message });
+            return true;
+        }
+    }
+    await sock.sendMessage(chatId, {
+        text: `❓ *.${clean}* is not a command I know. Send *.menu* to see all commands, or *.menu?* style help works for any listed command.`
+    }, { quoted: message });
+    return true;
+}
+
 module.exports.sectionCommand = sectionCommand;
+module.exports.explainCommand = explainCommand;
 module.exports.getSectionMenuText = getSectionMenuText;
 module.exports.handleMenuSelection = handleMenuSelection;
 module.exports.sendMenuSelector = sendMenuSelector;
