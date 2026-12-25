@@ -1712,9 +1712,15 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         } catch (_) {}
 
         try {
-            if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage) || /^(?:tt|song):[1-3]$/.test(userMessage) || /^(?:menu:(?:all|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage)) {
+            if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage) || /^(?:tt|song):[1-3]$/.test(userMessage) || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage)) {
                 const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
-                if (menuGate.allowed) {
+                // Tapped button/list ids (menu:s3, song:1, doc:2...) only
+                // exist because the user tapped our option — they don't
+                // need the reply gate, which can reject interactive
+                // responses whose quoted id/sender form differs (LID).
+                const isTappedSelection = /^(?:tt|song):[1-3]$/.test(userMessage)
+                    || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage);
+                if (menuGate.allowed || isTappedSelection) {
                     adoptGate(gateCtx, menuGate);
 
                     if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage)) {

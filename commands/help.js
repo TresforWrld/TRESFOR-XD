@@ -805,6 +805,20 @@ function buildNewCommandsSection(allCommands, nowMs = Date.now()) {
     };
 }
 
+function boldCommandNames(text) {
+    // Every command name in bold-sans unicode: .song -> .𝘀𝗼𝗻𝗴
+    return String(text).replace(/\.([a-zA-Z][a-zA-Z0-9]*)/g, (m, word) => {
+        const bold = [...word].map((ch) => {
+            const c = ch.charCodeAt(0);
+            if (c >= 97 && c <= 122) return String.fromCodePoint(0x1D5EE + c - 97);
+            if (c >= 65 && c <= 90) return String.fromCodePoint(0x1D5D4 + c - 65);
+            if (c >= 48 && c <= 57) return String.fromCodePoint(0x1D7EC + c - 48);
+            return ch;
+        }).join('');
+        return `.${bold}`;
+    });
+}
+
 function renderSectionLines(title, items = []) {
     const cleanTitle = formatSectionTitle(title);
     const out = [
@@ -812,7 +826,7 @@ function renderSectionLines(title, items = []) {
         `┣┅╭┅『 ${cleanTitle} 』┅┈⊷`
     ];
     for (const item of items) {
-        out.push(`┃ ┣ ❏ ${item}`);
+        out.push(`┃ ┣ ❏ ${boldCommandNames(item)}`);
     }
     out.push(`┃ ╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
     return out;
@@ -1079,8 +1093,11 @@ async function sendMenuSelector(sock, chatId, message, fullMenuText = null, imag
     const prefix = settings.prefix || '.';
     const sections = getMenuSections(prefix);
     const activeCount = sections.flatMap((sec) => sec.commands).length;
+    const newCount = sections.flatMap((sec) => sec.commands)
+        .filter((c) => c.addedAt && (Date.now() - new Date(c.addedAt).getTime()) < 30 * 24 * 60 * 60 * 1000).length;
     const options = [
         { id: 'menu:all', title: '📋 All Commands', description: `${activeCount} commands` },
+        { id: 'menu:new', title: '🆕 NEW COMMANDS', description: `${newCount} new commands` },
         ...sections.map((sec, i) => ({
             id: `menu:s${i + 1}`,
             title: sec.title.slice(0, 24),
@@ -1105,6 +1122,10 @@ async function handleMenuSelection(sock, chatId, message) {
         await helpCommand(sock, chatId, message, null, true);
         return true;
     }
+    if (choice === 'new') {
+        await newCommandsCommand(sock, chatId, message);
+        return true;
+    }
     const sections = getMenuSections(prefix);
     let section = null;
     if (/^s\d+$/.test(choice)) {
@@ -1119,7 +1140,17 @@ async function handleMenuSelection(sock, chatId, message) {
         section = sections[index - 2];
     }
     if (!section) return false;
-    await sectionCommand(sock, chatId, message, section.title);
+    // Render the chosen section directly — title matching can miss
+    // emoji/decorated titles and silently send the wrong thing.
+    const { userDisplay, mentions } = resolveSenderInfo(message);
+    const text = buildUnicodeFrame({
+        botName: settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
+        userDisplay,
+        prefix,
+        mode: resolveModeLabel(),
+        sections: [{ title: section.title, items: section.commands.map((c) => c.cmd) }]
+    });
+    await sock.sendMessage(chatId, { text, ...getNewsletterContext(mentions) }, { quoted: message });
     return true;
 }
 

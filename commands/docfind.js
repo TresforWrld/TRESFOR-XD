@@ -154,10 +154,55 @@ async function searchInternetDocs(query, limit = 3) {
     return items.slice(0, limit);
 }
 
-function buildDocumentText(docItem, format) {
+function stripLinks(text) {
+    return String(text || '')
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/www\.\S+/gi, '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
+}
+
+async function fetchFullText(docItem) {
+    // Europe PMC full text (open access papers): search by title, then
+    // pull the full-text XML and strip it to readable text.
+    try {
+        const q = encodeURIComponent(`TITLE:"${String(docItem.title).replace(/"/g, '')}"`);
+        const search = await axios.get(
+            `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${q}&format=json&pageSize=3&resultType=core`,
+            { timeout: 12000, headers: { 'User-Agent': 'TRESFOR-XD-Bot/1.0' } }
+        );
+        const hits = search.data?.resultList?.result || [];
+        for (const hit of hits) {
+            const id = hit.pmcid || (hit.source && hit.id ? `${hit.source}/${hit.id}` : '');
+            if (!id) continue;
+            try {
+                const ft = await axios.get(
+                    `https://www.ebi.ac.uk/europepmc/webservices/rest/${id}/fullTextXML`,
+                    { timeout: 15000, responseType: 'text', headers: { 'User-Agent': 'TRESFOR-XD-Bot/1.0' } }
+                );
+                const xml = String(ft.data || '');
+                if (xml.length < 2000) continue;
+                const text = xml
+                    .replace(/<\/(p|sec|title|abstract|li|tr)>/gi, '\n\n')
+                    .replace(/<[^>]+>/g, ' ')
+                    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+                    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
+                    .replace(/[ \t]+/g, ' ')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim();
+                if (text.length > 1500) return stripLinks(text);
+            } catch (_) {}
+        }
+    } catch (err) {
+        console.warn('[DOCFIND] Europe PMC full text warning:', err?.message || err);
+    }
+    return '';
+}
+
+function buildDocumentText(docItem, format, fullText = '') {
     const authorList = docItem.authors?.length ? docItem.authors.join(', ') : 'Unknown Author';
-    const abstractSection = docItem.abstract ? docItem.abstract : 'Abstract not indexed in open metadata.';
-    const sourceLink = docItem.pdfUrl || docItem.url || 'N/A';
+    const abstractSection = stripLinks(fullText || docItem.abstract || 'Abstract not indexed in open metadata.');
+    const bodyHeading = fullText ? 'FULL CONTENT' : 'SUMMARY / ABSTRACT';
 
     if (format === 'md') {
         return [
@@ -166,9 +211,8 @@ function buildDocumentText(docItem, format) {
             `- **Authors:** ${authorList}`,
             `- **Year:** ${docItem.year}`,
             `- **Source/Venue:** ${docItem.venue}`,
-            `- **Link:** ${sourceLink}`,
             '',
-            '## Summary / Abstract',
+            `## ${bodyHeading}`,
             abstractSection
         ].join('\n');
     }
@@ -178,9 +222,8 @@ function buildDocumentText(docItem, format) {
         `AUTHORS: ${authorList}`,
         `YEAR: ${docItem.year}`,
         `SOURCE: ${docItem.venue}`,
-        `LINK: ${sourceLink}`,
         '',
-        'SUMMARY / ABSTRACT:',
+        `${bodyHeading}:`,
         abstractSection
     ].join('\n');
 }
@@ -242,7 +285,7 @@ async function deliverDocumentItem(sock, chatId, message, docItem, format, exist
             message,
             '📥 𝐃𝐎𝐂𝐔𝐌𝐄𝐍𝐓 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃',
             [
-                { lines: [`⬇️ Downloading PDF: *${docItem.title}*...`, `Source : ${docItem.pdfUrl}`] },
+                { lines: [`⬇️ Downloading full PDF: *${docItem.title}*...`] },
                 { lines: ['⚙️ Preparing PDF attachment...', 'Almost ready...'] }
             ],
             existingMsg
@@ -284,15 +327,16 @@ async function deliverDocumentItem(sock, chatId, message, docItem, format, exist
             console.warn('[DOCFIND] Direct PDF download fallback:', err?.message || err);
         }
 
-        // Fallback to sending formatted text/doc file + direct link if direct PDF binary wasn't returned
-        const bodyText = buildDocumentText(docItem, 'md');
+        // Fallback: build a full PDF from the paper's full text
+        const fullText = await fetchFullText(docItem);
+        const bodyText = buildDocumentText(docItem, 'txt', fullText);
         await sock.sendMessage(
             chatId,
             {
-                document: Buffer.from(bodyText, 'utf8'),
-                mimetype: 'text/markdown',
-                fileName: `${slug}.md`,
-                caption: `📄 *${docItem.title}* (${docItem.year})\n🔗 Link: ${docItem.pdfUrl || docItem.url || 'N/A'}`
+                document: makeSimplePdf(docItem.title, bodyText),
+                mimetype: 'application/pdf',
+                fileName: `${slug}.pdf`,
+                caption: `📄 *${docItem.title}* (${docItem.year})`
             },
             { quoted: message }
         );
@@ -301,7 +345,7 @@ async function deliverDocumentItem(sock, chatId, message, docItem, format, exist
             chatId,
             message,
             '📥 𝐃𝐎𝐂𝐔𝐌𝐄𝐍𝐓 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃',
-            [{ lines: ['✅ Sent document record & link (direct PDF binary unavailable).'] }],
+            [{ lines: ['✅ Sent full document content.'] }],
             progressMsg
         );
         return;
@@ -319,9 +363,12 @@ async function deliverDocumentItem(sock, chatId, message, docItem, format, exist
         existingMsg
     );
 
-    const fileContent = buildDocumentText(docItem, chosenFmt === 'txt' ? 'txt' : chosenFmt);
+    const fullText = await fetchFullText(docItem);
+    const fileContent = buildDocumentText(docItem, chosenFmt === 'txt' ? 'txt' : chosenFmt, fullText);
     if (chosenFmt === 'txt') {
-        await sock.sendMessage(chatId, { text: fileContent.slice(0, 6000) }, { quoted: message });
+        for (let i = 0; i < fileContent.length; i += 6000) {
+            await sock.sendMessage(chatId, { text: fileContent.slice(i, i + 6000) }, { quoted: message });
+        }
         return;
     }
     if (chosenFmt === 'pdf') {
@@ -342,7 +389,7 @@ async function deliverDocumentItem(sock, chatId, message, docItem, format, exist
             document: Buffer.from(fileContent, 'utf8'),
             mimetype: mime,
             fileName: `${slug}.${ext}`,
-            caption: `📄 *${docItem.title}* (${docItem.year})\n🔗 ${docItem.url || docItem.doi || 'N/A'}`
+            caption: `📄 *${docItem.title}* (${docItem.year})`
         },
         { quoted: message }
     );
@@ -410,8 +457,7 @@ async function docFindCommand(sock, chatId, message, args = [], existingMsg = nu
 
         const listLines = results.map((r, idx) => {
             const firstAuthor = r.authors?.[0] || 'Unknown Author';
-            const linkStr = r.pdfUrl || r.url || 'No direct link';
-            return `${idx + 1}. *${r.title}* (${r.year}) — ${firstAuthor}\n   ↳ ${linkStr}`;
+            return `${idx + 1}. *${r.title}* (${r.year}) — ${firstAuthor}`;
         });
 
         await sendOptionMenu(sock, chatId, {
