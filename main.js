@@ -1951,7 +1951,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         // ====================================================================
         // ADMIN & OWNER PERMISSION CHECKS
         // ====================================================================
-        const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.antigroupmention', '.setgdesc', '.setgname', '.setgpp', '.history'];
+        const adminCommands = ['.add', '.vcf', '.timeout', '.untimeout', '.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antichannelfwd', '.antichannel', '.antitag', '.antigroupmention', '.setgdesc', '.setgname', '.setgpp', '.history'];
         const isAdminCommand = !/^\.bananagen\b/.test(userMessage) && adminCommands.some(cmd => userMessage.startsWith(cmd));
 
         const ownerCommands = ['.mode', '.autostatus', '.tostatus', '.antidelete', '.antivv', '.antiviewonce', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.pmblocker', '.broadcast', '.bc', '.update', '.checkupdate'];
@@ -2440,6 +2440,47 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const messageText = rawText.slice(4).trim();
                 const replyMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage || null;
                 await tagCommand(sock, chatId, senderId, messageText, replyMessage, message);
+                commandExecuted = true;
+                break;
+            }
+            case /^\.(?:antichannelfwd|antichannel|channelfwd)(?:\s|$)/.test(userMessage): {
+                if (!isGroup) {
+                    await sock.sendMessage(chatId, {
+                        text: formatError('GROUP ONLY', 'This command can only be used in groups.', { info: TRESFOR_BOT_INFO }),
+                        ...channelInfo
+                    }, { quoted: message });
+                    return;
+                }
+                const acAdminStatus = await getCachedGroupAdminStatus();
+                const canManageAntiChannel = Boolean(
+                    message.key.fromMe ||
+                    senderIsOwnerOrSudo ||
+                    senderIsSudo ||
+                    acAdminStatus.isSenderAdmin
+                );
+                if (!canManageAntiChannel) {
+                    await sock.sendMessage(chatId, {
+                        text: formatError('ADMIN ONLY', 'Only group admins, sudo, or the bot owner can change anti-channel-forward.', { info: TRESFOR_BOT_INFO }),
+                        ...channelInfo
+                    }, { quoted: message });
+                    return;
+                }
+                if (/\b(off|disable)\b/i.test(userMessage)) {
+                    writeAlwaysOnOverride(chatId, { antichannel: false });
+                } else if (/\b(on|enable)\b/i.test(userMessage)) {
+                    writeAlwaysOnOverride(chatId, { antichannel: true });
+                }
+                const acEnabled = isAlwaysOnAntiChannelForwardEnabled(chatId);
+                await sock.sendMessage(chatId, {
+                    text: formatCard('ANTI-CHANNEL FORWARD', [
+                        acEnabled
+                            ? '✅ ON — forwarded channel messages will be removed.'
+                            : '❌ OFF — channel forwards are allowed in this group.',
+                        'Toggle: *.antichannelfwd on* / *.antichannelfwd off*',
+                        'Admins, sudo and the bot owner are exempt.'
+                    ], { info: TRESFOR_BOT_INFO }),
+                    ...channelInfo
+                }, { quoted: message });
                 commandExecuted = true;
                 break;
             }
