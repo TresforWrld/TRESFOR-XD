@@ -270,7 +270,10 @@ async function searchYouTubeVideo(query) {
         ? baseQuery
         : `${baseQuery} official video`;
     try {
-        const primarySearch = await yts(searchQuery);
+        const primarySearch = await Promise.race([
+            yts(searchQuery),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('search timeout')), 15000))
+        ]);
         const primaryVids = Array.isArray(primarySearch?.videos) ? primarySearch.videos : [];
         if (primaryVids.length) {
             const top = [...primaryVids.slice(0, 15)].sort(
@@ -296,9 +299,9 @@ async function searchYouTubeVideo(query) {
 // ---------------------------------------------------------------------------
 // Download helper: fetch a URL into a validated Buffer with live progress
 // ---------------------------------------------------------------------------
-async function downloadBuffer(url, onProgress = null) {
+async function downloadBuffer(url, onProgress = null, signal = null, timeoutMs = 70000) {
     const { rangeDownload } = require('../lib/rangeDownload');
-    const dl = await rangeDownload(url, { timeout: 180000, maxBytes: MAX_DOWNLOAD_BYTES });
+    const dl = await rangeDownload(url, { timeout: timeoutMs, maxBytes: MAX_DOWNLOAD_BYTES, signal });
     const res = { data: dl.buffer, headers: { 'content-type': dl.contentType } };
 
     const contentType = String(res.headers?.['content-type'] || '');
@@ -375,7 +378,7 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
                 '-b:a', '128k',
                 '-movflags', '+faststart',
                 outPath
-            ], 45000);
+            ], 30000);
             const remuxed = fs.readFileSync(outPath);
             if (Buffer.isBuffer(remuxed) && remuxed.length >= MIN_VALID_BYTES && isIsoMp4Buffer(remuxed)) {
                 console.log(`[VIDEO] fast-remuxed via ffmpeg (${remuxed.length} bytes)`);
@@ -388,7 +391,7 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
         // Retry ladder: smaller/faster each time. -threads 2 avoids
         // panel OOM kills from x264 spawning a thread per core.
         let lastErr = null;
-        for (const [width, crf] of [[640, '28'], [480, '30'], [360, '32']]) {
+        for (const [width, crf, tmo] of [[640, '28', 90000], [480, '30', 60000], [360, '32', 45000]]) {
             try {
                 await execFfmpeg([
                     '-y',
@@ -404,7 +407,7 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
                     '-b:a', '96k',
                     '-movflags', '+faststart',
                     outPath
-                ], 240000);
+                ], tmo);
                 const normalized = fs.readFileSync(outPath);
                 if (Buffer.isBuffer(normalized) && normalized.length >= MIN_VALID_BYTES && isIsoMp4Buffer(normalized)) {
                     console.log(`[VIDEO] transcoded via ffmpeg (${normalized.length} bytes, ${width}px)`);
@@ -436,7 +439,7 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
 // ---------------------------------------------------------------------------
 // Providers. Each returns { buffer } or { url }.
 // ---------------------------------------------------------------------------
-async function providerKnightBot(youtubeUrl) {
+async function providerKnightBot(youtubeUrl, signal) {
     const cleanBase = String(KNIGHTBOT_API_BASE || '').replace(/\/+$/, '');
     const endpoints = [
         `${cleanBase}/api/download`,
@@ -453,7 +456,7 @@ async function providerKnightBot(youtubeUrl) {
                     type: 'mp4',
                     url: youtubeUrl
                 },
-                timeout: 15000,
+                timeout: 10000, signal,
                 headers: { 'User-Agent': UA }
             });
             const dlUrl = extractDownloadUrlFromPayload(res?.data);
@@ -468,7 +471,7 @@ async function providerKnightBot(youtubeUrl) {
     throw lastErr || new Error('knightbot failed');
 }
 
-async function providerCobalt(youtubeUrl) {
+async function providerCobalt(youtubeUrl, signal) {
     const headers = {
         'Accept': 'application/json',
         'Content-Type': 'application/json',
@@ -479,7 +482,7 @@ async function providerCobalt(youtubeUrl) {
     const res = await axios.post(
         COBALT_API_URL,
         { url: youtubeUrl, videoQuality: '720' },
-        { timeout: 15000, headers }
+        { timeout: 10000, signal, headers }
     );
 
     const data = res?.data || {};
@@ -494,7 +497,7 @@ async function providerCobalt(youtubeUrl) {
     throw new Error('cobalt returned no url');
 }
 
-async function providerEmmyAio(youtubeUrl) {
+async function providerEmmyAio(youtubeUrl, signal) {
     const endpoint = String(EMMY_AIO_API_URL || '').trim();
     if (!endpoint) {
         throw new Error('Emmy AIO API URL not configured (skipped)');
@@ -502,7 +505,7 @@ async function providerEmmyAio(youtubeUrl) {
 
     const res = await axios.get(endpoint, {
         params: { url: youtubeUrl },
-        timeout: 15000,
+        timeout: 12000, signal,
         headers: {
             'Accept': 'application/json, text/plain, */*',
             'User-Agent': UA
@@ -514,6 +517,45 @@ async function providerEmmyAio(youtubeUrl) {
         return { url: dlUrl };
     }
     throw new Error('Emmy AIO returned no video download url');
+}
+
+// Emmy returns adaptive streams only (no muxed file): avc1 video + m4a audio.
+// Download both in parallel and stream-copy mux with ffmpeg (seconds, no
+// transcode) — a real path even when yt-dlp is bot-blocked on the panel.
+async function providerEmmyMux(youtubeUrl, signal) {
+    const endpoint = String(EMMY_AIO_API_URL || '').trim();
+    if (!endpoint) throw new Error('Emmy not configured');
+    const res = await axios.get(endpoint, {
+        params: { url: youtubeUrl }, timeout: 12000, signal,
+        headers: { 'Accept': 'application/json', 'User-Agent': UA }
+    });
+    const medias = res?.data?.result?.medias || res?.data?.medias || [];
+    const vids = medias.filter((m) => m?.url && Number(m.height) > 0 && Number(m.height) <= 720
+        && /avc1/i.test(String(m.mimeType || '')) && Number(m.contentLength || 0) < 55 * 1024 * 1024);
+    vids.sort((a, b) => Math.abs(Number(a.height) - 480) - Math.abs(Number(b.height) - 480));
+    const auds = medias.filter((m) => m?.url && m.audioQuality && /mp4a/i.test(String(m.mimeType || '')));
+    auds.sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0));
+    if (!vids[0] || !auds[0]) throw new Error('Emmy: no avc1+m4a pair');
+    const [vBuf, aBuf] = await Promise.all([
+        downloadBuffer(vids[0].url, null, signal, 70000),
+        downloadBuffer(auds[0].url, null, signal, 70000)
+    ]);
+    const tmpDir = path.join(os.tmpdir(), 'tresfor_video');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const stamp = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const vPath = path.join(tmpDir, `v_${stamp}.mp4`);
+    const aPath = path.join(tmpDir, `a_${stamp}.m4a`);
+    const oPath = path.join(tmpDir, `o_${stamp}.mp4`);
+    try {
+        fs.writeFileSync(vPath, vBuf);
+        fs.writeFileSync(aPath, aBuf);
+        await execFfmpeg(['-y', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', oPath], 30000);
+        const buffer = fs.readFileSync(oPath);
+        if (buffer.length < MIN_VALID_BYTES) throw new Error('Emmy mux produced small file');
+        return { buffer };
+    } finally {
+        for (const f of [vPath, aPath, oPath]) { try { fs.unlinkSync(f); } catch (_) {} }
+    }
 }
 
 async function providerHuntApi(youtubeUrl) {
@@ -635,9 +677,9 @@ async function providerYtDlp(youtubeUrl) {
 }
 
 function makePublicProvider(endpointBuilder) {
-    return async (youtubeUrl) => {
+    return async (youtubeUrl, signal) => {
         const res = await axios.get(endpointBuilder(encodeURIComponent(youtubeUrl)), {
-            timeout: 15000,
+            timeout: 10000, signal,
             headers: { 'User-Agent': UA }
         });
         const dlUrl = extractDownloadUrlFromPayload(res?.data);
@@ -646,71 +688,140 @@ function makePublicProvider(endpointBuilder) {
     };
 }
 
-// Fast direct APIs first, slower pollers/binaries after.
-const PROVIDERS = [
-    { name: 'adeel', run: async (u) => { const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl: u, title: '' }); return { url: r.downloadUrl }; } },
-    { name: 'yt-dlp', run: async (u) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 80 }); return { buffer: r.buffer }; } },
-    { name: 'emmy-aio', run: providerEmmyAio },
-    { name: 'knightbot', run: providerKnightBot },
-    { name: 'cobalt', run: providerCobalt },
-    { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
-    { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) },
-    { name: 'huntapi', run: providerHuntApi },
-    { name: 'zyla', run: providerZylaApi }
+// Raced in parallel groups (first success wins, losers aborted) instead of
+// sequential stacking, where dead providers each burned their full timeout
+// before the next even started — that was the multi-minute .video delay.
+const PROVIDER_GROUPS = [
+    [
+        { name: 'adeel', run: async (u, signal) => { const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl: u, title: '', timeout: 12000, signal }); return { url: r.downloadUrl }; } },
+        { name: 'yt-dlp', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 60, timeout: 85000, ladders: [null], signal }); return { buffer: r.buffer }; } },
+        { name: 'emmy-mux', run: providerEmmyMux }
+    ],
+    [
+        { name: 'yt-dlp-tv', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 60, timeout: 60000, ladders: ['tv,web_safari'], signal }); return { buffer: r.buffer }; } },
+        { name: 'cobalt', run: providerCobalt },
+        { name: 'knightbot', run: providerKnightBot },
+        { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
+        { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) }
+    ]
 ];
+const GROUP_BUDGET_MS = [95000, 70000];
 
 async function fetchVideoBuffer(youtubeUrl, progress = null) {
     const failures = [];
-
-    for (let i = 0; i < PROVIDERS.length; i += 1) {
-        const provider = PROVIDERS[i];
-        const stagePct = 20 + Math.min(25, Math.round(((i + 1) / PROVIDERS.length) * 25));
+    for (let g = 0; g < PROVIDER_GROUPS.length; g += 1) {
+        const group = PROVIDER_GROUPS[g];
+        const ctrl = new AbortController();
+        const budget = setTimeout(() => ctrl.abort(), GROUP_BUDGET_MS[g] || 60000);
+        const t0 = Date.now();
         try {
-            if (progress) {
-                await progress.update(stagePct, `Resolving via ${provider.name}...`);
-            }
-            const result = await provider.run(youtubeUrl);
-
-            const buffer = result.buffer || await downloadBuffer(result.url, (loaded, total) => {
-                if (!progress) return;
-                if (total > 0) {
-                    const ratio = Math.min(1, loaded / total);
-                    const dlPct = 45 + Math.round(ratio * 35);
-                    progress.update(
-                        dlPct,
-                        `Downloading stream (${provider.name})...`,
-                        `${formatBytes(loaded)} / ${formatBytes(total)}`
-                    );
-                } else {
-                    progress.update(
-                        55,
-                        `Downloading stream (${provider.name})...`,
-                        `${formatBytes(loaded)} received`
-                    );
+            const winner = await Promise.any(group.map(async (provider) => {
+                const pt = Date.now();
+                try {
+                    const result = await provider.run(youtubeUrl, ctrl.signal);
+                    const buffer = result.buffer || await downloadBuffer(result.url, null, ctrl.signal, 70000);
+                    console.log(`[VIDEO] source=${provider.name} ok ms=${Date.now() - pt} bytes=${buffer.length}`);
+                    return { buffer, provider: provider.name };
+                } catch (err) {
+                    const reason = ctrl.signal.aborted ? 'aborted (lost race/budget)' : describeError(err);
+                    console.warn(`[VIDEO] source=${provider.name} fail ms=${Date.now() - pt} ${reason}`);
+                    failures.push(`${provider.name}: ${reason}`);
+                    throw err;
                 }
-            });
-
-            console.log(`[VIDEO] provider "${provider.name}" OK (${buffer.length} bytes)`);
-            if (progress) {
-                await progress.update(80, 'Video downloaded', formatBytes(buffer.length), { force: true });
-            }
-            return { buffer, provider: provider.name, failures };
-        } catch (err) {
-            const reason = describeError(err);
-            failures.push(`${provider.name}: ${reason}`);
-            if (!/skipped/.test(reason)) {
-                console.error(`[VIDEO] provider "${provider.name}" failed: ${reason}`);
-            }
+            }));
+            ctrl.abort(); // cancel losers
+            console.log(`[VIDEO] race group=${g + 1} winner=${winner.provider} ms=${Date.now() - t0}`);
+            return { buffer: winner.buffer, provider: winner.provider, failures };
+        } catch (_) {
+            console.warn(`[VIDEO] race group=${g + 1} all failed ms=${Date.now() - t0}`);
+        } finally {
+            clearTimeout(budget);
         }
     }
-
     return { buffer: null, provider: null, failures };
+}
+
+// --- disk cache: repeat request for same video = instant send ---
+const CACHE_DIR = path.join(process.cwd(), 'tmp', 'video-cache');
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_CAP_BYTES = 300 * 1024 * 1024;
+function cachePaths(videoId) {
+    const safe = String(videoId || '').replace(/[^A-Za-z0-9_-]/g, '');
+    if (!safe) return null;
+    return { file: path.join(CACHE_DIR, `${safe}.mp4`), meta: path.join(CACHE_DIR, `${safe}.json`) };
+}
+function cacheGet(videoId) {
+    try {
+        const c = cachePaths(videoId);
+        if (!c || !fs.existsSync(c.file) || !fs.existsSync(c.meta)) return null;
+        const meta = JSON.parse(fs.readFileSync(c.meta, 'utf8'));
+        if (Date.now() - (meta.at || 0) > CACHE_TTL_MS) return null;
+        const buffer = fs.readFileSync(c.file);
+        if (buffer.length < MIN_VALID_BYTES) return null;
+        fs.utimesSync(c.file, new Date(), new Date());
+        return { buffer, title: meta.title || 'video', forceDocument: !!meta.forceDocument };
+    } catch (_) { return null; }
+}
+function cachePut(videoId, buffer, title, forceDocument) {
+    try {
+        const c = cachePaths(videoId);
+        if (!c || !buffer) return;
+        fs.mkdirSync(CACHE_DIR, { recursive: true });
+        fs.writeFileSync(c.file, buffer);
+        fs.writeFileSync(c.meta, JSON.stringify({ at: Date.now(), title, forceDocument: !!forceDocument }));
+        // prune oldest beyond cap
+        const files = fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith('.mp4'))
+            .map((f) => { const fp = path.join(CACHE_DIR, f); const st = fs.statSync(fp); return { fp, size: st.size, mtime: st.mtimeMs }; })
+            .sort((a, b) => b.mtime - a.mtime);
+        let total = 0;
+        for (const f of files) {
+            total += f.size;
+            if (total > CACHE_CAP_BYTES) {
+                try { fs.unlinkSync(f.fp); fs.unlinkSync(f.fp.replace(/\.mp4$/, '.json')); } catch (_) {}
+            }
+        }
+    } catch (_) {}
+}
+// query -> videoId memory so a repeat search skips YouTube search too
+const queryCache = new Map();
+// dedupe: concurrent requests for same video share ONE download
+const inflight = new Map();
+function fetchDeduped(targetUrl, progress) {
+    const key = extractVideoId(targetUrl) || targetUrl;
+    if (inflight.has(key)) {
+        console.log(`[VIDEO] dedupe join in-flight key=${key}`);
+        return inflight.get(key);
+    }
+    const job = fetchVideoBuffer(targetUrl, progress).finally(() => inflight.delete(key));
+    inflight.set(key, job);
+    return job;
 }
 
 // ---------------------------------------------------------------------------
 // Command
 // ---------------------------------------------------------------------------
 async function videoCommand(sock, chatId, message) {
+    const t0 = Date.now();
+    let replied = false;
+    const work = videoCommandInner(sock, chatId, message, t0).then(() => { replied = true; });
+    // Watchdog: never leave the user hanging in silence. The download keeps
+    // running in the background and lands in cache, so a repeat of the same
+    // command then sends instantly.
+    const watchdog = new Promise((resolve) => setTimeout(resolve, 175000));
+    const done = await Promise.race([work.then(() => true), watchdog.then(() => false)]);
+    if (!done && !replied) {
+        console.warn(`[VIDEO] watchdog fired ms=${Date.now() - t0}`);
+        try {
+            await sock.sendMessage(chatId, { react: { text: '❌', key: message.key } });
+            await sock.sendMessage(chatId, {
+                text: formatError('⏱️ 𝐕𝐈𝐃𝐄𝐎 𝐓𝐀𝐊𝐈𝐍𝐆 𝐋𝐎𝐍𝐆', 'Download servers are slow right now. Send the same *.video* command again in a moment — it will send instantly once ready.')
+            }, { quoted: message });
+        } catch (_) {}
+        work.catch(() => {});
+    }
+}
+
+async function videoCommandInner(sock, chatId, message, t0 = Date.now()) {
     let progress = null;
 
     try {
@@ -739,8 +850,19 @@ async function videoCommand(sock, chatId, message) {
         let targetUrl = query;
         let videoMeta = null;
 
-        if (!/^https?:\/\//i.test(query)) {
+        const qKey = query.toLowerCase().replace(/\s+/g, ' ').trim();
+        if (!/^https?:\/\//i.test(query) && queryCache.has(qKey)) {
+            const hit = queryCache.get(qKey);
+            if (Date.now() - hit.at < CACHE_TTL_MS) {
+                targetUrl = hit.url;
+                videoMeta = hit.meta;
+                console.log(`[VIDEO] search cache hit ms=${Date.now() - t0}`);
+            }
+        }
+        if (!videoMeta && !/^https?:\/\//i.test(query)) {
+            const ts = Date.now();
             const bestMatch = await searchYouTubeVideo(query);
+            console.log(`[VIDEO] search ms=${Date.now() - ts} found=${!!bestMatch}`);
             if (!bestMatch) {
                 const errText = formatError('🔍 𝐍𝐎 𝐕𝐈𝐃𝐄𝐎 𝐅𝐎𝐔𝐍𝐃', `No YouTube results for "${query}".`);
                 await progress.fail(errText);
@@ -751,6 +873,7 @@ async function videoCommand(sock, chatId, message) {
             }
             targetUrl = bestMatch.url;
             videoMeta = bestMatch;
+            queryCache.set(qKey, { at: Date.now(), url: targetUrl, meta: bestMatch });
         } else {
             const id = extractVideoId(query);
             if (id) {
@@ -769,11 +892,29 @@ async function videoCommand(sock, chatId, message) {
 
         const resolvedTitle = videoMeta?.title || targetUrl;
         const thumbUrl = resolveThumbnailUrl(videoMeta, targetUrl);
-        const thumbBuffer = await fetchThumbnailBuffer(thumbUrl);
-        await progress.attachThumbnail(thumbBuffer, resolvedTitle);
-        await progress.update(18, 'Preparing video download...', '', { force: true });
+        const thumbPromise = fetchThumbnailBuffer(thumbUrl); // parallel, never blocks download
+        const videoId = videoMeta?.videoId || extractVideoId(targetUrl);
 
-        const { buffer, failures } = await fetchVideoBuffer(targetUrl, progress);
+        const cached = cacheGet(videoId);
+        if (cached) {
+            console.log(`[VIDEO] cache HIT id=${videoId} bytes=${cached.buffer.length} ms=${Date.now() - t0}`);
+            const thumbBuffer = await thumbPromise;
+            const safeTitle = cached.title.replace(/[\\/:*?"<>|]/g, '').slice(0, 60) || 'video';
+            try { await sock.sendMessage(chatId, { react: { text: '▶️', key: message.key } }); } catch (_) {}
+            const ts2 = Date.now();
+            await sock.sendMessage(chatId, cached.forceDocument || cached.buffer.length > MAX_VIDEO_BYTES
+                ? { document: cached.buffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption: `🎬 *${cached.title}*`, ...(thumbBuffer ? { jpegThumbnail: thumbBuffer } : {}) }
+                : { video: cached.buffer, mimetype: 'video/mp4', fileName: `${safeTitle}.mp4`, caption: `🎬 *${cached.title}*`, ...(thumbBuffer ? { jpegThumbnail: thumbBuffer } : {}) },
+                { quoted: message });
+            console.log(`[VIDEO] send ms=${Date.now() - ts2} total ms=${Date.now() - t0} (cached)`);
+            await progress.complete(cached.title);
+            return;
+        }
+
+        const td = Date.now();
+        const { buffer, failures } = await fetchDeduped(targetUrl, progress);
+        console.log(`[VIDEO] download ms=${Date.now() - td}`);
+        const thumbBuffer = await thumbPromise;
 
         if (!buffer) {
             console.error('[VIDEO] all providers failed:', failures.join(' | '));
@@ -788,7 +929,9 @@ async function videoCommand(sock, chatId, message) {
             return;
         }
 
+        const tn = Date.now();
         const prepared = await normalizeWhatsAppMp4(buffer, progress);
+        console.log(`[VIDEO] normalize/transcode ms=${Date.now() - tn}`);
         if (!prepared.buffer) {
             const failText = formatError('❌ VIDEO FORMAT', 'That video came in a format WhatsApp cannot play and conversion failed. Try *.video* again.');
             await progress.fail(failText);
@@ -802,7 +945,11 @@ async function videoCommand(sock, chatId, message) {
         const safeTitle = title.replace(/[\\/:*?"<>|]/g, '').slice(0, 60) || 'video';
         const caption = `🎬 *${title}*`;
 
+        cachePut(videoId, finalBuffer, title, prepared.forceDocument);
         await progress.update(92, 'Sending video to WhatsApp...', formatBytes(finalBuffer.length), { force: true });
+        // ▶️ only now, when the video is actually being sent (⏳ while working)
+        try { await sock.sendMessage(chatId, { react: { text: '▶️', key: message.key } }); } catch (_) {}
+        const tSend = Date.now();
 
         if (finalBuffer.length > MAX_VIDEO_BYTES || prepared.forceDocument) {
             await sock.sendMessage(
@@ -830,6 +977,7 @@ async function videoCommand(sock, chatId, message) {
             );
         }
 
+        console.log(`[VIDEO] send ms=${Date.now() - tSend} total ms=${Date.now() - t0}`);
         await progress.complete(title);
     } catch (err) {
         console.error('[VIDEO] Error:', err?.stack || err?.message || err);

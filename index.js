@@ -75,6 +75,15 @@ if (require('./lib/launcher')()) return;
 
 require('./settings');
 require('./lib/admins').install();
+// Pre-warm yt-dlp (auto-install ~40MB once) in the background so the first
+// .video/.song command never waits on the download.
+setTimeout(() => {
+    try {
+        require('./lib/mediaKit').ensureYtdlp()
+            .then((bin) => console.log('[YT-DLP] ready:', bin))
+            .catch((e) => console.warn('[YT-DLP] pre-warm failed:', e?.message || e));
+    } catch (_) {}
+}, 5000).unref?.();
 
 const { Boom } = require('@hapi/boom');
 const { execFile } = require('child_process');
