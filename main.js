@@ -684,6 +684,7 @@ const antiGroupMentionCommand = require('./commands/antigroupmention');
 const { handleAntiGroupMention } = require('./commands/antigroupmention');
 const apkCommand = require('./commands/apk');
 const movieCommand = require('./commands/movie');
+const { handleMovieSelection } = require('./commands/movie');
 const docFindCommand = require('./commands/docfind');
 const { handleDocFormatReply } = docFindCommand;
 const { requestCommandCmd, listCommandRequestsCmd } = require('./commands/cmdreq');
@@ -1685,7 +1686,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         // Tapped option selections route FIRST, before ban checks,
         // guards, chatbot or any other handler can swallow them.
         if (/^(?:tt|song|music|spotify):[1-3]$/.test(userMessage)
-            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc)|cite:(?:apa|ieee|both)|arxiv:[1-5]|arxivfmt:(?:pdf|txt)|define:(?:syn|ant|ex)|rps:(?:rock|paper|scissors)|itq:[1-4]|ttt:(?:[1-9]|quit|again|friend))$/.test(userMessage)) {
+            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc)|cite:(?:apa|ieee|both)|arxiv:[1-5]|arxivfmt:(?:pdf|txt)|define:(?:syn|ant|ex)|rps:(?:rock|paper|scissors)|itq:[1-4]|ttt:(?:[1-9]|quit|again|friend)|movie:[1-3])$/.test(userMessage)) {
             console.log('[SELECTION] tap received:', userMessage, 'chat:', chatId);
             try {
                 if (await handleTikTokReply(sock, chatId, message)) return;
@@ -1696,6 +1697,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 if (await handleUniversitySelection(sock, chatId, message)) return;
                 if (await require('./commands/extraCommands').handleRpsSelection(sock, chatId, message)) return;
                 if (await require('./commands/extraCommands').handleQuizSelection(sock, chatId, message)) return;
+                if (/^movie:/.test(userMessage)) {
+                    await handleMovieSelection(sock, chatId, message, userMessage);
+                    return;
+                }
                 if (/^ttt:/.test(userMessage)) {
                     if (userMessage === 'ttt:again') {
                         await tictactoeCommand(sock, chatId, senderId, 'bot');

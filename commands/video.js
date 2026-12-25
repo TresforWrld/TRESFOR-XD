@@ -244,9 +244,20 @@ function scoreVideoCandidate(video, query) {
     const wantsCompilation = /\b(compilation|mix|hour|playlist|loop|extended)\b/i.test(query);
 
     let score = 0;
-    const tokens = qLower.split(/\s+/).filter(Boolean);
-    for (const token of tokens) {
-        if (title.includes(token)) score += 3;
+    // Parse "song title by artist" so the actual song title must match.
+    const byMatch = qLower.match(/^(.+?)\s+by\s+(.+)$/);
+    const songPart = (byMatch ? byMatch[1] : qLower).replace(/\b(official|video|lyrics?)\b/g, '').trim();
+    const artistPart = byMatch ? byMatch[2].trim() : '';
+    const author = String(video?.author?.name || '').toLowerCase();
+    if (songPart && title.includes(songPart)) score += 40;
+    const songTokens = songPart.split(/\s+/).filter((t) => t.length > 1);
+    for (const token of songTokens) {
+        if (title.includes(token)) score += 8;
+        else score -= 20; // missing song-title word = wrong video
+    }
+    if (artistPart) {
+        if (title.includes(artistPart) || author.includes(artistPart)) score += 15;
+        else score -= 10;
     }
 
     if (wantsLyrics && /\blyrics?\b/i.test(title)) score += 6;
@@ -265,9 +276,11 @@ function scoreVideoCandidate(video, query) {
 
 async function searchYouTubeVideo(query) {
     const wantsLyrics = /\blyrics?\b/i.test(query);
+    const byMatch = query.match(/^(.+?)\s+by\s+(.+)$/i);
+    const baseQuery = byMatch ? `${byMatch[2].trim()} ${byMatch[1].trim()}` : query;
     const searchQuery = wantsLyrics || /\b(video|official)\b/i.test(query)
-        ? query
-        : `${query} official video`;
+        ? baseQuery
+        : `${baseQuery} official video`;
     try {
         const primarySearch = await yts(searchQuery);
         const primaryVids = Array.isArray(primarySearch?.videos) ? primarySearch.videos : [];
