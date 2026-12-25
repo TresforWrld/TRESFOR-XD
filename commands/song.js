@@ -3,7 +3,7 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/song.js
  * Description : Searches YouTube tracks, renders a bold 🎶 NOW QUEUED card
- *               with song details and music emojis, handles 1/2/3/4 format
+ *               with song details and music emojis, handles 1/2/3 format
  *               selection, and delivers validated WhatsApp audio/voice notes.
  * ============================================================================ */
 
@@ -15,7 +15,6 @@ const { toAudio } = require('../lib/converter');
 const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
 const { adeelAudio, abzAudio, emmyToolkitAudio } = require('../lib/ytSources');
-const { spotifyPlayerOption, buildPlayerMessage } = require('../lib/spotifyPlayer');
 const {
 	getMessageText: getText,
 	getCommandArg,
@@ -82,9 +81,8 @@ function formatNowQueuedCard(video) {
 🎶 *1 · 🎧 𝐀𝐮𝐝𝐢𝐨 𝐌𝐏𝟑*
 🎵 *2 · 📁 𝐀𝐮𝐝𝐢𝐨 𝐅𝐢𝐥𝐞 / 𝐃𝐨𝐜*
 🎼 *3 · 🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐍𝐨𝐭𝐞 (𝐏𝐓𝐓)*
-🎧 *4 · 🎧 𝐒𝐩𝐨𝐭𝐢𝐟𝐲 𝐏𝐥𝐚𝐲𝐞𝐫*
 
-🎧 *𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝟑 𝐨𝐫 𝟒 (𝟑 𝐦𝐢𝐧𝐬)* 🎶
+🎧 *𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 (𝟑 𝐦𝐢𝐧𝐬)* 🎶
 
 🚘 ❄️🌹${brand}🌹❄️
 `.trim();
@@ -96,7 +94,7 @@ function getMessageText(message) {
 
 function normalizeChoiceNumber(rawText) {
 	const cleaned = String(rawText || '').trim();
-	const match = cleaned.match(/^[1-4](?:[.)\s]|$)/);
+	const match = cleaned.match(/^[1-3](?:[.)\s]|$)/);
 	return match ? cleaned.charAt(0) : '';
 }
 
@@ -630,7 +628,7 @@ async function handleSongReply(sock, chatId, message) {
 	if (!pendingSongSelections.size) return false;
 
 	const choice = getChoice(message, 'song');
-	if (!['1', '2', '3', '4'].includes(choice)) {
+	if (!['1', '2', '3'].includes(choice)) {
 		return false;
 	}
 
@@ -663,14 +661,13 @@ async function handleSongReply(sock, chatId, message) {
 	try {
 		const targetMode = choice === '3' ? 'ptt' : 'mp3';
 		let audioInfo;
-		let usedVideo = video;
 		try {
 			audioInfo = await resolveSongAudio(video, targetMode);
 		} catch (firstErr) {
 			// Region-blocked / dead track: automatically try next search results.
 			let lastErr = firstErr;
 			for (const alt of alternates) {
-				try { console.log('[SONG] trying alternate:', alt.title); audioInfo = await resolveSongAudio(alt, targetMode); usedVideo = alt; break; }
+				try { console.log('[SONG] trying alternate:', alt.title); audioInfo = await resolveSongAudio(alt, targetMode); break; }
 				catch (e) { lastErr = e; }
 			}
 			if (!audioInfo) throw lastErr;
@@ -708,28 +705,6 @@ async function handleSongReply(sock, chatId, message) {
 				fileName: audioInfo.fileName,
 				ptt: audioInfo.ptt
 			}, { quoted: message });
-
-			return true;
-		}
-
-		if (choice === '4') {
-			// Spotify Player: ID3-tagged MP3 so WhatsApp shows its
-			// player card (title/artist, scrub bar, duration, ±10s, speed).
-			const meta = {
-				title: usedVideo.title || audioInfo.title,
-				artist: usedVideo.author?.name,
-				coverUrl: usedVideo.thumbnail,
-				durationSeconds: usedVideo.seconds ?? usedVideo.timestamp
-			};
-			const player = audioInfo.mimetype === 'audio/mpeg'
-				? await buildPlayerMessage(audioInfo.buffer, meta)
-				: {
-					audio: audioInfo.buffer,
-					mimetype: audioInfo.mimetype,
-					fileName: audioInfo.fileName,
-					ptt: false
-				};
-			await sock.sendMessage(chatId, player, { quoted: message });
 
 			return true;
 		}
@@ -772,7 +747,7 @@ async function songCommand(sock, chatId, message) {
 			setTimeout(() => processedMessages.delete(msgId), 5 * 60 * 1000);
 		}
 
-		if (['1', '2', '3', '4'].includes(getChoice(message, 'song'))) {
+		if (['1', '2', '3'].includes(getChoice(message, 'song'))) {
 			const handled = await handleSongReply(sock, chatId, message);
 			if (handled) return;
 		}
@@ -841,8 +816,7 @@ async function songCommand(sock, chatId, message) {
 			options: [
 				{ id: 'song:1', title: '🎧 Audio MP3' },
 				{ id: 'song:2', title: '📁 Audio File' },
-				{ id: 'song:3', title: '🎙️ Voice Note' },
-				spotifyPlayerOption('song')
+				{ id: 'song:3', title: '🎙️ Voice Note' }
 			],
 			quoted: message
 		});

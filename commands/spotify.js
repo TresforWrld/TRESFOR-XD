@@ -14,12 +14,46 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const settings = require('../settings');
-const { spotifyPlayerOption } = require('../lib/spotifyPlayer');
 
 const REQUEST_TIMEOUT_MS = 30000;
-const spotifyPending = new Map();
+const spotifyPending = new Map(); // key -> {title, artist, chatId, senderIds, createdAt}
+const PENDING_TTL_MS = 10 * 60 * 1000;
+// A tap can arrive with a different sender id form than the command
+// (phone JID vs LID, participant present on one and not the other).
+// Keying pending selections on one exact form made taps silently do
+// nothing, so collect every id form and fall back to the latest
+// pending selection in the chat (same approach as commands/song.js).
+function senderIdForms(message) {
+    const k = message?.key || {};
+    return [k.participant, k.participantAlt, message?.participant, k.remoteJid, k.remoteJidAlt]
+        .filter(Boolean).map(String);
+}
 function spotifyKey(chatId, message) {
-    return `${chatId}:${message?.key?.participant || message?.key?.remoteJid || ''}`;
+    return `${chatId}:${senderIdForms(message)[0] || ''}`;
+}
+function pruneSpotifyPending() {
+    const now = Date.now();
+    for (const [key, entry] of spotifyPending.entries()) {
+        if (now - (entry.createdAt || 0) > PENDING_TTL_MS) spotifyPending.delete(key);
+    }
+}
+function takeSpotifyPending(chatId, message) {
+    pruneSpotifyPending();
+    const forms = new Set(senderIdForms(message));
+    let latest = null;
+    for (const [key, entry] of spotifyPending.entries()) {
+        if (entry.chatId !== chatId) continue;
+        if ((entry.senderIds || []).some((id) => forms.has(id))) {
+            spotifyPending.delete(key);
+            return entry;
+        }
+        if (!latest || entry.createdAt > latest.entry.createdAt) latest = { key, entry };
+    }
+    if (latest) {
+        spotifyPending.delete(latest.key);
+        return latest.entry;
+    }
+    return null;
 }
 const DOWNLOAD_TIMEOUT_MS = 45000;
 
@@ -142,26 +176,32 @@ async function spotifyCommand(sock, chatId, message) {
 
         // Spotify's old free API is dead; search iTunes for the real
         // track + cover, then deliver audio through the music engine.
-        const { data } = await axios.get('https://itunes.apple.com/search', {
-            params: { term: query, media: 'music', entity: 'song', limit: 1 },
-            timeout: REQUEST_TIMEOUT_MS,
-            headers: { 'user-agent': 'Mozilla/5.0' }
-        });
-        const r = data?.results?.[0];
-        if (!r) {
-            await sock.sendMessage(chatId, {
-                text: formatSpotifyBanner([
-                    '❌ 𝐍𝐨 𝐓𝐫𝐚𝐜𝐤 𝐅𝐨𝐮𝐧𝐝',
-                    `𝐐𝐮𝐞𝐫𝐲 : ${query}`,
-                    '𝐓𝐫𝐲 𝐭𝐡𝐞 𝐞𝐱𝐚𝐜𝐭 𝐬𝐨𝐧𝐠 + 𝐚𝐫𝐭𝐢𝐬𝐭.'
-                ], '⚠️ 𝐒𝐏𝐎𝐓𝐈𝐅𝐘 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃')
-            }, { quoted: message });
-            return;
+        // If iTunes errors or finds nothing, fall back to the raw query
+        // so the user still gets the selector instead of a dead end.
+        let r = null;
+        try {
+            const { data } = await axios.get('https://itunes.apple.com/search', {
+                params: { term: query, media: 'music', entity: 'song', limit: 5 },
+                timeout: REQUEST_TIMEOUT_MS,
+                headers: { 'user-agent': 'Mozilla/5.0' }
+            });
+            const results = Array.isArray(data?.results) ? data.results : [];
+            r = results.find((x) => x?.trackName) || null;
+        } catch (searchErr) {
+            console.warn('[SPOTIFY] iTunes search failed, using query fallback:', searchErr?.message || searchErr);
         }
-        const title = r.trackName || query;
-        const artist = r.artistName || 'Unknown Artist';
-        const coverUrl = String(r.artworkUrl100 || '').replace('100x100', '600x600');
+        const title = r?.trackName || query;
+        const artist = r?.artistName || '';
+        const coverUrl = String(r?.artworkUrl100 || '').replace('100x100', '600x600');
 
+        pruneSpotifyPending();
+        spotifyPending.set(spotifyKey(chatId, message), {
+            title,
+            artist,
+            chatId,
+            senderIds: senderIdForms(message),
+            createdAt: Date.now()
+        });
         let cover = null;
         if (coverUrl) {
             try {
@@ -169,21 +209,12 @@ async function spotifyCommand(sock, chatId, message) {
                 if (Buffer.from(img.data).length > 512) cover = Buffer.from(img.data);
             } catch (_) {}
         }
-        spotifyPending.set(spotifyKey(chatId, message), {
-            title,
-            artist,
-            album: r.collectionName || undefined,
-            coverUrl: coverUrl || undefined,
-            coverBuffer: cover || undefined,
-            durationSeconds: r.trackTimeMillis ? Math.round(r.trackTimeMillis / 1000) : undefined
-        });
         await sendOptionMenu(sock, chatId, {
-            text: `🎵 *${title}* — ${artist}\nChoose how to receive it:`,
+            text: `🎵 *${title}*${artist ? ` — ${artist}` : ''}\nChoose how to receive it:`,
             options: [
                 { id: 'spotify:1', title: '🎵 Audio MP3', description: 'Play in chat' },
                 { id: 'spotify:2', title: '📁 Audio File', description: 'Document download' },
-                { id: 'spotify:3', title: '🎙️ Voice Note', description: 'PTT style' },
-                spotifyPlayerOption('spotify')
+                { id: 'spotify:3', title: '🎙️ Voice Note', description: 'PTT style' }
             ],
             quoted: message,
             buttonText: 'Choose an option',
@@ -211,30 +242,53 @@ async function spotifyCommand(sock, chatId, message) {
 
 async function handleSpotifyReply(sock, chatId, message) {
     const choice = getChoice(message, 'spotify');
-    if (!choice) return false;
-    const pending = spotifyPending.get(spotifyKey(chatId, message));
-    if (!pending) return false;
-    spotifyPending.delete(spotifyKey(chatId, message));
+    if (!['1', '2', '3'].includes(choice)) return false;
+    const pending = takeSpotifyPending(chatId, message);
+    if (!pending) {
+        // Never silent: the selection expired or the bot restarted.
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatSpotifyBanner([
+                    '⌛ 𝐒𝐞𝐥𝐞𝐜𝐭𝐢𝐨𝐧 𝐄𝐱𝐩𝐢𝐫𝐞𝐝',
+                    '𝐒𝐞𝐧𝐝 *.𝐬𝐩𝐨𝐭𝐢𝐟𝐲 <𝐬𝐨𝐧𝐠>* 𝐚𝐠𝐚𝐢𝐧',
+                    '𝐚𝐧𝐝 𝐭𝐚𝐩 𝐚𝐧 𝐨𝐩𝐭𝐢𝐨𝐧.'
+                ], '⚠️ 𝐒𝐏𝐎𝐓𝐈𝐅𝐘')
+            }, { quoted: message });
+        } catch (_) {}
+        return true;
+    }
+    if (message?.key) {
+        try { await sock.sendMessage(chatId, { react: { text: '⏳', key: message.key } }); } catch (_) {}
+    }
     try {
         const yts = require('yt-search');
-        const { videos } = await yts(`${pending.title} ${pending.artist} audio`);
+        const searchText = [pending.title, pending.artist].filter(Boolean).join(' ');
+        const { videos } = await yts(`${searchText} audio`);
         if (!videos?.length) throw new Error('no audio source found');
         const play = require('./play');
-        await play.deliverMusicChoice(sock, chatId, message, {
-            video: videos[0],
-            title: sanitizeFileName(`${pending.title} - ${pending.artist}`),
-            meta: {
-                title: pending.title,
-                artist: pending.artist,
-                album: pending.album,
-                coverUrl: pending.coverUrl,
-                coverBuffer: pending.coverBuffer,
-                durationSeconds: pending.durationSeconds
+        let lastErr = null;
+        // First result can be region-blocked/dead: try alternates.
+        for (const video of videos.slice(0, 5)) {
+            try {
+                await play.deliverMusicChoice(sock, chatId, message,
+                    { video, title: sanitizeFileName([pending.title, pending.artist].filter(Boolean).join(' - ')) }, choice);
+                lastErr = null;
+                break;
+            } catch (e) {
+                lastErr = e;
+                console.warn('[SPOTIFY] alternate failed:', video?.title, e?.message || e);
             }
-        }, choice);
+        }
+        if (lastErr) throw lastErr;
     } catch (err) {
         console.error('[SPOTIFY] delivery error:', err?.message || err);
-        await sock.sendMessage(chatId, { text: '❌ Could not fetch that track. Try *.song <title>* or try again later.' }, { quoted: message });
+        await sock.sendMessage(chatId, {
+            text: formatSpotifyBanner([
+                '❌ 𝐂𝐨𝐮𝐥𝐝 𝐍𝐨𝐭 𝐅𝐞𝐭𝐜𝐡 𝐓𝐫𝐚𝐜𝐤',
+                '𝐓𝐫𝐲 *.𝐬𝐨𝐧𝐠 <𝐭𝐢𝐭𝐥𝐞>* 𝐨𝐫',
+                '𝐭𝐫𝐲 𝐚𝐠𝐚𝐢𝐧 𝐥𝐚𝐭𝐞𝐫.'
+            ], '⚠️ 𝐒𝐏𝐎𝐓𝐈𝐅𝐘 𝐄𝐑𝐑𝐎𝐑')
+        }, { quoted: message });
     }
     return true;
 }

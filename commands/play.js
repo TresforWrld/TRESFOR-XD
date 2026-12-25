@@ -19,7 +19,6 @@ const crypto = require('crypto');
 const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
 const { adeelAudio, abzAudio, emmyToolkitAudio } = require('../lib/ytSources');
-const { spotifyPlayerOption, buildPlayerMessage } = require('../lib/spotifyPlayer');
 
 const API_TIMEOUT_MS = 60000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 180000;
@@ -434,9 +433,41 @@ async function preparePlayableAudio(audioBuffer, contentType, safeTitle) {
     };
 }
 
-const musicPending = new Map(); // chatId:sender -> {video, title, flow}
+const musicPending = new Map(); // key -> {video, title, chatId, senderIds, createdAt}
+const MUSIC_PENDING_TTL_MS = 10 * 60 * 1000;
+// Taps can arrive with a different sender id form than the command
+// (phone JID vs LID); exact-key lookup made taps silently do nothing.
+function musicSenderIdForms(message) {
+    const k = message?.key || {};
+    return [k.participant, k.participantAlt, message?.participant, k.remoteJid, k.remoteJidAlt]
+        .filter(Boolean).map(String);
+}
 function musicKey(chatId, message) {
-    return `${chatId}:${message?.key?.participant || message?.key?.remoteJid || ''}`;
+    return `${chatId}:${musicSenderIdForms(message)[0] || ''}`;
+}
+function pruneMusicPending() {
+    const now = Date.now();
+    for (const [key, entry] of musicPending.entries()) {
+        if (now - (entry.createdAt || 0) > MUSIC_PENDING_TTL_MS) musicPending.delete(key);
+    }
+}
+function takeMusicPending(chatId, message) {
+    pruneMusicPending();
+    const forms = new Set(musicSenderIdForms(message));
+    let latest = null;
+    for (const [key, entry] of musicPending.entries()) {
+        if (entry.chatId !== chatId) continue;
+        if ((entry.senderIds || []).some((id) => forms.has(id))) {
+            musicPending.delete(key);
+            return entry;
+        }
+        if (!latest || entry.createdAt > latest.entry.createdAt) latest = { key, entry };
+    }
+    if (latest) {
+        musicPending.delete(latest.key);
+        return latest.entry;
+    }
+    return null;
 }
 
 async function downloadTrackAudio(video, videoTitle) {
@@ -485,23 +516,6 @@ async function deliverMusicChoice(sock, chatId, message, pending, choice) {
             ptt: true,
             fileName: playable.fileName
         }, { quoted: message });
-    } else if (choice === '4') {
-        // Spotify Player: ID3-tagged MP3 so WhatsApp shows its player
-        // card (title/artist, scrub bar, duration, ±10s, speed).
-        const meta = {
-            title: pending.meta?.title || pending.video?.title || track.title || pending.title,
-            artist: pending.meta?.artist || pending.video?.author?.name,
-            album: pending.meta?.album,
-            coverUrl: pending.meta?.coverUrl || pending.video?.thumbnail,
-            coverBuffer: pending.meta?.coverBuffer,
-            durationSeconds: pending.meta?.durationSeconds
-                ?? pending.video?.seconds
-                ?? pending.video?.timestamp
-        };
-        const player = playable.mimetype === 'audio/mpeg'
-            ? await buildPlayerMessage(playable.audio, meta)
-            : { audio: playable.audio, mimetype: playable.mimetype, ptt: false, fileName: playable.fileName };
-        await sock.sendMessage(chatId, player, { quoted: message });
     } else {
         await sock.sendMessage(chatId, {
             audio: playable.audio,
@@ -514,10 +528,23 @@ async function deliverMusicChoice(sock, chatId, message, pending, choice) {
 
 async function handleMusicReply(sock, chatId, message) {
     const choice = getChoice(message, 'music');
-    if (!choice) return false;
-    const pending = musicPending.get(musicKey(chatId, message));
-    if (!pending) return false;
-    musicPending.delete(musicKey(chatId, message));
+    if (!['1', '2', '3'].includes(choice)) return false;
+    const pending = takeMusicPending(chatId, message);
+    if (!pending) {
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatPlayBanner([
+                    '⌛ 𝐒𝐞𝐥𝐞𝐜𝐭𝐢𝐨𝐧 𝐄𝐱𝐩𝐢𝐫𝐞𝐝',
+                    '𝐒𝐞𝐧𝐝 *.𝐦𝐮𝐬𝐢𝐜 <𝐬𝐨𝐧𝐠>* 𝐚𝐠𝐚𝐢𝐧',
+                    '𝐚𝐧𝐝 𝐭𝐚𝐩 𝐚𝐧 𝐨𝐩𝐭𝐢𝐨𝐧.'
+                ], '⚠️ 𝐌𝐔𝐒𝐈𝐂')
+            }, { quoted: message });
+        } catch (_) {}
+        return true;
+    }
+    if (message?.key) {
+        try { await sock.sendMessage(chatId, { react: { text: '⏳', key: message.key } }); } catch (_) {}
+    }
     try {
         await deliverMusicChoice(sock, chatId, message, pending, choice);
     } catch (err) {
@@ -568,6 +595,14 @@ async function playCommand(sock, chatId, message) {
         const videoTitle = sanitizeFileName(video.title || searchQuery, searchQuery);
 
         // Selector like .song: cover photo + tappable format options.
+        pruneMusicPending();
+        musicPending.set(musicKey(chatId, message), {
+            video,
+            title: videoTitle,
+            chatId,
+            senderIds: musicSenderIdForms(message),
+            createdAt: Date.now()
+        });
         let cover = null;
         if (video.thumbnail) {
             try {
@@ -575,24 +610,12 @@ async function playCommand(sock, chatId, message) {
                 if (Buffer.from(img.data).length > 512) cover = Buffer.from(img.data);
             } catch (_) {}
         }
-        musicPending.set(musicKey(chatId, message), {
-            video,
-            title: videoTitle,
-            meta: {
-                title: video.title || videoTitle,
-                artist: video.author?.name,
-                coverUrl: video.thumbnail,
-                coverBuffer: cover || undefined,
-                durationSeconds: video.seconds ?? video.timestamp
-            }
-        });
         await sendOptionMenu(sock, chatId, {
             text: `🎼 *${video.title || videoTitle}*\nChoose how to receive it:`,
             options: [
                 { id: 'music:1', title: '🎵 Audio MP3', description: 'Play in chat' },
                 { id: 'music:2', title: '📁 Audio File', description: 'Document download' },
-                { id: 'music:3', title: '🎙️ Voice Note', description: 'PTT style' },
-                spotifyPlayerOption('music')
+                { id: 'music:3', title: '🎙️ Voice Note', description: 'PTT style' }
             ],
             quoted: message,
             buttonText: 'Choose an option',

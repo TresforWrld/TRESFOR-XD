@@ -1264,10 +1264,10 @@ module.exports.getNewCommandsMenuText = getNewCommandsMenuText;
 module.exports.sectionsCommand = sectionsCommand;
 module.exports.getSectionsMenuText = getSectionsMenuText;
 const COMMAND_INFO = {
-    song: ['Downloads a song as audio. Shows cover photo, then tap Audio MP3, Audio File, Voice Note or Spotify Player (player card with cover).', '.song shape of you', 'Also works replying .song to a YouTube link'],
+    song: ['Downloads a song as audio. Shows cover photo, then tap Audio MP3, Audio File or Voice Note.', '.song shape of you', 'Also works replying .song to a YouTube link'],
     play: ['Plays/downloads a song directly as audio with cover photo.', '.play shape of you', 'Reply .play to a link or title too'],
-    music: ['Music search with cover photo and tappable format options, including Spotify Player.', '.music shape of you', ''],
-    spotify: ['Finds a Spotify track; tap Spotify Player for the player card with cover, or pick MP3/File/Voice Note.', '.spotify shape of you', ''],
+    music: ['Music search with cover photo and tappable format options.', '.music shape of you', ''],
+    spotify: ['Finds a Spotify track and delivers the audio.', '.spotify shape of you', ''],
     video: ['Downloads the official music video (not lyrics) as a playable WhatsApp video.', '.video shape of you ed sheeran', 'Reply .video to a YouTube link too'],
     yvideo: ['Downloads a YouTube video by name or link.', '.yvideo anime fight amv', ''],
     tt: ['TikTok downloader. Tap Video, Audio or Document.', '.tt <tiktok link>', 'Or reply .tt to a TikTok link'],
