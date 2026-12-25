@@ -198,7 +198,7 @@ async function sendSilentJoinHistory(sock, groupId, participants = []) {
 
         const lines = items.slice(-25).map((entry) => `[${entry.time}] ${entry.sender}: ${entry.text}`);
         // Plain readable history (framing would wrap every message).
-        const historyText = `📜 Recent history — ${groupName}\n\n${lines.join('\n')}\n\n>*© ᴘᴏᴡᴇʀᴇᴅ ʙʏ ᴛʀᴇꜱꜰᴏʀ-xᴅ*`;
+        const historyText = `📜 Recent history — ${groupName}\n\n${lines.join('\n')}\n\n> *© ᴘᴏᴡᴇʀᴇᴅ ʙʏ ᴛʀᴇꜱꜰᴏʀ-xᴅ*`;
 
         const botBare = String(sock.user?.id || '').split(':')[0].split('@')[0];
         let sent = false;

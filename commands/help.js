@@ -41,7 +41,7 @@ function toTinyCaps(text = '') {
 }
 
 function buildTinyCapsFooter(brandName = 'TRESFOR-XD') {
-    return `>*© ${toTinyCaps(`powered by ${brandName}`)}*`;
+    return `> *© ${toTinyCaps(`powered by ${brandName}`)}*`;
 }
 
 function getNewsletterContext(mentions = []) {
