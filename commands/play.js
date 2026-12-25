@@ -20,7 +20,7 @@ const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
 
 const API_TIMEOUT_MS = 60000;
-const AUDIO_DOWNLOAD_TIMEOUT_MS = 90000;
+const AUDIO_DOWNLOAD_TIMEOUT_MS = 180000;
 const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
 const MIN_VALID_AUDIO_BYTES = 2048;
 
@@ -341,15 +341,9 @@ async function fetchAudioWithFallback(videoUrl, fallbackTitle) {
 }
 
 async function downloadVerifiedAudioBuffer(downloadUrl) {
-    const res = await axios.get(downloadUrl, {
-        responseType: 'arraybuffer',
-        timeout: AUDIO_DOWNLOAD_TIMEOUT_MS,
-        maxContentLength: MAX_AUDIO_BYTES,
-        maxBodyLength: MAX_AUDIO_BYTES,
-        headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        }
-    });
+    const { rangeDownload } = require('../lib/rangeDownload');
+    const dl = await rangeDownload(downloadUrl, { timeout: AUDIO_DOWNLOAD_TIMEOUT_MS, maxBytes: MAX_AUDIO_BYTES });
+    const res = { data: dl.buffer, headers: { 'content-type': dl.contentType } };
 
     const contentType = String(res?.headers?.['content-type'] || '').toLowerCase();
     if (contentType.includes('text/html') || contentType.includes('application/json')) {

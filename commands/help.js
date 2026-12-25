@@ -1263,37 +1263,78 @@ module.exports.newCommandsCommand = newCommandsCommand;
 module.exports.getNewCommandsMenuText = getNewCommandsMenuText;
 module.exports.sectionsCommand = sectionsCommand;
 module.exports.getSectionsMenuText = getSectionsMenuText;
+const COMMAND_INFO = {
+    song: ['Downloads a song as audio. Shows cover photo, then tap Audio MP3, Audio File or Voice Note.', '.song shape of you', 'Also works replying .song to a YouTube link'],
+    play: ['Plays/downloads a song directly as audio with cover photo.', '.play shape of you', 'Reply .play to a link or title too'],
+    music: ['Music search with cover photo and tappable format options.', '.music shape of you', ''],
+    spotify: ['Finds a Spotify track and delivers the audio.', '.spotify shape of you', ''],
+    video: ['Downloads the official music video (not lyrics) as a playable WhatsApp video.', '.video shape of you ed sheeran', 'Reply .video to a YouTube link too'],
+    yvideo: ['Downloads a YouTube video by name or link.', '.yvideo anime fight amv', ''],
+    tt: ['TikTok downloader. Tap Video, Audio or Document.', '.tt <tiktok link>', 'Or reply .tt to a TikTok link'],
+    ttt: ['Tic-tac-toe game. Tap a position to play.', '.ttt bot', '.ttt @user to challenge a friend'],
+    menu: ['Shows all commands with a section selector.', '.menu', '.command? explains any command, e.g. .song?'],
+    help: ['Shows all commands with a section selector.', '.help', ''],
+    add: ['Adds a person to the group (bot must be admin). If WhatsApp blocks it, sends an invite link.', '.add 2607xxxxxxxx', ''],
+    kick: ['Removes a member from the group (admin only).', '.kick @user', '.kick 2607xxxxxxxx also works'],
+    vv: ['Unlocks a view-once photo/video. Reply to the view-once message.', '.vv (reply to view-once)', ''],
+    viewonce: ['Unlocks a view-once photo/video. Reply to it.', '.viewonce (reply)', ''],
+    movie: ['Finds a full public-domain movie file to download.', '.movie <title>', ''],
+    docfind: ['Finds academic documents/papers, full text as plain text, PDF or doc. No links shown.', '.docfind <topic>', ''],
+    gpt: ['Asks AI a question.', '.gpt explain photosynthesis', ''],
+    ai: ['Asks AI a question.', '.ai explain photosynthesis', ''],
+    sticker: ['Turns a photo/video into a sticker. Reply to media or send with caption.', '.sticker (reply to photo)', ''],
+    minibot: ['Pair your own mini bot linked to TRESFOR-XD.', '.minibot pair 2607xxxxxxxx', ''],
+    linksite: ['Get your SESSION_ID pairing site link.', '.linksite', ''],
+    update: ['Updates the bot to the latest version and restarts (owner).', '.update', '.checkupdate shows if an update exists'],
+    antichannelfwd: ['Toggle deleting forwarded channel messages in the group.', '.antichannelfwd on', '.antichannelfwd off to allow them'],
+    history: ['Toggle sending group message history to new members.', '.history on', '.history off to disable'],
+    autopoll: ['Creates polls automatically or instantly.', '.autopoll', ''],
+    cpp: ['Couples profile pictures: splits one image into male/female halves.', '.cpp (reply to image)', ''],
+    itquiz: ['IT quiz game with points and streaks. Tap an answer.', '.itquiz', '.scores shows leaderboard'],
+    scores: ['Game leaderboard.', '.scores', ''],
+    calc: ['Calculator.', '.calc 25*4+10', ''],
+    convert: ['Unit converter.', '.convert 10 km to miles', ''],
+    ping: ['Checks bot speed/response.', '.ping', ''],
+    alive: ['Checks the bot is online.', '.alive', '']
+};
+
 async function explainCommand(sock, chatId, message, name) {
     const prefix = settings.prefix || '.';
     const clean = String(name || '').toLowerCase().replace(/^\./, '').replace(/\?$/, '');
     const sections = getMenuSections(prefix);
+    let hit = null, hitSec = null;
     for (const sec of sections) {
-        const hit = sec.commands.find((c) => {
+        const found = sec.commands.find((c) => {
             const cmdName = String(c.cmd).replace(/^\./, '').split(/[\s<\[]/)[0].toLowerCase();
             return cmdName === clean;
         });
-        if (hit) {
-            const text = buildUnicodeFrame({
-                botName: settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
-                userDisplay: resolveSenderInfo(message).userDisplay,
-                prefix,
-                mode: resolveModeLabel(),
-                sections: [{
-                    title: '❓ COMMAND HELP',
-                    items: [
-                        `Command : ${hit.cmd}`,
-                        `Section : ${sec.title}`,
-                        `Usage   : ${hit.cmd}`,
-                        'Tip     : send it without ? to run it'
-                    ]
-                }]
-            });
-            await sock.sendMessage(chatId, { text }, { quoted: message });
-            return true;
-        }
+        if (found) { hit = found; hitSec = sec; break; }
     }
+    const info = COMMAND_INFO[clean];
+    if (hit || info) {
+        const items = [
+            `Command : ${hit ? hit.cmd : prefix + clean}`,
+            ...(hitSec ? [`Section : ${hitSec.title}`] : []),
+            `Does    : ${info ? info[0] : 'Runs the ' + clean + ' feature from the ' + (hitSec ? hitSec.title : 'menu') + ' section.'}`,
+            `Usage   : ${info && info[1] ? info[1] : (hit ? hit.cmd : prefix + clean)}`,
+            ...(info && info[2] ? [`Options : ${info[2]}`] : []),
+            'Tip     : send it without ? to run it'
+        ];
+        const text = buildUnicodeFrame({
+            botName: settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
+            userDisplay: resolveSenderInfo(message).userDisplay,
+            prefix,
+            mode: resolveModeLabel(),
+            sections: [{ title: '❓ COMMAND HELP', items }]
+        });
+        await sock.sendMessage(chatId, { text }, { quoted: message });
+        return true;
+    }
+    // Suggest close matches for unknown commands.
+    const all = sections.flatMap((sec) => sec.commands.map((c) => String(c.cmd).replace(/^\./, '').split(/[\s<\[]/)[0].toLowerCase()));
+    const close = [...new Set(all)].filter((c) => c.startsWith(clean.slice(0, 3)) || c.includes(clean)).slice(0, 5);
     await sock.sendMessage(chatId, {
-        text: `❓ *.${clean}* is not a command I know. Send *.menu* to see all commands, or *.menu?* style help works for any listed command.`
+        text: `❓ *.${clean}* is not a command I know.${close.length ? '\nDid you mean: ' + close.map((c) => '*.' + c + '?*').join(' ') : ''}\nSend *.menu* to see all commands. *.command?* (e.g. *.song?*) explains any command.`
     }, { quoted: message });
     return true;
 }

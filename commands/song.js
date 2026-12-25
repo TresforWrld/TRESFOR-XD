@@ -206,25 +206,11 @@ function isLikelyHtmlOrJsonError(buf, contentType = '') {
 	);
 }
 
-async function downloadBuffer(url, timeout = 90000, maxBytes = 100 * 1024 * 1024) {
-	const response = await axios.get(url, {
-		responseType: 'arraybuffer',
-		timeout,
-		maxContentLength: maxBytes,
-		maxBodyLength: maxBytes,
-		decompress: true,
-		validateStatus: (s) => s >= 200 && s < 400,
-		headers: {
-			'User-Agent': AXIOS_DEFAULTS.headers['User-Agent'],
-			'Accept': '*/*',
-			'Accept-Encoding': 'identity',
-			'Referer': 'https://www.youtube.com/'
-		}
-	});
-	return {
-		buffer: Buffer.from(response.data),
-		contentType: String(response.headers?.['content-type'] || '').toLowerCase()
-	};
+async function downloadBuffer(url, timeout = 120000, maxBytes = 100 * 1024 * 1024) {
+	// Chunked Range download: googlevideo throttles plain GETs (~30KB/s)
+	// so full songs timed out; Range chunks arrive fast.
+	const { rangeDownload } = require('../lib/rangeDownload');
+	return rangeDownload(url, { timeout, maxBytes, headers: { 'Referer': 'https://www.youtube.com/' } });
 }
 
 async function getKnightBotAudio(youtubeUrl) {
@@ -451,6 +437,7 @@ function cleanupTempAudioFiles() {
 async function resolveSongAudio(video, targetMode = 'mp3') {
 	const sources = [
 		{ name: 'Emmy-YouTube', run: () => fetchEmmySource(emmyYoutubeAudio, video) },
+		{ name: 'yt-dlp', run: async () => { const r = await require('../lib/ytdlp').getAudio(video); return { buffer: r.buffer, title: r.title }; } },
 		{ name: 'Primary', run: () => getKnightBotAudio(video.url) },
 		{
 			name: 'Fallback-1',
@@ -498,6 +485,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 	];
 
 	let audioResult = null;
+	const failures = [];
 	for (const source of sources) {
 		try {
 			const res = await source.run();
@@ -506,6 +494,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 				break;
 			}
 		} catch (sourceErr) {
+			failures.push(`${source.name}: ${String(sourceErr?.response?.status || sourceErr?.code || sourceErr?.message || sourceErr).slice(0, 80)}`);
 			const statusCode = sourceErr?.response?.status || sourceErr?.status;
 			if (statusCode === 451) {
 				console.log(`[SONG] Download blocked (451) on ${source.name}, trying next provider...`);
@@ -516,7 +505,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 	}
 
 	if (!Buffer.isBuffer(audioResult?.buffer) || audioResult.buffer.length < MIN_VALID_AUDIO_BYTES) {
-		throw new Error('All download sources failed. The content may be unavailable or blocked in your region.');
+		throw new Error('All download sources failed. ' + failures.slice(0, 4).join(' | '));
 	}
 
 	const initialInfo = detectAudioFormat(audioResult.buffer);
@@ -653,7 +642,7 @@ async function handleSongReply(sock, chatId, message) {
 	}
 
 	const botName = getBrandTitle();
-	const { video } = selection;
+	const { video, alternates = [] } = selection;
 
 	if (message?.key) {
 		try {
@@ -667,7 +656,18 @@ async function handleSongReply(sock, chatId, message) {
 
 	try {
 		const targetMode = choice === '3' ? 'ptt' : 'mp3';
-		const audioInfo = await resolveSongAudio(video, targetMode);
+		let audioInfo;
+		try {
+			audioInfo = await resolveSongAudio(video, targetMode);
+		} catch (firstErr) {
+			// Region-blocked / dead track: automatically try next search results.
+			let lastErr = firstErr;
+			for (const alt of alternates) {
+				try { console.log('[SONG] trying alternate:', alt.title); audioInfo = await resolveSongAudio(alt, targetMode); break; }
+				catch (e) { lastErr = e; }
+			}
+			if (!audioInfo) throw lastErr;
+		}
 
 		if (choice === '1') {
 
@@ -708,12 +708,12 @@ async function handleSongReply(sock, chatId, message) {
 		console.error(`[SONG] Selection ${choice} failed:`, err?.message || err);
 
 		const errorLines = ['❌ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐅𝐚𝐢𝐥𝐞𝐝 🎵'];
-		if (err?.message && err.message.includes('blocked')) {
-			errorLines.push('𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐛𝐥𝐨𝐜𝐤𝐞𝐝 𝐢𝐧 𝐲𝐨𝐮𝐫 𝐫𝐞𝐠𝐢𝐨𝐧 𝐨𝐫 𝐛𝐲 𝐫𝐞𝐬𝐭𝐫𝐢𝐜𝐭𝐢𝐨𝐧𝐬.');
+		if (err?.message && err.message.includes('All download sources failed')) {
+			errorLines.push('𝐀𝐥𝐥 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐬𝐨𝐮𝐫𝐜𝐞𝐬 𝐟𝐚𝐢𝐥𝐞𝐝.');
+			errorLines.push(String(err.message).replace('All download sources failed. ', '').slice(0, 180));
+			errorLines.push('𝐓𝐫𝐲 *.𝐬𝐨𝐧𝐠* 𝐰𝐢𝐭𝐡 𝐚𝐧𝐨𝐭𝐡𝐞𝐫 𝐭𝐢𝐭𝐥𝐞.');
 		} else if (err?.response?.status === 451 || err?.status === 451) {
 			errorLines.push('𝐂𝐨𝐧𝐭𝐞𝐧𝐭 𝐮𝐧𝐚𝐯𝐚𝐢𝐥𝐚𝐛𝐥𝐞 (𝟒𝟓𝟏).');
-		} else if (err?.message && err.message.includes('All download sources failed')) {
-			errorLines.push('𝐀𝐥𝐥 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐬𝐨𝐮𝐫𝐜𝐞𝐬 𝐟𝐚𝐢𝐥𝐞𝐝.');
 		} else {
 			errorLines.push('𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐬𝐞𝐧𝐝 𝐬𝐞𝐥𝐞𝐜𝐭𝐞𝐝 𝐬𝐨𝐧𝐠 𝐦𝐞𝐝𝐢𝐚.');
 			errorLines.push('𝐓𝐫𝐲 𝐫𝐮𝐧𝐧𝐢𝐧𝐠 *.𝐬𝐨𝐧𝐠* 𝐚𝐠𝐚𝐢𝐧.');
@@ -762,6 +762,7 @@ async function songCommand(sock, chatId, message) {
 		}
 
 		let video;
+	let alternates = [];
 		if (query.includes('youtube.com') || query.includes('youtu.be')) {
 			video = { url: query, title: 'YouTube Track', timestamp: 'N/A', thumbnail: '' };
 		} else {
@@ -776,6 +777,7 @@ async function songCommand(sock, chatId, message) {
 				return;
 			}
 			video = search.videos[0];
+			alternates = search.videos.slice(1, 5);
 		}
 
 		if (message?.key) {
@@ -819,6 +821,7 @@ async function songCommand(sock, chatId, message) {
 		const key = getSelectionKey(chatId, senderId);
 		pendingSongSelections.set(key, {
 			video,
+			alternates,
 			menuMessageId: sentMenu?.key?.id || null,
 			createdAt: Date.now()
 		});

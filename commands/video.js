@@ -297,20 +297,9 @@ async function searchYouTubeVideo(query) {
 // Download helper: fetch a URL into a validated Buffer with live progress
 // ---------------------------------------------------------------------------
 async function downloadBuffer(url, onProgress = null) {
-    const res = await axios.get(url, {
-        responseType: 'arraybuffer',
-        timeout: 60000,
-        maxContentLength: MAX_DOWNLOAD_BYTES,
-        maxBodyLength: MAX_DOWNLOAD_BYTES,
-        headers: { 'User-Agent': UA },
-        validateStatus: (s) => s >= 200 && s < 300,
-        onDownloadProgress: (progressEvent) => {
-            if (typeof onProgress !== 'function') return;
-            const loaded = Number(progressEvent?.loaded || 0);
-            const total = Number(progressEvent?.total || res?.headers?.['content-length'] || 0);
-            onProgress(loaded, total);
-        }
-    });
+    const { rangeDownload } = require('../lib/rangeDownload');
+    const dl = await rangeDownload(url, { timeout: 180000, maxBytes: MAX_DOWNLOAD_BYTES });
+    const res = { data: dl.buffer, headers: { 'content-type': dl.contentType } };
 
     const contentType = String(res.headers?.['content-type'] || '');
     const buffer = Buffer.from(res.data);
