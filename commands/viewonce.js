@@ -8,7 +8,7 @@
  * ============================================================================ */
 const fs = require('fs');
 const path = require('path');
-const { unwrapViewOnce, logNoKey, NO_KEY_TEXT, getViewOnceMedia } = require('../lib/viewOnce');
+const { unwrapViewOnce, logNoKey, NO_KEY_TEXT, getViewOnceMedia, cacheViewOnceMedia } = require('../lib/viewOnce');
 
 const CONFIG_PATH = path.join(__dirname, '..', 'data', 'antivv.json');
 const FOOTER_LINE = 'Here you go 👀';
@@ -148,9 +148,11 @@ function notePlaceholder(id) {
 function cacheViewOnceMessage(message) {
     try {
         const id = message?.key?.id;
-        if (!id || !message?.message) return;
-        const { mtype } = unwrapViewOnce(message.message);
-        if (!mtype) return;
+        if (!id || !message?.message) return Promise.resolve(null);
+        const { mtype, isViewOnce } = unwrapViewOnce(message.message);
+        // Only genuine view-once media. Normal group photos/videos must
+        // never be cached or auto-forwarded by antivv.
+        if (!isViewOnce || !mtype) return Promise.resolve(null);
 
         placeholderIds.delete(String(id));
         const entry = { message, cachedAt: Date.now() };
@@ -164,7 +166,13 @@ function cacheViewOnceMessage(message) {
             const oldestKey = viewOnceCache.keys().next().value;
             viewOnceCache.delete(oldestKey);
         }
-    } catch (_) {}
+
+        // Download the buffer now, while the media key WhatsApp just
+        // delivered is still usable. .vv then serves it from cache.
+        return cacheViewOnceMedia(message);
+    } catch (_) {
+        return Promise.resolve(null);
+    }
 }
 
 async function resolveTargetMedia(ctx, message) {
@@ -175,9 +183,20 @@ async function resolveTargetMedia(ctx, message) {
         : null;
     const cachedMsg = cachedEntry?.message || null;
 
-    // Cached original first: a quoted view-once message usually has its
-    // media key stripped by WhatsApp, so it cannot be decrypted, while
-    // the copy cached on arrival still has the key.
+    if (!ctx?.quotedMessage && !cachedMsg) {
+        return { error: '❌ Reply to a view-once image, video, or voice note.' };
+    }
+
+    // A quoted normal photo/video is not view-once; say so instead of
+    // resending it or claiming it could not be decrypted.
+    const quoted = ctx?.quotedMessage ? unwrapViewOnce(ctx.quotedMessage) : null;
+    if (quoted && !quoted.isViewOnce && !cachedMsg) {
+        return { error: '❌ This is not a view-once message.' };
+    }
+
+    // Arrival-cached buffer first: a quoted view-once message usually
+    // has its media key stripped by WhatsApp, so it cannot be decrypted,
+    // while the copy downloaded on arrival is already unlocked.
     const sources = [
         cachedMsg?.message,
         ctx?.quotedMessage
@@ -187,13 +206,17 @@ async function resolveTargetMedia(ctx, message) {
     let lastType = null;
 
     for (const src of sources) {
-        const { actualMsg, mtype } = unwrapViewOnce(src);
-        if (!mtype || !actualMsg?.[mtype]) continue;
+        const { actualMsg, mtype, isViewOnce } = unwrapViewOnce(src);
+        if (!isViewOnce || !mtype || !actualMsg?.[mtype]) continue;
         lastMsg = actualMsg;
         lastType = mtype;
 
         try {
-            const media = await getViewOnceMedia(cachedMsg || message, actualMsg, mtype);
+            const media = await getViewOnceMedia(
+                { stanzaId, key: { id: stanzaId, remoteJid: chatId } },
+                actualMsg,
+                mtype
+            );
             if (media?.buffer) {
                 const authorJid = resolveSenderJid(message, ctx, cachedMsg);
                 return { media, authorJid, cachedMsg };
@@ -355,15 +378,17 @@ async function antiviewonceCommand(sock, chatId, message, args = '') {
 }
 
 async function handleIncomingViewOnce(sock, message) {
-    cacheViewOnceMessage(message);
+    // Starts the arrival download for genuine view-once media only;
+    // normal group media returns null and is never forwarded.
+    const arrivalMedia = cacheViewOnceMessage(message);
     if (!antiVVEnabled || !message?.message || !message?.key) return;
 
     const msgId = message.key.id;
     const chatId = message.key.remoteJid;
     if (!msgId || !chatId) return;
 
-    const { actualMsg, mtype } = unwrapViewOnce(message.message);
-    if (!mtype || !actualMsg?.[mtype]) return;
+    const { actualMsg, mtype, isViewOnce } = unwrapViewOnce(message.message);
+    if (!isViewOnce || !mtype || !actualMsg?.[mtype]) return;
 
     const ownerJid = getOwnerJid(sock);
     if (!ownerJid) return;
@@ -372,7 +397,7 @@ async function handleIncomingViewOnce(sock, message) {
     if (forwardedMessageIds.has(dedupKey)) return;
 
     try {
-        const media = await getViewOnceMedia(message, actualMsg, mtype);
+        const media = (await arrivalMedia) || await getViewOnceMedia(message, actualMsg, mtype);
         if (!media?.buffer) return;
 
         forwardedMessageIds.add(dedupKey);

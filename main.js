@@ -764,7 +764,7 @@ const { simpCommand } = require('./commands/simp');
 const { stupidCommand } = require('./commands/stupid');
 const stickerTelegramCommand = require('./commands/stickertelegram');
 const textmakerCommand = require('./commands/textmaker');
-const { handleAntideleteCommand, handleMessageRevocation, storeMessage } = require('./commands/antidelete');
+const { handleAntideleteCommand, handleMessageRevocation, storeMessage, getStoredMessage } = require('./commands/antidelete');
 const clearTmpCommand = require('./commands/cleartmp');
 const setProfilePicture = require('./commands/setpp');
 const { setGroupDescription, setGroupName, setGroupPhoto } = require('./commands/groupmanage');
@@ -1061,29 +1061,50 @@ function getSudoRecipients() {
 }
 
 async function reportDeletionToSudo(sock, chatId, message) {
-    const sudoList = getSudoRecipients();
+    // Only report what we can actually read. If the deleted message was
+    // never captured, stay silent instead of sending chat/message IDs.
+    const deletedId = message?.message?.protocolMessage?.key?.id;
+    const original = deletedId && typeof getStoredMessage === 'function'
+        ? getStoredMessage(deletedId)
+        : null;
+    if (!original || (!original.content && !original.mediaType)) return;
+
+    // The owner already gets the full antidelete report (with media);
+    // this is only for other sudo users, so don't double-send to owner.
+    const ownerDigits = new Set([
+        bareId(settings.ownerNumber || ''),
+        bareId(sock?.user?.id || '')
+    ].filter(Boolean));
+    const sudoList = getSudoRecipients()
+        .filter((jid) => !ownerDigits.has(bareId(jid)));
     if (sudoList.length === 0) return;
 
-    const protocolMsg = message?.message?.protocolMessage || {};
-    const deletedKey = protocolMsg.key || message?.key || {};
-    const actorJid = message?.key?.participant || message?.key?.remoteJid || deletedKey.participant || '';
-    const mentionJid = mentionJidKeepLid(actorJid);
-    const actorTag = mentionJid ? bareId(mentionJid) : normalizeJidUser(actorJid);
+    let whereLabel = chatId?.endsWith('@g.us') ? 'Group chat' : 'Direct message';
+    if (chatId?.endsWith('@g.us') && typeof sock.groupMetadata === 'function') {
+        try {
+            const meta = await sock.groupMetadata(chatId);
+            if (meta?.subject) whereLabel = meta.subject;
+        } catch (_) {}
+    }
 
-    const preview = deletedKey.id ? `Msg ID : ${deletedKey.id}` : 'Msg ID : unknown';
-    const chatLabel = chatId?.endsWith('@g.us') ? `Group (${chatId})` : `DM (${chatId})`;
+    // Phone number only; a LID is not readable as a number.
+    const senderJid = [original.senderPn, original.sender]
+        .find((jid) => String(jid || '').endsWith('@s.whatsapp.net'));
+    const senderTag = senderJid ? `@${bareId(senderJid)}` : '';
 
-    const reportText = formatCard('ANTIDELETE SUDO REPORT', [
-        `Chat   : ${chatLabel}`,
-        `User   : ${actorTag ? `@${actorTag}` : 'Unknown'}`,
-        preview
-    ], { info: TRESFOR_BOT_INFO });
+    const lines = [];
+    if (senderTag) lines.push(`From    : ${senderTag}`);
+    lines.push(`Where   : ${whereLabel}`);
+    if (original.content) lines.push(`Message : ${original.content}`);
+    else if (original.mediaType) lines.push(`Media   : ${original.mediaType}`);
+
+    const reportText = formatCard('DELETED MESSAGE', lines, { info: TRESFOR_BOT_INFO });
 
     for (const targetJid of sudoList) {
         try {
             await sock.sendMessage(targetJid, {
                 text: reportText,
-                ...(mentionJid ? { mentions: [mentionJid] } : {})
+                ...(senderJid ? { mentions: [senderJid] } : {})
             });
         } catch (_) {}
     }
@@ -1450,11 +1471,11 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         }
 
         if (message.message?.protocolMessage?.type === 0) {
-            try { await handleMessageRevocation(sock, message); } catch (revErr) {
-                console.warn('[ANTIDELETE] Revocation error:', revErr?.message || revErr);
-            }
             try { await reportDeletionToSudo(sock, chatId, message); } catch (sudoErr) {
                 console.warn('[ANTIDELETE-SUDO] Report error:', sudoErr?.message || sudoErr);
+            }
+            try { await handleMessageRevocation(sock, message); } catch (revErr) {
+                console.warn('[ANTIDELETE] Revocation error:', revErr?.message || revErr);
             }
             return;
         }

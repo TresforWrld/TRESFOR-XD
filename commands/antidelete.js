@@ -80,9 +80,17 @@ async function resolveDisplayJidAndDigits(sock, rawJid, fallbackPhone = '') {
         } catch (_) {}
     }
 
+    // A LID is not a phone number; if it could not be resolved, report
+    // no digits rather than showing the raw LID as if it were a number.
+    if (clean.endsWith('@lid') && mentionJid.endsWith('@lid')) {
+        digits = String(fallbackPhone || '').endsWith('@lid')
+            ? ''
+            : extractNumberDigits(fallbackPhone);
+    }
+
     return {
         mentionJid,
-        digits: digits || clean.split('@')[0] || 'unknown'
+        digits: digits || ''
     };
 }
 
@@ -317,6 +325,20 @@ async function storeMessage(sock, message) {
         const config = loadAntideleteConfig();
         if (!config.enabled) return;
 
+        // Unwrap ephemeral/device-sent so the readable content inside
+        // is what gets stored, not an empty wrapper.
+        let inner = message.message;
+        for (let depth = 0; depth < 4; depth++) {
+            const next = inner?.ephemeralMessage?.message
+                || inner?.deviceSentMessage?.message
+                || inner?.documentWithCaptionMessage?.message;
+            if (!next) break;
+            inner = next;
+        }
+        if (inner && inner !== message.message) {
+            message = { ...message, message: inner };
+        }
+
         ensureDir(TEMP_MEDIA_DIR);
 
         const messageId = message.key.id;
@@ -334,6 +356,7 @@ async function storeMessage(sock, message) {
             message.message?.viewOnceMessageV2Extension?.message ||
             message.message?.viewOnceMessage?.message;
 
+        try {
         if (viewOnceContainer) {
             if (viewOnceContainer.imageMessage) {
                 mediaType = 'image';
@@ -349,6 +372,15 @@ async function storeMessage(sock, message) {
                 const stream = await downloadContentFromMessage(viewOnceContainer.videoMessage, 'video');
                 const buffer = await collectStreamBuffer(stream);
                 mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.mp4`);
+                await writeFile(mediaPath, buffer);
+                isViewOnce = true;
+            } else if (viewOnceContainer.audioMessage) {
+                mediaType = 'audio';
+                mimetype = viewOnceContainer.audioMessage.mimetype || 'audio/ogg; codecs=opus';
+                isPtt = Boolean(viewOnceContainer.audioMessage.ptt);
+                const stream = await downloadContentFromMessage(viewOnceContainer.audioMessage, 'audio');
+                const buffer = await collectStreamBuffer(stream);
+                mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}.ogg`);
                 await writeFile(mediaPath, buffer);
                 isViewOnce = true;
             }
@@ -395,6 +427,16 @@ async function storeMessage(sock, message) {
             mediaPath = path.join(TEMP_MEDIA_DIR, `${messageId}_${path.basename(fileName)}`);
             await writeFile(mediaPath, buffer);
         }
+        } catch (mediaErr) {
+            // Keep whatever readable text/caption we already have even
+            // if the media download failed.
+            console.warn('[ANTIDELETE] Media capture failed:', mediaErr?.message || mediaErr);
+            mediaPath = '';
+        }
+
+        // Nothing readable to report later: don't store an empty entry
+        // that would turn into a report full of raw IDs.
+        if (!content && !mediaType) return;
 
         messageStore.set(messageId, {
             content,
@@ -419,7 +461,7 @@ async function storeMessage(sock, message) {
                     message.key?.participantAlt || message.key?.remoteJidAlt || ''
                 );
                 const caption = formatAntideleteBanner([
-                    `From : @${digits} (+${digits})`,
+                    ...(digits ? [`From : @${digits}`] : []),
                     `Time : ${formatCatTime()}`,
                     ...(content ? [`Caption : ${content}`] : [])
                 ], `👁️ ${mediaType.toUpperCase()}`);
@@ -433,6 +475,13 @@ async function storeMessage(sock, message) {
                     await sock.sendMessage(ownerJid, { image: { url: mediaPath }, ...mediaOptions });
                 } else if (mediaType === 'video') {
                     await sock.sendMessage(ownerJid, { video: { url: mediaPath }, ...mediaOptions });
+                } else if (mediaType === 'audio') {
+                    await sock.sendMessage(ownerJid, {
+                        audio: { url: mediaPath },
+                        mimetype: mimetype || 'audio/ogg; codecs=opus',
+                        ptt: Boolean(isPtt)
+                    });
+                    await sock.sendMessage(ownerJid, { text: caption, ...(mentionJid ? { mentions: [mentionJid] } : {}) });
                 }
 
                 await safeUnlink(mediaPath);
@@ -483,6 +532,19 @@ async function handleMessageRevocation(sock, revocationMessage) {
         const original = messageStore.get(messageId);
         if (!original || !ownerJid) return;
 
+        const hasMedia = Boolean(
+            original.mediaType &&
+            original.mediaPath &&
+            fs.existsSync(original.mediaPath)
+        );
+
+        // Only report what we can actually read. If the original content
+        // was never captured, stay silent instead of sending raw IDs.
+        if (!original.content && !hasMedia) {
+            messageStore.delete(messageId);
+            return;
+        }
+
         const senderInfo = await resolveDisplayJidAndDigits(sock, original.sender || '', original.senderPn || '');
 
         let whereLabel = 'Direct Message';
@@ -497,26 +559,25 @@ async function handleMessageRevocation(sock, revocationMessage) {
         }
 
         const timeCat = formatCatTime();
-        const reportLines = [
-            `By      : @${deletedInfo.digits}`,
-            `Sender  : +${senderInfo.digits}`,
-            `Where   : ${whereLabel}`,
-            `Time    : ${timeCat} (CAT)`
-        ];
-
+        const reportLines = [];
+        if (deletedInfo.digits) reportLines.push(`By      : @${deletedInfo.digits}`);
+        if (senderInfo.digits && senderInfo.digits !== deletedInfo.digits) {
+            reportLines.push(`Sender  : @${senderInfo.digits}`);
+        }
+        reportLines.push(`Where   : ${whereLabel}`);
+        reportLines.push(`Time    : ${timeCat} (CAT)`);
         if (original.content) {
             reportLines.push(`Message : ${original.content}`);
+        } else if (hasMedia) {
+            reportLines.push(`Media   : ${original.mediaType}`);
         }
 
         const reportText = formatAntideleteBanner(reportLines, '🗑️ 𝐃𝐄𝐋𝐄𝐓𝐄𝐃');
-        const mentions = [...new Set([deletedInfo.mentionJid, senderInfo.mentionJid].filter(Boolean))];
+        const mentions = [...new Set(
+            [deletedInfo.mentionJid, senderInfo.mentionJid]
+                .filter((jid) => jid && jid.endsWith('@s.whatsapp.net'))
+        )];
         const mentionOpts = mentions.length > 0 ? { mentions } : {};
-
-        const hasMedia = Boolean(
-            original.mediaType &&
-            original.mediaPath &&
-            fs.existsSync(original.mediaPath)
-        );
 
         if (hasMedia) {
             try {
@@ -541,9 +602,13 @@ async function handleMessageRevocation(sock, revocationMessage) {
                         ...mentionOpts
                     });
                 } else if (original.mediaType === 'sticker') {
-                    // Stickers cannot carry captions in WhatsApp; send the single report text instead
+                    // Stickers cannot carry captions; send the sticker
+                    // itself plus the readable report.
                     await sock.sendMessage(ownerJid, {
-                        text: `${reportText}\n\n[Sticker deleted]`,
+                        sticker: { url: original.mediaPath }
+                    });
+                    await sock.sendMessage(ownerJid, {
+                        text: reportText,
                         ...mentionOpts
                     });
                 } else if (original.mediaType === 'audio') {
@@ -551,6 +616,10 @@ async function handleMessageRevocation(sock, revocationMessage) {
                         audio: { url: original.mediaPath },
                         mimetype: original.mimetype || 'audio/mpeg',
                         ptt: Boolean(original.isPtt)
+                    });
+                    await sock.sendMessage(ownerJid, {
+                        text: reportText,
+                        ...mentionOpts
                     });
                 }
             } catch (_) {
@@ -575,8 +644,15 @@ async function handleMessageRevocation(sock, revocationMessage) {
     }
 }
 
+function getStoredMessage(messageId) {
+    const entry = messageStore.get(messageId);
+    if (!entry) return null;
+    return { ...entry };
+}
+
 module.exports = {
     handleAntideleteCommand,
     handleMessageRevocation,
+    getStoredMessage,
     storeMessage
 };

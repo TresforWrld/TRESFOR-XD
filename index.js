@@ -38,7 +38,8 @@ const {
     jidDecode,
     jidNormalizedUser,
     makeCacheableSignalKeyStore,
-    delay
+    delay,
+    Browsers
 } = require('@whiskeysockets/baileys');
 
 const { handleMessages, handleGroupParticipantUpdate, handleStatus } = require('./main');
@@ -485,8 +486,10 @@ async function processUpsertOnSocket(targetSock, chatUpdate) {
 
     for (const m of messages) {
         recordViewOncePlaceholder(chatUpdate?.type, m);
+        // Start downloading genuine view-once media on arrival without
+        // blocking message handling; .vv waits on the in-flight download.
         try {
-            await cacheViewOnce(unwrapEphemeralMessage(m));
+            Promise.resolve(cacheViewOnce(unwrapEphemeralMessage(m))).catch(() => {});
         } catch (_) {}
     }
 
@@ -549,8 +552,11 @@ async function startXeonBotInc() {
         const sock = makeWASocket({
             version,
             logger: pino({ level: 'silent' }),
-            printQRInTerminal: useQrMode && !isRegistered,
-            browser: ['Ubuntu', 'Chrome', '20.0.04'],
+            printQRInTerminal: useQrMode && !isLinked,
+            // Pair as web, then switch to an Android identity: WhatsApp
+            // only delivers view-once media to Android identities, a web
+            // identity gets an unavailable stub with no media key.
+            browser: state.creds.me ? Browsers.android('13') : ['Ubuntu', 'Chrome', '20.0.04'],
             auth: {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(
