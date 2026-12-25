@@ -14,6 +14,7 @@ const path = require('path');
 const { toAudio } = require('../lib/converter');
 const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
+const { adeelAudio, abzAudio } = require('../lib/ytSources');
 const {
 	getMessageText: getText,
 	getCommandArg,
@@ -342,7 +343,7 @@ async function fetchJobAudioProvider(name, baseUrl, apiKey, youtubeUrl) {
 
 async function fetchEmmySource(fn, video) {
 	const r = await fn({ youtubeUrl: video.url, title: video.title });
-	const dl = await downloadBuffer(r.downloadUrl, 90000);
+	const dl = r.buffer ? { buffer: r.buffer, contentType: r.contentType || '' } : await downloadBuffer(r.downloadUrl, 90000);
 	if (isLikelyHtmlOrJsonError(dl.buffer, dl.contentType)) {
 		throw new Error('Emmy source returned invalid audio');
 	}
@@ -436,8 +437,10 @@ function cleanupTempAudioFiles() {
 
 async function resolveSongAudio(video, targetMode = 'mp3') {
 	const sources = [
-		{ name: 'Emmy-YouTube', run: () => fetchEmmySource(emmyYoutubeAudio, video) },
+		{ name: 'Adeel', run: () => fetchEmmySource(adeelAudio, video) },
+		{ name: 'SaveTube', run: () => fetchEmmySource(abzAudio, video) },
 		{ name: 'yt-dlp', run: async () => { const r = await require('../lib/ytdlp').getAudio(video); return { buffer: r.buffer, title: r.title }; } },
+		{ name: 'Emmy-YouTube', run: () => fetchEmmySource(emmyYoutubeAudio, video) },
 		{ name: 'Primary', run: () => getKnightBotAudio(video.url) },
 		{
 			name: 'Fallback-1',
@@ -505,7 +508,7 @@ async function resolveSongAudio(video, targetMode = 'mp3') {
 	}
 
 	if (!Buffer.isBuffer(audioResult?.buffer) || audioResult.buffer.length < MIN_VALID_AUDIO_BYTES) {
-		throw new Error('All download sources failed. ' + failures.slice(0, 4).join(' | '));
+		throw new Error('All download sources failed. ' + failures.slice(0, 6).join(' | '));
 	}
 
 	const initialInfo = detectAudioFormat(audioResult.buffer);

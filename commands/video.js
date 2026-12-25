@@ -648,14 +648,15 @@ function makePublicProvider(endpointBuilder) {
 
 // Fast direct APIs first, slower pollers/binaries after.
 const PROVIDERS = [
+    { name: 'adeel', run: async (u) => { const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl: u, title: '' }); return { url: r.downloadUrl }; } },
+    { name: 'yt-dlp', run: async (u) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 80 }); return { buffer: r.buffer }; } },
     { name: 'emmy-aio', run: providerEmmyAio },
     { name: 'knightbot', run: providerKnightBot },
     { name: 'cobalt', run: providerCobalt },
     { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
     { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) },
     { name: 'huntapi', run: providerHuntApi },
-    { name: 'zyla', run: providerZylaApi },
-    { name: 'yt-dlp', run: providerYtDlp }
+    { name: 'zyla', run: providerZylaApi }
 ];
 
 async function fetchVideoBuffer(youtubeUrl, progress = null) {

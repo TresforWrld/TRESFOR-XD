@@ -18,6 +18,7 @@ const os = require('os');
 const crypto = require('crypto');
 const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
+const { adeelAudio, abzAudio } = require('../lib/ytSources');
 
 const API_TIMEOUT_MS = 60000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 180000;
@@ -438,13 +439,32 @@ function musicKey(chatId, message) {
 }
 
 async function downloadTrackAudio(video, videoTitle) {
+    const failures = [];
+    const urlSources = [
+        ['Adeel', adeelAudio], ['SaveTube', abzAudio], ['Emmy YouTube', emmyYoutubeAudio]
+    ];
+    for (const [name, fn] of urlSources) {
+        try {
+            const r = await fn({ youtubeUrl: video.url, title: videoTitle });
+            const dl = r.buffer
+                ? { buf: r.buffer, contentType: r.contentType || 'audio/mpeg' }
+                : await downloadVerifiedAudioBuffer(r.downloadUrl);
+            return { ...dl, title: sanitizeFileName(r.title, videoTitle), provider: name };
+        } catch (e) {
+            failures.push(`${name}: ${e?.response?.status || e?.message || e}`);
+            console.warn(`[PLAY] ${name} failed:`, e?.message || e);
+        }
+    }
+    try {
+        const alt = await require('../lib/ytdlp').getAudio(video);
+        return { buf: alt.buffer, contentType: alt.contentType, title: videoTitle, provider: 'yt-dlp' };
+    } catch (e) { failures.push(`yt-dlp: ${e?.message || e}`); }
     try {
         const found = await fetchAudioWithFallback(video.url, videoTitle);
         return { ...found, ...(await downloadVerifiedAudioBuffer(found.downloadUrl)) };
-    } catch (err) {
-        console.warn('[PLAY] APIs failed, using yt-dlp:', err?.message || err);
-        const alt = await require('../lib/ytdlp').getAudio(video);
-        return { buf: alt.buffer, contentType: alt.contentType, title: videoTitle, provider: alt.source || 'yt-dlp' };
+    } catch (e) {
+        failures.push(`Fallback: ${e?.message || e}`);
+        throw new Error('All download sources failed. ' + failures.slice(0, 6).join(' | '));
     }
 }
 

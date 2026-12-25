@@ -75,6 +75,10 @@ function extractVideoLink(data, depth = 0) {
 
 async function fetchYouTubeVideoUrl(youtubeUrl, title) {
     try {
+        const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl, title });
+        if (r?.downloadUrl) return { downloadUrl: r.downloadUrl, resolvedTitle: r.title || title };
+    } catch (_) {}
+    try {
         const r = await emmyYoutubeVideo({ youtubeUrl, title });
         if (r?.downloadUrl) return { downloadUrl: r.downloadUrl, resolvedTitle: r.title || title };
     } catch (_) {}
