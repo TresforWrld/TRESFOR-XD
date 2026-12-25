@@ -529,7 +529,7 @@ async function updateCommand(sock, chatId, message) {
         const latest = await getLatest();
         const state = readState();
 
-        if (state.sha === latest.sha) {
+        if (state.sha === latest.sha && !String(state.sha).startsWith('branch-')) {
             await sock.sendMessage(chatId, { text: formatCard('✅ 𝐔𝐏 𝐓𝐎 𝐃𝐀𝐓𝐄', [`Version : ${latest.short}`], { includeFooterEmoji: false }) }, { quoted: message });
             return;
         }
