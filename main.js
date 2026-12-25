@@ -1686,7 +1686,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         // Tapped option selections route FIRST, before ban checks,
         // guards, chatbot or any other handler can swallow them.
-        if (/^(?:tt|song|music|spotify):[1-3]$/.test(userMessage)
+        if (/^(?:tt:[1-3]|(?:song|music|spotify):[1-4])$/.test(userMessage)
             || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc)|cite:(?:apa|ieee|both)|arxiv:[1-5]|arxivfmt:(?:pdf|txt)|define:(?:syn|ant|ex)|rps:(?:rock|paper|scissors)|itq:[1-4]|ttt:(?:[1-9]|quit|again|friend)|movie:[1-3])$/.test(userMessage)) {
             console.log('[SELECTION] tap received:', userMessage, 'chat:', chatId);
             try {
@@ -1792,13 +1792,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         } catch (_) {}
 
         try {
-            if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage) || /^(?:tt|song):[1-3]$/.test(userMessage) || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage)) {
+            if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage) || /^(?:tt:[1-3]|song:[1-4])$/.test(userMessage) || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage)) {
                 const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
                 // Tapped button/list ids (menu:s3, song:1, doc:2...) only
                 // exist because the user tapped our option — they don't
                 // need the reply gate, which can reject interactive
                 // responses whose quoted id/sender form differs (LID).
-                const isTappedSelection = /^(?:tt|song):[1-3]$/.test(userMessage)
+                const isTappedSelection = /^(?:tt:[1-3]|song:[1-4])$/.test(userMessage)
                     || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage);
                 if (menuGate.allowed || isTappedSelection) {
                     adoptGate(gateCtx, menuGate);

@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const settings = require('../settings');
+const { spotifyPlayerOption } = require('../lib/spotifyPlayer');
 
 const REQUEST_TIMEOUT_MS = 30000;
 const spotifyPending = new Map();
@@ -161,7 +162,6 @@ async function spotifyCommand(sock, chatId, message) {
         const artist = r.artistName || 'Unknown Artist';
         const coverUrl = String(r.artworkUrl100 || '').replace('100x100', '600x600');
 
-        spotifyPending.set(spotifyKey(chatId, message), { title, artist });
         let cover = null;
         if (coverUrl) {
             try {
@@ -169,12 +169,21 @@ async function spotifyCommand(sock, chatId, message) {
                 if (Buffer.from(img.data).length > 512) cover = Buffer.from(img.data);
             } catch (_) {}
         }
+        spotifyPending.set(spotifyKey(chatId, message), {
+            title,
+            artist,
+            album: r.collectionName || undefined,
+            coverUrl: coverUrl || undefined,
+            coverBuffer: cover || undefined,
+            durationSeconds: r.trackTimeMillis ? Math.round(r.trackTimeMillis / 1000) : undefined
+        });
         await sendOptionMenu(sock, chatId, {
             text: `🎵 *${title}* — ${artist}\nChoose how to receive it:`,
             options: [
                 { id: 'spotify:1', title: '🎵 Audio MP3', description: 'Play in chat' },
                 { id: 'spotify:2', title: '📁 Audio File', description: 'Document download' },
-                { id: 'spotify:3', title: '🎙️ Voice Note', description: 'PTT style' }
+                { id: 'spotify:3', title: '🎙️ Voice Note', description: 'PTT style' },
+                spotifyPlayerOption('spotify')
             ],
             quoted: message,
             buttonText: 'Choose an option',
@@ -211,8 +220,18 @@ async function handleSpotifyReply(sock, chatId, message) {
         const { videos } = await yts(`${pending.title} ${pending.artist} audio`);
         if (!videos?.length) throw new Error('no audio source found');
         const play = require('./play');
-        await play.deliverMusicChoice(sock, chatId, message,
-            { video: videos[0], title: sanitizeFileName(`${pending.title} - ${pending.artist}`) }, choice);
+        await play.deliverMusicChoice(sock, chatId, message, {
+            video: videos[0],
+            title: sanitizeFileName(`${pending.title} - ${pending.artist}`),
+            meta: {
+                title: pending.title,
+                artist: pending.artist,
+                album: pending.album,
+                coverUrl: pending.coverUrl,
+                coverBuffer: pending.coverBuffer,
+                durationSeconds: pending.durationSeconds
+            }
+        }, choice);
     } catch (err) {
         console.error('[SPOTIFY] delivery error:', err?.message || err);
         await sock.sendMessage(chatId, { text: '❌ Could not fetch that track. Try *.song <title>* or try again later.' }, { quoted: message });

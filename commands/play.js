@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
 const { adeelAudio, abzAudio, emmyToolkitAudio } = require('../lib/ytSources');
+const { spotifyPlayerOption, buildPlayerMessage } = require('../lib/spotifyPlayer');
 
 const API_TIMEOUT_MS = 60000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 180000;
@@ -484,6 +485,23 @@ async function deliverMusicChoice(sock, chatId, message, pending, choice) {
             ptt: true,
             fileName: playable.fileName
         }, { quoted: message });
+    } else if (choice === '4') {
+        // Spotify Player: ID3-tagged MP3 so WhatsApp shows its player
+        // card (title/artist, scrub bar, duration, ±10s, speed).
+        const meta = {
+            title: pending.meta?.title || pending.video?.title || track.title || pending.title,
+            artist: pending.meta?.artist || pending.video?.author?.name,
+            album: pending.meta?.album,
+            coverUrl: pending.meta?.coverUrl || pending.video?.thumbnail,
+            coverBuffer: pending.meta?.coverBuffer,
+            durationSeconds: pending.meta?.durationSeconds
+                ?? pending.video?.seconds
+                ?? pending.video?.timestamp
+        };
+        const player = playable.mimetype === 'audio/mpeg'
+            ? await buildPlayerMessage(playable.audio, meta)
+            : { audio: playable.audio, mimetype: playable.mimetype, ptt: false, fileName: playable.fileName };
+        await sock.sendMessage(chatId, player, { quoted: message });
     } else {
         await sock.sendMessage(chatId, {
             audio: playable.audio,
@@ -550,7 +568,6 @@ async function playCommand(sock, chatId, message) {
         const videoTitle = sanitizeFileName(video.title || searchQuery, searchQuery);
 
         // Selector like .song: cover photo + tappable format options.
-        musicPending.set(musicKey(chatId, message), { video, title: videoTitle });
         let cover = null;
         if (video.thumbnail) {
             try {
@@ -558,12 +575,24 @@ async function playCommand(sock, chatId, message) {
                 if (Buffer.from(img.data).length > 512) cover = Buffer.from(img.data);
             } catch (_) {}
         }
+        musicPending.set(musicKey(chatId, message), {
+            video,
+            title: videoTitle,
+            meta: {
+                title: video.title || videoTitle,
+                artist: video.author?.name,
+                coverUrl: video.thumbnail,
+                coverBuffer: cover || undefined,
+                durationSeconds: video.seconds ?? video.timestamp
+            }
+        });
         await sendOptionMenu(sock, chatId, {
             text: `🎼 *${video.title || videoTitle}*\nChoose how to receive it:`,
             options: [
                 { id: 'music:1', title: '🎵 Audio MP3', description: 'Play in chat' },
                 { id: 'music:2', title: '📁 Audio File', description: 'Document download' },
-                { id: 'music:3', title: '🎙️ Voice Note', description: 'PTT style' }
+                { id: 'music:3', title: '🎙️ Voice Note', description: 'PTT style' },
+                spotifyPlayerOption('music')
             ],
             quoted: message,
             buttonText: 'Choose an option',
