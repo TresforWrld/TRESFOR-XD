@@ -1413,6 +1413,31 @@ function adoptGate(gateCtx, gate) {
     gateCtx.owners = gate.entry.owners;
 }
 
+const TAP_CHOICE_MESSAGES = [
+    '😅 Eish! No typing numbers — just tap the option button above.',
+    '😅 Numbers are for calculators, my friend. Tap your choice!',
+    '😅 Almost! The buttons are right there — give one a tap.',
+    '😅 Typing 1, 2, 3 won\'t work here. Tap the option you want!',
+    '😅 This bot is touch-screen now. Tap, don\'t type!',
+    '😅 Wrong door! Tap the choice button on the message above.',
+    '😅 Save your typing energy — one tap does it all.',
+    '😅 Haha, close one. Tap the option instead of replying a number.',
+    '😅 The button is begging to be tapped. Go on!',
+    '😅 No numbers needed here, just tap your pick above.',
+    '😅 Old school style detected! We tap buttons now.',
+    '😅 Tap tap tap — that\'s all it takes. Try the button above!'
+];
+let lastTapMessageIndex = -1;
+async function scoldTypedChoice(sock, chatId, message) {
+    try {
+        await sock.sendMessage(chatId, { react: { text: '❌', key: message.key } });
+    } catch (_) {}
+    let idx = Math.floor(Math.random() * TAP_CHOICE_MESSAGES.length);
+    if (idx === lastTapMessageIndex) idx = (idx + 1) % TAP_CHOICE_MESSAGES.length;
+    lastTapMessageIndex = idx;
+    await sock.sendMessage(chatId, { text: TAP_CHOICE_MESSAGES[idx] }, { quoted: message });
+}
+
 async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
     let chatId = null;
 
@@ -1677,6 +1702,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             const docGate = checkReply(sock, message, REPLY_FAMILIES.docfind);
             if (docGate.allowed) {
                 adoptGate(gateCtx, docGate);
+                if (/^\d+$/.test(userMessage.trim())) {
+                    await scoldTypedChoice(sock, chatId, message);
+                    return;
+                }
                 const handledDocFormat = await handleDocFormatReply(sock, chatId, message, rawText);
                 if (handledDocFormat) return;
             }
@@ -1687,6 +1716,11 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
                 if (menuGate.allowed) {
                     adoptGate(gateCtx, menuGate);
+
+                    if (/^(?:[1-9]|[12][0-9]|30)(?:[.)\s]|$)/.test(userMessage)) {
+                        await scoldTypedChoice(sock, chatId, message);
+                        return;
+                    }
 
                     const handledTikTok = await handleTikTokReply(sock, chatId, message);
                     if (handledTikTok) return;
