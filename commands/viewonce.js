@@ -85,15 +85,24 @@ function formatMentionDisplay(jid) {
 function getQuotedContext(message) {
     const m = message?.message;
     if (!m) return null;
-    return (
-        m.extendedTextMessage?.contextInfo ||
-        m.imageMessage?.contextInfo ||
-        m.videoMessage?.contextInfo ||
-        m.audioMessage?.contextInfo ||
-        m.documentMessage?.contextInfo ||
-        m.stickerMessage?.contextInfo ||
-        null
-    );
+    // The .vv command can arrive wrapped (ephemeral) or as any message
+    // type carrying a contextInfo, so search instead of listing types.
+    const queue = [m];
+    const seen = new Set();
+    while (queue.length) {
+        const node = queue.shift();
+        if (!node || typeof node !== 'object' || seen.has(node)) continue;
+        seen.add(node);
+        if (node.contextInfo?.quotedMessage || node.contextInfo?.stanzaId) {
+            return node.contextInfo;
+        }
+        for (const value of Object.values(node)) {
+            if (value && typeof value === 'object' && !Buffer.isBuffer(value)) {
+                queue.push(value);
+            }
+        }
+    }
+    return null;
 }
 
 function buildViewOnceFrame({
@@ -123,6 +132,18 @@ function buildViewOnceFrame({
 
 const viewOnceCache = new Map();
 const forwardedMessageIds = new Set();
+// IDs WhatsApp first delivered as empty placeholders (no message body).
+// index.js reports these via notePlaceholder(); the real view-once body
+// usually follows in a later upsert and is cached by cacheViewOnce().
+const placeholderIds = new Set();
+
+function notePlaceholder(id) {
+    if (!id) return;
+    placeholderIds.add(String(id));
+    if (placeholderIds.size > MAX_CACHE_SIZE) {
+        placeholderIds.delete(placeholderIds.values().next().value);
+    }
+}
 
 function cacheViewOnceMessage(message) {
     try {
@@ -131,12 +152,15 @@ function cacheViewOnceMessage(message) {
         const { mtype } = unwrapViewOnce(message.message);
         if (!mtype) return;
 
-        viewOnceCache.set(id, {
-            message,
-            cachedAt: Date.now()
-        });
+        placeholderIds.delete(String(id));
+        const entry = { message, cachedAt: Date.now() };
+        // Key by chat + id (ids are only unique per chat in practice),
+        // and keep a bare-id entry so older lookups still hit.
+        const chatId = message.key.remoteJid;
+        if (chatId) viewOnceCache.set(`${chatId}:${id}`, entry);
+        viewOnceCache.set(id, entry);
 
-        if (viewOnceCache.size > MAX_CACHE_SIZE) {
+        while (viewOnceCache.size > MAX_CACHE_SIZE * 2) {
             const oldestKey = viewOnceCache.keys().next().value;
             viewOnceCache.delete(oldestKey);
         }
@@ -145,12 +169,18 @@ function cacheViewOnceMessage(message) {
 
 async function resolveTargetMedia(ctx, message) {
     const stanzaId = ctx?.stanzaId;
-    const cachedEntry = stanzaId ? viewOnceCache.get(stanzaId) : null;
+    const chatId = message?.key?.remoteJid;
+    const cachedEntry = stanzaId
+        ? (viewOnceCache.get(`${chatId}:${stanzaId}`) || viewOnceCache.get(stanzaId))
+        : null;
     const cachedMsg = cachedEntry?.message || null;
 
+    // Cached original first: a quoted view-once message usually has its
+    // media key stripped by WhatsApp, so it cannot be decrypted, while
+    // the copy cached on arrival still has the key.
     const sources = [
-        ctx?.quotedMessage,
-        cachedMsg?.message
+        cachedMsg?.message,
+        ctx?.quotedMessage
     ].filter(Boolean);
 
     let lastMsg = null;
@@ -162,21 +192,13 @@ async function resolveTargetMedia(ctx, message) {
         lastMsg = actualMsg;
         lastType = mtype;
 
-        const keyCandidates = [
-            cachedMsg,
-            cachedMsg?.key,
-            message
-        ].filter(Boolean);
-
-        for (const ref of keyCandidates) {
-            try {
-                const media = await getViewOnceMedia(ref, actualMsg, mtype);
-                if (media?.buffer) {
-                    const authorJid = resolveSenderJid(message, ctx, cachedMsg);
-                    return { media, authorJid, cachedMsg };
-                }
-            } catch (_) {}
-        }
+        try {
+            const media = await getViewOnceMedia(cachedMsg || message, actualMsg, mtype);
+            if (media?.buffer) {
+                const authorJid = resolveSenderJid(message, ctx, cachedMsg);
+                return { media, authorJid, cachedMsg };
+            }
+        } catch (_) {}
     }
 
     if (!lastType) {
@@ -229,7 +251,7 @@ async function sendUnlockedMedia(sock, targetJid, media, statusLabel, userDispla
     }
 
     if (media.mtype === 'audioMessage') {
-        const isPtt = Boolean(media.ptt ?? media.seconds !== undefined);
+        const isPtt = Boolean(media.ptt);
         await sock.sendMessage(
             targetJid,
             {
@@ -389,4 +411,7 @@ module.exports.viewonceDmCommand = viewonceDmCommand;
 module.exports.antiviewonceCommand = antiviewonceCommand;
 module.exports.handleIncomingViewOnce = handleIncomingViewOnce;
 module.exports.cacheViewOnceMessage = cacheViewOnceMessage;
+// Names index.js imports; keep both spellings working.
+module.exports.cacheViewOnce = cacheViewOnceMessage;
+module.exports.notePlaceholder = notePlaceholder;
 module.exports.isAntiViewOnceEnabled = () => antiVVEnabled;
