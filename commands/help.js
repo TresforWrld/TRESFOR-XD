@@ -944,7 +944,7 @@ async function getSectionsMenuText(prefix = settings.prefix || '.', message = nu
             `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${global.ytch || 'N/A'}`,
             `✩ 𝐀𝐜𝐭𝐢𝐯𝐞 : ${totalCommands} Commands`,
             `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`,
-            `🔗 𝐋𝐢𝐧𝐤 𝐒𝐢𝐭𝐞 : tresfor-xd-link.onrender.com`
+            `⚡ 𝐃𝐞𝐩𝐥𝐨𝐲 : anicadetech.web.app/bots`
         ],
         sections: [
             {
@@ -1284,7 +1284,7 @@ const COMMAND_INFO = {
     ai: ['Asks AI a question.', '.ai explain photosynthesis', ''],
     sticker: ['Turns a photo/video into a sticker. Reply to media or send with caption.', '.sticker (reply to photo)', ''],
     minibot: ['Pair your own mini bot linked to TRESFOR-XD.', '.minibot pair 2607xxxxxxxx', ''],
-    linksite: ['Get your SESSION_ID pairing site link.', '.linksite', ''],
+    linksite: ['Deploy TRESFOR-XD on Render: create account, deploy, submit SESSION_ID.', '.linksite', ''],
     update: ['Updates the bot to the latest version and restarts (owner).', '.update', '.checkupdate shows if an update exists'],
     antichannelfwd: ['Toggle deleting forwarded channel messages in the group.', '.antichannelfwd on', '.antichannelfwd off to allow them'],
     history: ['Toggle sending group message history to new members.', '.history on', '.history off to disable'],

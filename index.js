@@ -32,25 +32,35 @@ try {
 if (process.env.PORT && !process.env.BOT_CHILD) {
     const http = require('http');
     const fsHealth = require('fs');
+    const { healthPageHtml, saveSubmittedSession, sessionIdFromCredsFile } = require('./lib/renderDeploy');
+    const currentSessionId = () => process.env.SESSION_ID || sessionIdFromCredsFile('./session/creds.json');
     const server = http.createServer((req, res) => {
         const hasSession = Boolean(process.env.SESSION_ID) || fsHealth.existsSync('./session/creds.json');
-        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-        if (hasSession) {
-            res.end('TRESFOR-XD is running.\nSend .menu to the bot on WhatsApp.\n');
-        } else {
-            res.end(
-                'TRESFOR-XD is deployed but not linked yet.\n\n' +
-                '1. Get your SESSION_ID at https://tresfor-xd-link.onrender.com\n' +
-                '2. In Render: your service -> Environment -> add SESSION_ID with that value.\n' +
-                '3. Save and redeploy. The bot will connect automatically.\n'
-            );
+        if (req.method === 'POST' && req.url === '/submit-session') {
+            let body = '';
+            req.on('data', (c) => { body += c; if (body.length > 200000) req.destroy(); });
+            req.on('end', () => {
+                const params = new URLSearchParams(body);
+                const result = saveSubmittedSession(params.get('sessionId') || '', process.cwd());
+                res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
+                if (!result.ok) {
+                    res.end(healthPageHtml({ hasSession, sessionId: currentSessionId(), error: result.error }));
+                    return;
+                }
+                console.log('[SESSION] SESSION_ID submitted via Render page. Restarting bot...');
+                res.end(healthPageHtml({ hasSession: true, sessionId: result.sessionId, message: 'SESSION_ID saved. Bot is restarting — also add it in Render -> Environment -> SESSION_ID so it survives redeploys.' }));
+                setTimeout(() => { try { global.__botChildRef?.child?.kill('SIGTERM'); } catch (_) {} }, 500);
+            });
+            return;
         }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(healthPageHtml({ hasSession, sessionId: currentSessionId() }));
     });
     server.on('error', (e) => console.warn('[HTTP] Health server error:', e?.message || e));
     server.listen(Number(process.env.PORT), () => {
         console.log(`[HTTP] Health server listening on port ${process.env.PORT}`);
         if (!process.env.SESSION_ID && !fsHealth.existsSync('./session/creds.json')) {
-            console.log('[SESSION] No SESSION_ID set. Get one at https://tresfor-xd-link.onrender.com then add it in Render -> Environment -> SESSION_ID and redeploy.');
+            console.log('[SESSION] No SESSION_ID yet. Open this service URL and submit your SESSION_ID in the form.');
         }
     });
 }
@@ -570,7 +580,7 @@ async function startXeonBotInc() {
         }
 
         const { version } = await fetchLatestBaileysVersion();
-        // SESSION_ID from the TRESFOR-XD LINK site: restore creds before loading auth.
+        // SESSION_ID (Render env or submitted via health page): restore creds before loading auth.
         if (process.env.SESSION_ID && !fs.existsSync('./session/creds.json')) {
             try {
                 const raw = String(process.env.SESSION_ID).replace(/^TRESFOR-XD:~?/, '');
@@ -597,9 +607,15 @@ async function startXeonBotInc() {
         // On Render there is no console to pair from, and settings.js may hold
         // someone else's number. Without a SESSION_ID, stay alive (health page
         // explains the steps) instead of pairing the wrong number or crashing.
-        if (!isLinked && process.env.RENDER && !process.env.SESSION_ID) {
-            RAW_INDEX_CONSOLE.log('[SESSION] No SESSION_ID set on Render. Get one at https://tresfor-xd-link.onrender.com, add it in Render -> Environment -> SESSION_ID, then redeploy. Waiting...');
-            await new Promise(() => {}); // keep child alive; parent serves health page
+        if (!isLinked && process.env.RENDER && !process.env.SESSION_ID && !fs.existsSync('./session/creds.json')) {
+            RAW_INDEX_CONSOLE.log('[SESSION] No SESSION_ID yet. Open this Render service URL and submit your SESSION_ID in the form. Waiting...');
+            // Poll for a SESSION_ID submitted via the health page, then restart clean.
+            await new Promise((resolve) => {
+                const timer = setInterval(() => {
+                    if (fs.existsSync('./session/creds.json')) { clearInterval(timer); resolve(); }
+                }, 3000);
+            });
+            process.exit(100); // launcher restarts child with saved creds
             return;
         }
         const shouldPairByPhone = !isLinked && !useQrMode;
@@ -813,13 +829,12 @@ async function startXeonBotInc() {
                 try {
                     const botNumber = String(sock.user?.id || '').split(':')[0] + '@s.whatsapp.net';
                     if (!updatedRestart && botNumber && botNumber !== '@s.whatsapp.net') {
-                        await sock.sendMessage(botNumber, {
-                            text: formatIndexBanner([
-                                '🤖 𝐁𝐨𝐭 𝐂𝐨𝐧𝐧𝐞𝐜𝐭𝐞𝐝 𝐒𝐮𝐜𝐜𝐞𝐬𝐬𝐟𝐮𝐥𝐥𝐲!',
-                                `⏰ 𝐓𝐢𝐦𝐞   : ${new Date().toLocaleString()}`,
-                                '✅ 𝐒𝐭𝐚𝐭𝐮𝐬 : 𝐎𝐧𝐥𝐢𝐧𝐞 𝐚𝐧𝐝 𝐑𝐞𝐚𝐝𝐲!'
-                            ], '⚡ 𝐁𝐎𝐓 𝐎𝐍𝐋𝐈𝐍𝐄')
+                        const { buildLinkedMessage, sessionIdFromCredsFile } = require('./lib/renderDeploy');
+                        const linked = buildLinkedMessage({
+                            sessionId: process.env.SESSION_ID || sessionIdFromCredsFile('./session/creds.json'),
+                            formatUniversalText: (body) => formatIndexBanner(body.split('\n'), '⚡ 𝐁𝐎𝐓 𝐎𝐍𝐋𝐈𝐍𝐄')
                         });
+                        await sock.sendMessage(botNumber, linked);
                     }
                 } catch (error) {
                     console.error('[CONNECTION] Error sending connection message:', error?.message || error);

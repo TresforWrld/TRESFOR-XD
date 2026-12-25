@@ -768,7 +768,7 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
         return true;
     }
     if (cmd === 'linksite' || cmd === 'paircode' || cmd === 'session') {
-        await reply('🔗 *TRESFOR-XD LINK*\n\nLink your WhatsApp and get your SESSION_ID:\nhttps://tresfor-xd-link.onrender.com\n\nPair code or QR — then deploy your own bot.');
+        await reply('⚡ *DEPLOY TRESFOR-XD ON RENDER*\n\n1. Create account: https://render.com/register\n2. Deploy your bot: https://render.com/deploy?repo=https://github.com/TresforWrld/TRESFOR-XD\n3. Open your Render service URL and submit your SESSION_ID in the form.\n4. Follow the TRESFOR-XD channel for updates.\n\nGuide: https://anicadetech.web.app/bots');
         return true;
     }
     if (cmd === 'rps') {

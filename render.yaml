@@ -1,5 +1,5 @@
 # TRESFOR-XD on Render — no panel needed.
-# 1. Get a SESSION_ID at https://tresfor-xd-link.onrender.com
+# 1. Deploy, then submit your SESSION_ID on your Render service URL
 # 2. Deploy: https://render.com/deploy?repo=https://github.com/TresforWrld/TRESFOR-XD
 # 3. Paste SESSION_ID when Render asks, then deploy.
 # Free plan notes: service sleeps after ~15 min without HTTP traffic

@@ -27,7 +27,7 @@
 
 <br/><br/>
 
-<a href="https://tresfor-xd-link.onrender.com"><img src="https://img.shields.io/badge/🔗_Get_Session_ID-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Get Session ID" /></a>
+<a href="https://anicadetech.web.app/bots"><img src="https://img.shields.io/badge/⚡_Deploy_on_Render-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Deploy on Render" /></a>
 <a href="#deploy"><img src="https://img.shields.io/badge/🚀_Deploy-0a1a5c?style=for-the-badge" alt="🚀 Deploy" /></a>
 <a href="#features"><img src="https://img.shields.io/badge/⚡_Features-0a1a5c?style=for-the-badge" alt="⚡ Features" /></a>
 <a href="#anime"><img src="https://img.shields.io/badge/🎌_Anime-0a1a5c?style=for-the-badge" alt="🎌 Anime" /></a>
@@ -99,7 +99,7 @@
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/TresforWrld/TRESFOR-XD)
 
-1. Get your **SESSION_ID** from the linking site: https://tresfor-xd-link.onrender.com
+1. Deploy on Render, open your service URL, and **submit your SESSION_ID** in the form there
 2. Tap **Deploy to Render** above and sign in / create a free Render account.
 3. Paste your `SESSION_ID` when Render asks for it, then deploy.
 4. When the service is live, send `.menu` to your bot on WhatsApp 🎉
