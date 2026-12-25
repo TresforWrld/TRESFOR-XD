@@ -206,33 +206,21 @@ function extractDownloadUrlFromPayload(payload) {
 }
 
 function extractAioVideoUrl(payload) {
-    const direct = extractDownloadUrlFromPayload(payload);
-    if (direct && /^https?:\/\//i.test(direct)) return direct;
-
-    const containers = [
-        payload,
-        payload?.data,
-        payload?.result,
-        payload?.data?.result,
-        payload?.result?.data
-    ].filter((x) => x && typeof x === 'object');
-
+    // result.url is the YouTube watch page, NOT a download — medias[] first.
+    const containers = [payload, payload?.data, payload?.result, payload?.data?.result, payload?.result?.data]
+        .filter((x) => x && typeof x === 'object');
     for (const box of containers) {
-        const lists = [box.medias, box.formats, box.links, box.videos, box.items, box.download].filter(Array.isArray);
+        const lists = [box.medias, box.formats, box.links, box.videos, box.items].filter(Array.isArray);
         for (const list of lists) {
-            const videoItem = list.find((item) => {
-                if (!item || typeof item !== 'object') return false;
-                const candidateUrl = item.url || item.downloadUrl || item.download_url || item.link || '';
-                if (!/^https?:\/\//i.test(String(candidateUrl))) return false;
-                const typeOrExt = String(item.type || item.ext || item.extension || item.mimeType || item.quality || '').toLowerCase();
-                return !typeOrExt.includes('audio') || typeOrExt.includes('mp4') || typeOrExt.includes('video');
-            });
-            if (videoItem) {
-                return String(videoItem.url || videoItem.downloadUrl || videoItem.download_url || videoItem.link).trim();
-            }
+            const items = list.filter((i) => i && /^https?:\/\//i.test(String(i.url || i.downloadUrl || '')));
+            // Muxed avc1 (video+audio) only; adaptive video-only has no sound.
+            const muxed = items.filter((i) => i.audioQuality && Number(i.height) > 0 && /avc1/i.test(String(i.mimeType || '')));
+            muxed.sort((a, b) => Math.abs((Number(a.height)||0)-480) - Math.abs((Number(b.height)||0)-480));
+            if (muxed[0]) return String(muxed[0].url || muxed[0].downloadUrl).trim();
         }
     }
-
+    const direct = extractDownloadUrlFromPayload(payload);
+    if (direct && /^https?:\/\//i.test(direct) && !/youtube\.com\/(watch|shorts)|youtu\.be\//i.test(direct)) return direct;
     return '';
 }
 
@@ -671,9 +659,9 @@ function makePublicProvider(endpointBuilder) {
 
 // Fast direct APIs first, slower pollers/binaries after.
 const PROVIDERS = [
+    { name: 'emmy-aio', run: providerEmmyAio },
     { name: 'knightbot', run: providerKnightBot },
     { name: 'cobalt', run: providerCobalt },
-    { name: 'emmy-aio', run: providerEmmyAio },
     { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
     { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) },
     { name: 'huntapi', run: providerHuntApi },

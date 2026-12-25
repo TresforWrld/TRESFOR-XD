@@ -12,6 +12,7 @@ const axios = require('axios');
 const yts = require('yt-search');
 const { fetchBuffer } = require('../lib/myfunc');
 const settings = require('../settings');
+const { emmyYoutubeVideo } = require('../lib/emmyBackups');
 
 const EMMY_API_BASE = 'https://apis.emmyhenztech.name.ng/api';
 const KNIGHTBOT_API_BASE = process.env.KNIGHTBOT_API_URL || 'https://api.knightbot.icu';
@@ -28,7 +29,7 @@ function extractVideoLink(data, depth = 0) {
 
     if (typeof data === 'string') {
         const trimmed = data.trim();
-        if (/^https?:\/\//i.test(trimmed)) return trimmed;
+        if (/^https?:\/\//i.test(trimmed) && !/youtube\.com\/(watch|shorts)|youtu\.be\//i.test(trimmed)) return trimmed;
         return '';
     }
 
@@ -73,6 +74,10 @@ function extractVideoLink(data, depth = 0) {
 }
 
 async function fetchYouTubeVideoUrl(youtubeUrl, title) {
+    try {
+        const r = await emmyYoutubeVideo({ youtubeUrl, title });
+        if (r?.downloadUrl) return { downloadUrl: r.downloadUrl, resolvedTitle: r.title || title };
+    } catch (_) {}
     const candidates = [
         {
             url: `${EMMY_API_BASE}/savetube`,

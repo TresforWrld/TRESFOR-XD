@@ -87,35 +87,51 @@ async function addCommand(sock, chatId, message, args = []) {
             needsInviteLink = true;
         }
 
+        const inviteTargets = [];
         if (resolvedTargets.length) {
             const jidList = resolvedTargets.map((t) => t.jid);
-            const response = await sock.groupParticipantsUpdate(chatId, jidList, 'add');
+            let response;
+            try {
+                response = await sock.groupParticipantsUpdate(chatId, jidList, 'add');
+            } catch (e) {
+                // Whole-call failure (e.g. bot not admin) — never claim success.
+                response = jidList.map((jid) => ({ jid, status: e?.data || e?.statusCode || 500 }));
+            }
             const results = Array.isArray(response) ? response : [];
+            // Verify real membership afterwards: WhatsApp sometimes returns
+            // 200/empty yet does not add (recently-left / privacy blocks).
+            let memberIds = null;
+            try {
+                const meta = await sock.groupMetadata(chatId);
+                memberIds = new Set((meta?.participants || []).flatMap((x) => [x?.id, x?.lid, x?.phoneNumber].filter(Boolean).map((v) => String(v).split('@')[0].split(':')[0])));
+            } catch (_) {}
 
             for (const target of resolvedTargets) {
-                const match = results.find(
-                    (r) =>
-                        r?.jid === target.jid ||
-                        String(r?.jid || '').split('@')[0] === String(target.jid).split('@')[0]
-                );
-                const statusCode = Number(match?.status ?? 200);
-                const label = target.jid.endsWith('@s.whatsapp.net') || target.jid.endsWith('@lid')
-                    ? `@${String(target.jid).split('@')[0]}`
-                    : `+${target.digits}`;
+                const num = String(target.jid).split('@')[0].split(':')[0];
+                const match = results.find((r) => String(r?.jid || '').split('@')[0].split(':')[0] === num);
+                // No match / no status = NOT confirmed added. Never default 200.
+                const statusCode = match?.status != null ? Number(match.status) : 0;
+                const label = `@${num}`;
+                const inGroup = memberIds ? memberIds.has(num) || memberIds.has(String(target.digits || '')) : null;
+                if (target.jid.includes('@')) mentionJids.push(target.jid);
 
-                if (statusCode === 200) {
+                if (statusCode === 409 || (inGroup && statusCode !== 200)) {
+                    lines.push(`✩ ℹ️ ${label} is already in the group`);
+                } else if (statusCode === 200 && inGroup !== false) {
                     lines.push(`✩ ✅ Added ${label}`);
-                    if (target.jid.includes('@')) mentionJids.push(target.jid);
                     addedJids.push(target.jid);
-                } else if (statusCode === 404) {
-                    lines.push(`✩ ⚠️ Could not directly add ${label} (404 — number/LID not directly addable or not on WA)`);
-                    needsInviteLink = true;
                 } else if (statusCode === 403) {
-                    lines.push(`✩ 🔒 ${label} blocks direct group adds (403 privacy setting)`);
-                    needsInviteLink = true;
+                    lines.push(`✩ 🔒 Couldn't add ${label} — their privacy settings block direct adds. Invite link sent below.`);
+                    needsInviteLink = true; inviteTargets.push(target);
+                } else if (statusCode === 408 || (statusCode === 200 && inGroup === false)) {
+                    lines.push(`✩ ⏳ Couldn't add ${label} — WhatsApp blocks re-adding someone who left recently. Invite link sent below so they can rejoin.`);
+                    needsInviteLink = true; inviteTargets.push(target);
+                } else if (statusCode === 404) {
+                    lines.push(`✩ ⚠️ Couldn't add ${label} — number not addable/not on WhatsApp. Invite link sent below.`);
+                    needsInviteLink = true; inviteTargets.push(target);
                 } else {
-                    lines.push(`✩ ⚠️ Failed adding ${label} (status ${statusCode})`);
-                    needsInviteLink = true;
+                    lines.push(`✩ ❌ Couldn't add ${label}${statusCode ? ` (status ${statusCode})` : ' — WhatsApp did not confirm'}. Invite link sent below.`);
+                    needsInviteLink = true; inviteTargets.push(target);
                 }
             }
         }
@@ -125,6 +141,11 @@ async function addCommand(sock, chatId, message, args = []) {
                 const code = await sock.groupInviteCode(chatId);
                 if (code) {
                     lines.push(`✩ 🔗 Invite Link : https://chat.whatsapp.com/${code}`);
+                    for (const t of inviteTargets) {
+                        try {
+                            await sock.sendMessage(t.jid, { text: `👋 You were invited to rejoin the group. Tap to join: https://chat.whatsapp.com/${code}` });
+                        } catch (_) {}
+                    }
                 }
             } catch (_) {
                 // Ignore if invite code cannot be fetched

@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { toAudio } = require('../lib/converter');
 const settings = require('../settings');
-const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream } = require('../lib/emmyBackups');
+const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
 const {
 	getMessageText: getText,
 	getCommandArg,
@@ -450,6 +450,7 @@ function cleanupTempAudioFiles() {
 
 async function resolveSongAudio(video, targetMode = 'mp3') {
 	const sources = [
+		{ name: 'Emmy-YouTube', run: () => fetchEmmySource(emmyYoutubeAudio, video) },
 		{ name: 'Primary', run: () => getKnightBotAudio(video.url) },
 		{
 			name: 'Fallback-1',

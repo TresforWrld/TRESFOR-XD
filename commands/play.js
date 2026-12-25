@@ -17,7 +17,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const settings = require('../settings');
-const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream } = require('../lib/emmyBackups');
+const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream, emmyYoutubeAudio } = require('../lib/emmyBackups');
 
 const API_TIMEOUT_MS = 60000;
 const AUDIO_DOWNLOAD_TIMEOUT_MS = 90000;
@@ -281,6 +281,13 @@ async function fetchFromZylaAudio(videoUrl, fallbackTitle) {
 }
 
 async function fetchAudioWithFallback(videoUrl, fallbackTitle) {
+    // 0. Emmy AIO direct YouTube audio stream (verified working)
+    try {
+        const r = await emmyYoutubeAudio({ youtubeUrl: videoUrl, title: fallbackTitle });
+        return { downloadUrl: r.downloadUrl, title: sanitizeFileName(r.title, fallbackTitle), provider: 'Emmy YouTube' };
+    } catch (e) {
+        console.warn('[PLAY] Emmy YouTube failed:', e?.message || e);
+    }
     // 1. Primary source: Knightbot API
     try {
         const primary = await fetchFromKnightbot(videoUrl, fallbackTitle);
