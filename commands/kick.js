@@ -209,6 +209,16 @@ async function kickCommand(sock, chatId, senderId, mentionedJids, message) {
             if (quotedParticipant) rawTargets = [quotedParticipant];
         }
 
+        if (!rawTargets.length) {
+            // .kick <phone number>
+            const text = message.message?.conversation ||
+                message.message?.extendedTextMessage?.text || '';
+            const digits = String(text).replace(/^\.\s*kick/i, '').replace(/\D/g, '');
+            if (digits.length >= 7 && digits.length <= 15) {
+                rawTargets = [`${digits}@s.whatsapp.net`];
+            }
+        }
+
         const canonicalTargets = [...new Set(rawTargets.map((t) => canonicalizeTargetJid(t, participants)).filter(Boolean))];
 
         if (canonicalTargets.length === 0) {
@@ -260,23 +270,40 @@ async function kickCommand(sock, chatId, senderId, mentionedJids, message) {
 
         // --- Execute Kick (batch first, fallback one-by-one for mixed LID/JID groups) ---
         let kickedJids = [];
+        const failedTargets = [];
+        const collectResults = (response, targets) => {
+            const results = Array.isArray(response) ? response : [];
+            for (const targetJid of targets) {
+                const match = results.find(
+                    (r) => resolveJidString(r?.jid) === targetJid ||
+                        extractNumericId(r?.jid) === extractNumericId(targetJid)
+                );
+                const statusCode = Number(match?.status ?? 200);
+                if (statusCode === 200) kickedJids.push(targetJid);
+                else failedTargets.push({ targetJid, reason: `status ${statusCode}` });
+            }
+        };
         try {
-            await sock.groupParticipantsUpdate(chatId, filteredTargets, 'remove');
-            kickedJids = filteredTargets;
+            const response = await sock.groupParticipantsUpdate(chatId, filteredTargets, 'remove');
+            collectResults(response, filteredTargets);
         } catch (batchErr) {
-            const failed = [];
             for (const targetJid of filteredTargets) {
                 try {
-                    await sock.groupParticipantsUpdate(chatId, [targetJid], 'remove');
-                    kickedJids.push(targetJid);
+                    const response = await sock.groupParticipantsUpdate(chatId, [targetJid], 'remove');
+                    collectResults(response, [targetJid]);
                 } catch (singleErr) {
-                    failed.push({ targetJid, reason: singleErr?.message || String(singleErr) });
+                    failedTargets.push({ targetJid, reason: singleErr?.message || String(singleErr) });
                 }
             }
-            if (kickedJids.length === 0) {
-                const detail = failed[0]?.reason || batchErr?.message || 'Unknown error';
-                throw new Error(detail);
+            if (kickedJids.length === 0 && failedTargets.length === 0) {
+                throw new Error(batchErr?.message || 'Unknown error');
             }
+        }
+        if (kickedJids.length === 0) {
+            throw new Error(
+                `WhatsApp refused the removal (${failedTargets[0]?.reason || 'unknown'}). ` +
+                'The user may be an admin, already out, or not removable by the bot.'
+            );
         }
 
         const kickedLines = kickedJids.map((jid) => `• ${formatMentionTag(jid)}`);
@@ -287,6 +314,9 @@ async function kickCommand(sock, chatId, senderId, mentionedJids, message) {
                     `𝐊𝐢𝐜𝐤𝐞𝐝 (${kickedJids.length}) :`,
                     ...kickedLines,
                     '',
+                    ...(failedTargets.length
+                        ? [`𝐅𝐚𝐢𝐥𝐞𝐝 : ${failedTargets.map((f) => formatMentionTag(f.targetJid)).join(', ')}`]
+                        : []),
                     `𝐊𝐢𝐜𝐤𝐞𝐝 𝐁𝐲 : ${actorJid ? formatMentionTag(actorJid) : botName}`,
                     `𝐃𝐚𝐭𝐞      : ${new Date().toLocaleString()}`,
                     `𝐁𝐲        : ${botName}`

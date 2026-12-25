@@ -16,6 +16,7 @@ const HISTORY_FILE = path.join(DATA_DIR, 'groupHistory.json');
 const { checkHistorySharePermission } = require('../lib/groupHistoryShare');
 
 const GROUP_HISTORY = new Map();
+const RECENT_HISTORY_SENDS = new Map(); // groupId:target -> timestamp
 let historyLoaded = false;
 let historySaveTimer = null;
 
@@ -158,8 +159,36 @@ async function sendSilentJoinHistory(sock, groupId, participants = []) {
         if (!perm?.canShare) return false;
 
         loadGroupHistory();
-        const items = GROUP_HISTORY.get(groupId) || [];
-        if (!items.length) return false;
+        let items = GROUP_HISTORY.get(groupId) || [];
+        if (!items.length) {
+            // Fallback: messages persisted by the lightweight Baileys store.
+            try {
+                const storePath = path.join(process.cwd(), 'baileys_store.json');
+                if (fs.existsSync(storePath)) {
+                    const store = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+                    const raw = store?.messages?.[groupId];
+                    const msgs = Array.isArray(raw) ? raw : Object.values(raw || {});
+                    items = msgs
+                        .map((m) => {
+                            const text = extractMessageText(m);
+                            if (!text || text.startsWith('.')) return null;
+                            return {
+                                sender: m?.key?.fromMe ? 'TRESFOR-XD' : (m?.pushName || 'Member'),
+                                text,
+                                time: m?.messageTimestamp
+                                    ? new Date(Number(m.messageTimestamp) * 1000)
+                                        .toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+                                    : ''
+                            };
+                        })
+                        .filter(Boolean);
+                }
+            } catch (_) {}
+        }
+        if (!items.length) {
+            console.warn('[HISTORY] No recorded messages for group yet:', groupId);
+            return false;
+        }
 
         let groupName = 'Group';
         try {
@@ -179,6 +208,9 @@ async function sendSilentJoinHistory(sock, groupId, participants = []) {
             if (!targetDm || seen.has(targetDm)) continue;
             seen.add(targetDm);
             if (targetDm.split('@')[0].split(':')[0] === botBare) continue;
+            const dedupeKey = `${groupId}:${targetDm}`;
+            if (Date.now() - (RECENT_HISTORY_SENDS.get(dedupeKey) || 0) < 60000) continue;
+            RECENT_HISTORY_SENDS.set(dedupeKey, Date.now());
             try {
                 await sock.sendMessage(targetDm, { text: historyText });
                 sent = true;

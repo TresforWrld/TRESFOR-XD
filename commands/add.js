@@ -9,6 +9,7 @@
 
 const settings = require('../settings');
 const { formatCatTime } = require('../lib/time');
+const { sendSilentJoinHistory } = require('./history');
 
 function extractPhoneDigits(rawInput) {
     const digits = String(rawInput || '').replace(/\D+/g, '');
@@ -77,6 +78,7 @@ async function addCommand(sock, chatId, message, args = []) {
         }
 
         const lines = [];
+        const addedJids = [];
         const mentionJids = [];
         let needsInviteLink = false;
 
@@ -104,6 +106,7 @@ async function addCommand(sock, chatId, message, args = []) {
                 if (statusCode === 200) {
                     lines.push(`✩ ✅ Added ${label}`);
                     if (target.jid.includes('@')) mentionJids.push(target.jid);
+                    addedJids.push(target.jid);
                 } else if (statusCode === 404) {
                     lines.push(`✩ ⚠️ Could not directly add ${label} (404 — number/LID not directly addable or not on WA)`);
                     needsInviteLink = true;
@@ -147,6 +150,12 @@ ${lines.join('\n')}
             { text, mentions: [...new Set(mentionJids)] },
             { quoted: message }
         );
+
+        // Send recent history straight away; the participants-update
+        // event path dedupes against this within 60 seconds.
+        if (addedJids.length) {
+            try { await sendSilentJoinHistory(sock, chatId, addedJids); } catch (_) {}
+        }
     } catch (err) {
         console.error('[ADD] Error adding group participant:', err?.message || err);
         await sock.sendMessage(
