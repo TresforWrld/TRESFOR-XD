@@ -191,7 +191,7 @@ const isOwnerOrSudo = require('./lib/isOwner');
 const { autotypingCommand, isAutotypingEnabled, handleAutotypingForMessage, handleAutotypingForCommand, showTypingAfterCommand } = require('./commands/autotyping');
 const { autoreadCommand, isAutoreadEnabled, handleAutoread } = require('./commands/autoread');
 const { sendTresforLinkedNotice, attachTresforLinking } = require('./lib/tresforLink');
-const { reactHourglass, reactCommandDone } = require('./lib/commandReact');
+const { reactToCommand, reactCommandDone } = require('./lib/commandReact');
 const { formatCard, formatError } = require('./lib/uiFormat');
 const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
 const { cacheGroupMessage, autoShareGroupHistoryOnJoin } = require('./lib/groupHistoryShare');
@@ -2013,8 +2013,15 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
         }
 
+        // Every command gets a reaction that suits the command itself
+        // (🎵 .song, 🎧 .spotify, 📂 .menu, 🎓 university, ...), sent to
+        // the command message before dispatch. This point is after the
+        // ban / private-mode / admin / owner guards, and selector taps
+        // and plain chatter return earlier, so they are not reacted to.
+        // Unknown commands get no emoji here; the dispatcher answers ❌.
+        let commandReactionEmoji = null;
         if (userMessage.startsWith('.')) {
-            try { await reactHourglass(sock, message); } catch (_) {}
+            try { commandReactionEmoji = await reactToCommand(sock, message, userMessage); } catch (_) {}
         }
 
         // ====================================================================
@@ -3432,7 +3439,11 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         if (commandExecuted !== false) {
             try { await showTypingAfterCommand(sock, chatId); } catch (_) {}
-            if (userMessage.startsWith('.')) {
+            // Safety net: a recognized-by-dispatch command that somehow
+            // missed the emoji map still gets a reaction. Commands that
+            // already got their suitable emoji are not reacted to twice;
+            // handler status reactions (⏳/✅/❌) remain the final word.
+            if (userMessage.startsWith('.') && !commandReactionEmoji) {
                 try { await reactCommandDone(sock, message, userMessage); } catch (_) {}
             }
         }
