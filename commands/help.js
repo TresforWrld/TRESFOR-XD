@@ -880,6 +880,71 @@ function buildUnicodeFrame({
     return lines.join('\n').trim();
 }
 
+
+// WhatsApp "Read more" fold: a run of invisible left-to-right marks pushes
+// everything after it past WhatsApp's truncation point, so the message
+// collapses to the visible header with a "Read more" tap to expand.
+const READ_MORE_FOLD = '\u200e'.repeat(4001);
+
+function buildFoldedMenuText({ botName, userDisplay, prefix, mode, infoLines = [], sections = [] }) {
+    const headerLines = [
+        `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
+        `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${userDisplay}`,
+        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
+        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`
+    ];
+    if (infoLines.length) {
+        headerLines.push(`┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
+        for (const infoLine of infoLines) headerLines.push(`┃ ${infoLine}`);
+    }
+    headerLines.push(`┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
+
+    const bodyLines = [`╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`];
+    for (const sec of sections) {
+        if (!sec || !sec.title) continue;
+        bodyLines.push(...renderSectionLines(sec.title, sec.items || []));
+    }
+    bodyLines.push(`┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
+    bodyLines.push('');
+    bodyLines.push(buildTinyCapsFooter(settings.botName || 'TRESFOR-XD'));
+
+    return `${headerLines.join('\n')}\n${READ_MORE_FOLD}\n${bodyLines.join('\n')}`;
+}
+
+const SECTION_PURPOSES = {
+    'CORE INFO': 'Menu, info & bot basics',
+    'GROUP ADMIN': 'Manage your group',
+    'OWNER CONTROLS': 'Bot owner settings',
+    'MINI BOT': 'Pair your own mini bot',
+    'UNIVERSITY': 'Study & research tools',
+    'ANIME ANICADE': 'Anime search & walls',
+    'USEFUL TOOLS': 'Everyday handy tools',
+    'AI CHAT': 'Chat & create with AI',
+    'MEDIA DOWNLOADS': 'Songs, videos & links',
+    'MEDIA EDITOR': 'Stickers & photo edits',
+    'TEXT STUDIO': 'Stylish text logos',
+    'ARCADE GAMES': 'Games to play in chat',
+    'WAIFU RANKS': 'Collect & rank waifus',
+    'SOCIAL FUN': 'Jokes, ships & vibes',
+    'CARDS EFFECTS': 'Fun profile cards',
+    'ANIME REACTIONS': 'Reaction GIFs & pics',
+    'GALLERY PIES': 'Country galleries',
+    'AUDIO EFFECTS': 'Voice & audio FX',
+    'AI PHOTO STYLES': 'Restyle your photos',
+    'GROUP PROTECTION': 'Anti-spam & safety',
+    'AI MODELS': 'Many AI models, one bot',
+    'EXTRA FUN': 'More fun commands',
+    'EXTRA DOWNLOAD': 'More downloaders',
+    'LOGO & FONTS': 'Logos & fancy fonts',
+    'EXTRA OWNER': 'Extra owner powers',
+    'REPO SOURCE': 'Bot source & repo'
+};
+
+function sectionDescription(sec) {
+    const purpose = SECTION_PURPOSES[stripLeadingDecoration(sec.title).toUpperCase()] || 'Tap to view commands';
+    return `${sec.commands.length} commands • ${purpose}`.slice(0, 72);
+}
+
 function extractQuotedText(message) {
     const quoted = message?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
     if (!quoted) return '';
@@ -1109,19 +1174,20 @@ async function sendMenuSelector(sock, chatId, message, fullMenuText = null, imag
     const newCount = sections.flatMap((sec) => sec.commands)
         .filter((c) => c.addedAt && (Date.now() - new Date(c.addedAt).getTime()) < 30 * 24 * 60 * 60 * 1000).length;
     const options = [
-        { id: 'menu:all', title: '📋 All Commands', description: `${activeCount} commands` },
-        { id: 'menu:new', title: '🆕 NEW COMMANDS', description: `${newCount} new commands` },
+        { id: 'menu:all', title: '📋 All Commands', description: `${activeCount} commands • full menu` },
+        { id: 'menu:new', title: '🆕 New Commands', description: `${newCount} added in the last month` },
         ...sections.map((sec, i) => ({
             id: `menu:s${i + 1}`,
-            title: sec.title.slice(0, 24),
-            description: `${sec.commands.length} commands`
+            title: [...sec.title].slice(0, 24).join(''),
+            description: sectionDescription(sec)
         }))
     ];
     await sendOptionMenu(sock, chatId, {
         text: fullMenuText || `🤖 TRESFOR-XD Menu\n${activeCount} Commands • Online 24/7\nChoose a section:`,
         options,
         quoted: message,
-        buttonText: 'Choose a section',
+        buttonText: '📂 Choose a Section',
+        footerText: '👇 Tap Read more for all commands, or pick a section below',
         image: imageBuffer || undefined,
         rawBody: Boolean(fullMenuText)
     });
@@ -1195,7 +1261,9 @@ async function helpCommand(sock, chatId, message, _channelLink = null, forceFull
 
         const bottomNewSection = buildNewCommandsSection(activeCommands, nowMs);
 
-        helpMessage = buildUnicodeFrame({
+        // Visible part = bot-details header only (ends at Status: Online);
+        // every command section sits behind WhatsApp's Read more fold.
+        helpMessage = buildFoldedMenuText({
             botName,
             userDisplay,
             prefix,
@@ -1207,7 +1275,8 @@ async function helpCommand(sock, chatId, message, _channelLink = null, forceFull
                 `✩ 𝐎𝐰𝐧𝐞𝐫    : ${owner}`,
                 `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${ytChannel}`,
                 `✩ 𝐀𝐜𝐭𝐢𝐯𝐞 : ${activeCount} Commands`,
-                `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`
+                `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`,
+                `⚡ 𝐃𝐞𝐩𝐥𝐨𝐲 : anicadetech.web.app/bots`
             ],
             sections: [
                 ...categorySections,
@@ -1344,3 +1413,6 @@ module.exports.explainCommand = explainCommand;
 module.exports.getSectionMenuText = getSectionMenuText;
 module.exports.handleMenuSelection = handleMenuSelection;
 module.exports.sendMenuSelector = sendMenuSelector;
+module.exports.buildFoldedMenuText = buildFoldedMenuText;
+module.exports.READ_MORE_FOLD = READ_MORE_FOLD;
+module.exports.sectionDescription = sectionDescription;
