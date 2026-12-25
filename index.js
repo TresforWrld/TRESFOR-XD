@@ -41,6 +41,11 @@ if (process.env.PORT && !process.env.BOT_CHILD) {
             req.on('data', (c) => { body += c; if (body.length > 200000) req.destroy(); });
             req.on('end', () => {
                 const params = new URLSearchParams(body);
+                if (params.get('agree') !== '1') {
+                    res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.end(healthPageHtml({ hasSession, sessionId: currentSessionId(), error: 'Please tick the box to agree to the Terms of Use first.' }));
+                    return;
+                }
                 const result = saveSubmittedSession(params.get('sessionId') || '', process.cwd());
                 res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
                 if (!result.ok) {
