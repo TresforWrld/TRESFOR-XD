@@ -341,7 +341,8 @@ async function downloadBuffer(url, onProgress = null) {
 
 function execFfmpeg(args, timeoutMs = 60000) {
     return new Promise((resolve, reject) => {
-        execFile(FFMPEG_PATH, args, { timeout: timeoutMs }, (err, _stdout, stderr) => {
+        execFile(FFMPEG_PATH, ['-nostdin', '-loglevel', 'error', '-nostats', ...args],
+            { timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 }, (err, _stdout, stderr) => {
             if (err) {
                 if (err.code === 'ENOENT') {
                     ffmpegMissing = true;
