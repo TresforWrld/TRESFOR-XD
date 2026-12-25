@@ -14,6 +14,12 @@ const path = require('path');
 const { toAudio } = require('../lib/converter');
 const settings = require('../settings');
 const { emmyAppleMusic, emmySoundCloud, emmySoundCloudStream } = require('../lib/emmyBackups');
+const {
+	getMessageText: getText,
+	getCommandArg,
+	getChoice,
+	sendOptionMenu
+} = require('../lib/downloadOptions');
 
 const processedMessages = new Set();
 const pendingSongSelections = new Map();
@@ -82,16 +88,7 @@ function formatNowQueuedCard(video) {
 }
 
 function getMessageText(message) {
-	const m = message?.message || {};
-	return String(
-		m.conversation ||
-		m.extendedTextMessage?.text ||
-		m.imageMessage?.caption ||
-		m.videoMessage?.caption ||
-		m.buttonsResponseMessage?.selectedButtonId ||
-		m.templateButtonReplyMessage?.selectedId ||
-		''
-	).trim();
+	return getText(message);
 }
 
 function normalizeChoiceNumber(rawText) {
@@ -636,8 +633,7 @@ async function handleSongReply(sock, chatId, message) {
 	if (!sock || !chatId || !message) return false;
 	if (!pendingSongSelections.size) return false;
 
-	const rawText = getMessageText(message);
-	const choice = normalizeChoiceNumber(rawText);
+	const choice = getChoice(message, 'song');
 	if (!['1', '2', '3'].includes(choice)) {
 		return false;
 	}
@@ -673,15 +669,6 @@ async function handleSongReply(sock, chatId, message) {
 		const audioInfo = await resolveSongAudio(video, targetMode);
 
 		if (choice === '1') {
-			await sock.sendMessage(chatId, {
-				text: formatSongBanner([
-					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
-					`🎼 𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`⏱ 𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
-					'🎧 𝐌𝐏𝟑 𝐚𝐮𝐝𝐢𝐨 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰... 🎵',
-					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
-				], '🎧 𝐀𝐔𝐃𝐈𝐎 𝐏𝐋𝐀𝐘𝐄𝐑')
-			}, { quoted: message });
 
 			await sock.sendMessage(chatId, {
 				audio: audioInfo.buffer,
@@ -694,35 +681,18 @@ async function handleSongReply(sock, chatId, message) {
 		}
 
 		if (choice === '2') {
-			await sock.sendMessage(chatId, {
-				text: formatSongBanner([
-					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
-					`🎼 𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`📁 𝐅𝐢𝐥𝐞         : ${audioInfo.fileName}`,
-					'💿 𝐀𝐮𝐝𝐢𝐨 𝐟𝐢𝐥𝐞 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰... 🎵',
-					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
-				], '💿 𝐌𝐔𝐒𝐈𝐂 𝐕𝐀𝐔𝐋𝐓')
-			}, { quoted: message });
 
 			await sock.sendMessage(chatId, {
 				document: audioInfo.buffer,
 				mimetype: audioInfo.mimetype,
-				fileName: audioInfo.fileName
+				fileName: audioInfo.fileName,
+				caption: `🎼 ${audioInfo.title}`
 			}, { quoted: message });
 
 			return true;
 		}
 
 		if (choice === '3') {
-			await sock.sendMessage(chatId, {
-				text: formatSongBanner([
-					'✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
-					`🎼 𝐓𝐫𝐚𝐜𝐤       : ${audioInfo.title}`,
-					`⏱ 𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧     : ${audioInfo.duration}`,
-					audioInfo.ptt ? '🎙️ 𝐕𝐨𝐢𝐜𝐞 𝐧𝐨𝐭𝐞 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰... 🎵' : '🎧 𝐏𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨 𝐬𝐞𝐧𝐭 𝐛𝐞𝐥𝐨𝐰... 🎵',
-					`𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐞𝐝 𝐛𝐲 : ${botName}`
-				], '🎙️ 𝐕𝐎𝐈𝐂𝐄 𝐍𝐎𝐓𝐄')
-			}, { quoted: message });
 
 			await sock.sendMessage(chatId, {
 				audio: audioInfo.buffer,
@@ -772,17 +742,13 @@ async function songCommand(sock, chatId, message) {
 			setTimeout(() => processedMessages.delete(msgId), 5 * 60 * 1000);
 		}
 
-		const rawText = getMessageText(message);
-		const trimmed = rawText.trim();
-
-		const choice = normalizeChoiceNumber(trimmed);
-		if (['1', '2', '3'].includes(choice)) {
+		if (['1', '2', '3'].includes(getChoice(message, 'song'))) {
 			const handled = await handleSongReply(sock, chatId, message);
 			if (handled) return;
 		}
 
-		const used = trimmed ? trimmed.split(/\s+/)[0] : '.song';
-		const query = trimmed.slice(used.length).trim();
+		// ".song <title/link>" and replying ".song" to a link/title both work
+		const query = getCommandArg(message);
 
 		if (!query) {
 			await sock.sendMessage(chatId, {
@@ -821,28 +787,21 @@ async function songCommand(sock, chatId, message) {
 			}
 		}
 
-		const menuText = formatNowQueuedCard(video);
-
-		let sentMenu = null;
-		if (video.thumbnail) {
-			try {
-				const coverRes = await downloadBuffer(video.thumbnail, 20000, 10 * 1024 * 1024);
-				if (Buffer.isBuffer(coverRes.buffer) && coverRes.buffer.length > 512) {
-					sentMenu = await sock.sendMessage(chatId, {
-						image: coverRes.buffer,
-						caption: menuText
-					}, { quoted: message });
-				}
-			} catch (coverErr) {
-				console.warn('[SONG] Cover preview download failed:', coverErr?.message || coverErr);
-			}
-		}
-
-		if (!sentMenu) {
-			sentMenu = await sock.sendMessage(chatId, {
-				text: menuText
-			}, { quoted: message });
-		}
+		const sentMenu = await sendOptionMenu(sock, chatId, {
+			text: [
+				'🎶 Now Queued',
+				`Track : ${video.title || 'Unknown Title'}`,
+				`Artist : ${video.author?.name || 'YouTube Artist'}`,
+				`Duration : ${video.timestamp || 'N/A'}`,
+				'Tap an option below:'
+			].join('\n'),
+			options: [
+				{ id: 'song:1', title: '🎧 Audio MP3' },
+				{ id: 'song:2', title: '📁 Audio File' },
+				{ id: 'song:3', title: '🎙️ Voice Note' }
+			],
+			quoted: message
+		});
 
 		const senderId = getSenderId(message);
 		const key = getSelectionKey(chatId, senderId);

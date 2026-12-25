@@ -163,11 +163,7 @@ async function yvideoCommand(sock, chatId, message, queryText = '') {
             return;
         }
 
-        await sock.sendMessage(
-            chatId,
-            { text: `🔍 Searching & fetching video: *${query}*...` },
-            { quoted: message }
-        );
+        try { await sock.sendMessage(chatId, { react: { text: '⏳', key: message.key } }); } catch (_) {}
 
         let videoUrl = query;
         let videoTitle = query;

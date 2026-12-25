@@ -7,6 +7,7 @@
  * ============================================================================ */
 
 const axios = require('axios');
+const { extractUrl } = require('../lib/downloadOptions');
 const { igdl } = require('ruhend-scraper');
 const settings = require('../settings');
 
@@ -136,7 +137,8 @@ async function instagramCommand(sock, chatId, message) {
         }
 
         const text = extractMessageText(message);
-        if (!text) {
+        const igUrlDirect = extractUrl(message, /(?:instagram\.com|instagr\.am)/i);
+        if (!text && !igUrlDirect) {
             await sock.sendMessage(chatId, {
                 text: formatIgBanner([
                     '⚠️ 𝐋𝐢𝐧𝐤 𝐑𝐞𝐪𝐮𝐢𝐫𝐞𝐝',
@@ -148,7 +150,7 @@ async function instagramCommand(sock, chatId, message) {
         }
 
         const match = text.match(INSTAGRAM_URL_REGEX);
-        const igUrl = match ? match[0] : '';
+        const igUrl = igUrlDirect || (match ? match[0] : '');
 
         if (!igUrl) {
             await sock.sendMessage(chatId, {
@@ -190,22 +192,20 @@ async function instagramCommand(sock, chatId, message) {
                     media.type === 'video' ||
                     /\/(?:reel|reels|tv)\//i.test(igUrl);
 
-                const caption = formatIgBanner([
-                    `𝐈𝐭𝐞𝐦 : ${i + 1} 𝐨𝐟 ${mediaToDownload.length}`,
-                    `𝐓𝐲𝐩𝐞 : ${isVideo ? '𝐕𝐢𝐝𝐞𝐨 / 𝐑𝐞𝐞𝐥' : '𝐈𝐦𝐚𝐠𝐞'}`,
-                    `𝐁𝐲   : ${botName}`
-                ], '📸 𝐈𝐍𝐒𝐓𝐀𝐆𝐑𝐀𝐌 𝐃𝐋');
+                const caption = mediaToDownload.length > 1
+                    ? `📸 ${i + 1}/${mediaToDownload.length}`
+                    : '';
 
                 if (isVideo) {
                     await sock.sendMessage(chatId, {
                         video: { url: mediaUrl },
                         mimetype: 'video/mp4',
-                        caption
+                        ...(caption ? { caption } : {})
                     }, { quoted: message });
                 } else {
                     await sock.sendMessage(chatId, {
                         image: { url: mediaUrl },
-                        caption
+                        ...(caption ? { caption } : {})
                     }, { quoted: message });
                 }
 

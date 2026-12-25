@@ -23,6 +23,7 @@
  * ============================================================================ */
 
 const axios = require('axios');
+const { getCommandArg } = require('../lib/downloadOptions');
 const yts = require('yt-search');
 const fs = require('fs');
 const path = require('path');
@@ -105,110 +106,28 @@ function buildProgressBar(pct) {
     return `[${'█'.repeat(filled)}${'░'.repeat(totalBlocks - filled)}] ${clamped}%`;
 }
 
-function createProgressTracker(sock, chatId, quotedMessage, initialTitle, initialThumbBuffer = null) {
-    let statusMsg = null;
-    let thumbBuffer = initialThumbBuffer;
-    let title = initialTitle;
-    let lastEditTime = 0;
-    let lastRenderedText = '';
-    let editQueue = Promise.resolve();
-
-    function renderText(pct, stage, extraDetail = '') {
-        const lines = [
-            `Title    : ${title}`,
-            `Progress : ${buildProgressBar(pct)}`,
-            `Stage    : ${stage}`
-        ];
-        if (extraDetail) {
-            lines.push(`Info     : ${extraDetail}`);
-        }
-        return formatCard('⏳ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐈𝐍𝐆 𝐕𝐈𝐃𝐄𝐎', lines, { includeFooterEmoji: false });
-    }
-
-    function pushUpdate(pct, stage, extraDetail = '', { force = false } = {}) {
-        const now = Date.now();
-        const text = renderText(pct, stage, extraDetail);
-        if (!force && text === lastRenderedText) return editQueue;
-        if (!force && statusMsg?.key && now - lastEditTime < 2200) return editQueue;
-
-        lastEditTime = now;
-        lastRenderedText = text;
-
-        editQueue = editQueue.then(async () => {
-            try {
-                if (!statusMsg?.key) {
-                    if (thumbBuffer) {
-                        statusMsg = await sock.sendMessage(
-                            chatId,
-                            { image: thumbBuffer, caption: text },
-                            { quoted: quotedMessage }
-                        );
-                    } else {
-                        statusMsg = await sock.sendMessage(
-                            chatId,
-                            { text },
-                            { quoted: quotedMessage }
-                        );
-                    }
-                    return;
-                }
-
-                if (thumbBuffer && statusMsg.message?.imageMessage) {
-                    await sock.sendMessage(chatId, { caption: text, edit: statusMsg.key });
-                } else {
-                    await sock.sendMessage(chatId, { text, edit: statusMsg.key });
-                }
-            } catch (_) {}
-        });
-
-        return editQueue;
-    }
-
-    async function attachThumbnail(newThumbBuffer, newTitle) {
-        if (newTitle) title = newTitle;
-        if (!newThumbBuffer || thumbBuffer) return;
-        thumbBuffer = newThumbBuffer;
-        if (!statusMsg?.key) {
-            await pushUpdate(15, 'Preparing download...', '', { force: true });
-        }
-    }
-
-    async function complete(finalTitle) {
-        if (finalTitle) title = finalTitle;
-        const doneText = formatCard('✅ 𝐕𝐈𝐃𝐄𝐎 𝐒𝐄𝐍𝐓', [
-            `Title    : ${title}`,
-            `Progress : ${buildProgressBar(100)}`
-        ], { includeFooterEmoji: false });
-
-        await editQueue;
-        if (!statusMsg?.key) return;
-        try {
-            if (thumbBuffer && statusMsg.message?.imageMessage) {
-                await sock.sendMessage(chatId, { caption: doneText, edit: statusMsg.key });
-            } else {
-                await sock.sendMessage(chatId, { text: doneText, edit: statusMsg.key });
-            }
-        } catch (_) {}
-    }
-
-    async function fail(errorText) {
-        await editQueue;
-        if (!statusMsg?.key) return;
-        try {
-            if (thumbBuffer && statusMsg.message?.imageMessage) {
-                await sock.sendMessage(chatId, { caption: errorText, edit: statusMsg.key });
-            } else {
-                await sock.sendMessage(chatId, { text: errorText, edit: statusMsg.key });
-            }
-        } catch (_) {}
-    }
-
+function createProgressTracker(sock, chatId, quotedMessage) {
+    // Media only: no progress/status messages around the download.
+    // A single reaction shows work is happening; errors are reported
+    // once by the command handler.
+    let reacted = false;
     return {
-        update: pushUpdate,
-        attachThumbnail,
-        complete,
-        fail,
-        getStatusMsg: () => statusMsg
+        update: async () => {
+            if (reacted || !quotedMessage?.key) return;
+            reacted = true;
+            try {
+                await sock.sendMessage(chatId, { react: { text: '⏳', key: quotedMessage.key } });
+            } catch (_) {}
+        },
+        attachThumbnail: async () => {},
+        complete: async () => {
+            if (!quotedMessage?.key) return;
+            try {
+                await sock.sendMessage(chatId, { react: { text: '✅', key: quotedMessage.key } });
+            } catch (_) {}
+        },
+        fail: async () => {},
+        getStatusMsg: () => null
     };
 }
 
@@ -773,13 +692,8 @@ async function videoCommand(sock, chatId, message) {
     try {
         if (!sock || !chatId || !message?.key) return;
 
-        const rawText = (
-            message.message?.conversation ||
-            message.message?.extendedTextMessage?.text ||
-            ''
-        ).trim();
-
-        const query = rawText.replace(/^\.(?:video|ytmp4)\b/i, '').trim();
+        // ".video <title/link>" and replying ".video" to a link both work
+        const query = getCommandArg(message);
         if (!query) {
             await sock.sendMessage(
                 chatId,

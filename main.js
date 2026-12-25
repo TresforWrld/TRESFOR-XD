@@ -401,44 +401,14 @@ function applyNewUnicodeOverride(rawText = '', meta = {}) {
     const text = stripVehicleEmojis(String(rawText ?? '')).trim();
     if (!text) return text;
 
-    const rawBotName = ENFORCED_BOT_NAME;
-    const blockBotName = toBoldSans(rawBotName);
-
     const mode = meta.mode || (readBotAccessMode().isPublic ? 'Public' : 'Private');
-    const footer = buildTinyCapsFooter(rawBotName);
-    const animeMode = isAnimeCommandContext(meta, text);
-
-    const hasNewFrame = text.includes('╭┅┅┅『') && text.includes('┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷');
-    if (hasNewFrame) {
-        let updatedExisting = text
-            .replace(
-                /╭┅┅┅『 \*?[^』\n]+\*? 』┅┅┅┈⊷/g,
-                `╭┅┅┅『 *${blockBotName}* 』┅┅┅┈⊷`
-            )
-            .replace(/^┃\s*⌬\s*(?:𝐔𝐬𝐞𝐫|𝐏𝐫𝐞𝐟𝐢𝐱)\s*:[^\n]*\r?\n?/gim, '');
-        updatedExisting = stripVehicleEmojis(updatedExisting);
-        if (animeMode) {
-            updatedExisting = replaceFlowersWithTorii(updatedExisting);
-        }
-        if (!updatedExisting.includes('> *©')) {
-            return `${updatedExisting}\n\n${footer}`;
-        }
-        return updatedExisting;
-    }
-
-    const { protectedStr, urls } = protectUrlsInFrame(text);
-    const cleaned = stripOldUnicodeDecorations(protectedStr);
-    const bodyLines = buildWrappedBody(cleaned, animeMode).map((l) => restoreUrlsInFrame(l, urls));
-
-    return [
-        `╭┅┅┅『 *${blockBotName}* 』┅┅┅┈⊷`,
-        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`,
-        `┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
-        ...bodyLines,
-        `┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`,
-        ``,
-        footer
-    ].join('\n');
+    return formatUniversalText(text, {
+        botName: ENFORCED_BOT_NAME,
+        mode,
+        command: meta.command || '',
+        isAnime: isAnimeCommandContext(meta, text),
+        maxLineWidth: MAX_BOX_LINE_WIDTH
+    });
 }
 
 const wrappedSockets = new WeakSet();
@@ -516,7 +486,7 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
         const isNewsletterTarget = typeof jid === 'string' && jid.endsWith('@newsletter');
         const isPrivateChat = typeof jid === 'string' && !jid.endsWith('@g.us') && !jid.endsWith('@newsletter');
 
-        if (content && typeof content === 'object' && !content.react && !content.delete) {
+        if (content && typeof content === 'object' && !content.react && !content.delete && !content.edit && !content.poll && !content.buttons && !content.sections) {
             const activeMeta = { ...(sock.__tresforStyleMeta || {}) };
             delete activeMeta.senderJid;
             delete activeMeta.senderTag;
@@ -1306,6 +1276,22 @@ function isReplyToBotMessage(sock, message) {
     return botIds.has(quotedUser);
 }
 
+function extractSelectionId(message) {
+    const m = message?.message || {};
+    const params = m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
+    let interactiveId = '';
+    if (params) {
+        try { interactiveId = JSON.parse(params)?.id || ''; } catch (_) {}
+    }
+    return (
+        m.buttonsResponseMessage?.selectedButtonId ||
+        m.templateButtonReplyMessage?.selectedId ||
+        m.listResponseMessage?.singleSelectReply?.selectedRowId ||
+        interactiveId ||
+        ''
+    ).trim();
+}
+
 function extractCommandText(message) {
     const m = message?.message || {};
     return (
@@ -1313,6 +1299,7 @@ function extractCommandText(message) {
         m.extendedTextMessage?.text ||
         m.imageMessage?.caption ||
         m.videoMessage?.caption ||
+        extractSelectionId(message) ||
         ''
     ).trim().toLowerCase().replace(/\.\s+/g, '.').trim();
 }
@@ -1614,7 +1601,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             message.message?.extendedTextMessage?.text?.trim() ||
             message.message?.imageMessage?.caption?.trim() ||
             message.message?.videoMessage?.caption?.trim() ||
-            message.message?.buttonsResponseMessage?.selectedButtonId?.trim() ||
+            extractSelectionId(message) ||
             ''
         ).toLowerCase().replace(/\.\s+/g, '.').trim();
 
@@ -1681,7 +1668,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         } catch (_) {}
 
         try {
-            if (/^[1-3](?:[.)\s]|$)/.test(userMessage)) {
+            if (/^[1-3](?:[.)\s]|$)/.test(userMessage) || /^(?:tt|song):[1-3]$/.test(userMessage)) {
                 const menuGate = checkReply(sock, message, REPLY_FAMILIES.menus);
                 if (menuGate.allowed) {
                     adoptGate(gateCtx, menuGate);
@@ -2747,7 +2734,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await videoCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.tiktok') || userMessage.startsWith('.tt'):
+            case /^\.(?:tiktok|tt)(?:\s|$)/.test(userMessage):
                 await tiktokCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;

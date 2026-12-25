@@ -1,5 +1,11 @@
 const { ttdl } = require("ruhend-scraper");
 const axios = require("axios");
+const {
+    getMessageText: getText,
+    extractUrl,
+    getChoice,
+    sendOptionMenu
+} = require("../lib/downloadOptions");
 
 const processedMessages = new Set();
 const pendingTikTokSelections = new Map();
@@ -29,13 +35,7 @@ ${body}
 }
 
 function getMessageText(message) {
-    return (
-        message?.message?.conversation ||
-        message?.message?.extendedTextMessage?.text ||
-        message?.message?.imageMessage?.caption ||
-        message?.message?.videoMessage?.caption ||
-        ""
-    ).trim();
+    return getText(message);
 }
 
 function getSenderId(message) {
@@ -246,7 +246,7 @@ function pruneExpiredSelections() {
 async function handleTikTokReply(sock, chatId, message) {
     pruneExpiredSelections();
 
-    const body = getMessageText(message);
+    const body = getChoice(message, "tt");
     if (!["1", "2", "3"].includes(body)) {
         return false;
     }
@@ -351,14 +351,6 @@ async function handleTikTokReply(sock, chatId, message) {
                 fileName: "tiktok-audio.mp3"
             }, { quoted: message });
 
-            await sock.sendMessage(chatId, {
-                text: formatTikTokBanner([
-                    "🎵 𝐓𝐢𝐤𝐓𝐨𝐤 𝐀𝐮𝐝𝐢𝐨 (𝐌𝐏𝟑)",
-                    `𝐓𝐢𝐭𝐥𝐞 : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐀𝐮𝐝𝐢𝐨"}`,
-                    "𝐁𝐲    : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
-                ])
-            }, { quoted: message });
-
             return true;
         }
 
@@ -401,34 +393,26 @@ async function tiktokCommand(sock, chatId, message) {
             setTimeout(() => processedMessages.delete(msgId), 5 * 60 * 1000);
         }
 
-        const text = getMessageText(message);
-        const trimmed = text.trim();
-
-        // If user sends 1, 2, or 3, check active TikTok menu selections first
-        if (["1", "2", "3"].includes(trimmed)) {
+        // Tapped option or typed 1/2/3 for an active TikTok menu
+        if (["1", "2", "3"].includes(getChoice(message, "tt"))) {
             const handled = await handleTikTokReply(sock, chatId, message);
             if (handled) return;
         }
 
-        const url = trimmed.split(/\s+/).slice(1).join(" ").trim();
+        // ".tt <link>" and replying ".tt" to a link both work
+        const url = extractUrl(message, /tiktok\.com/i);
 
         if (!url) {
             return await sock.sendMessage(chatId, {
                 text: formatTikTokBanner([
                     "𝐏𝐥𝐞𝐚𝐬𝐞 𝐩𝐫𝐨𝐯𝐢𝐝𝐞 𝐚 𝐓𝐢𝐤𝐓𝐨𝐤 𝐥𝐢𝐧𝐤.",
-                    "𝐄𝐱𝐚𝐦𝐩𝐥𝐞: .𝐭𝐭 𝐡𝐭𝐭𝐩𝐬://𝐯𝐦.𝐭𝐢𝐤𝐭𝐨𝐤.𝐜𝐨𝐦/..."
+                    "𝐄𝐱𝐚𝐦𝐩𝐥𝐞: .𝐭𝐭 <𝐥𝐢𝐧𝐤>",
+                    "𝐎𝐫 𝐫𝐞𝐩𝐥𝐲 .𝐭𝐭 𝐭𝐨 𝐚 𝐥𝐢𝐧𝐤."
                 ])
             }, { quoted: message });
         }
 
-        const tiktokPatterns = [
-            /^https?:\/\/(?:www\.)?tiktok\.com\//i,
-            /^https?:\/\/(?:vm\.)?tiktok\.com\//i,
-            /^https?:\/\/(?:vt\.)?tiktok\.com\//i,
-            /^https?:\/\/(?:m\.)?tiktok\.com\//i
-        ];
-
-        if (!tiktokPatterns.some((pattern) => pattern.test(url))) {
+        if (!/^https?:\/\/(?:[a-z0-9-]+\.)?tiktok\.com\//i.test(url)) {
             return await sock.sendMessage(chatId, {
                 text: formatTikTokBanner([
                     "❌ 𝐓𝐡𝐚𝐭 𝐢𝐬 𝐧𝐨𝐭 𝐚 𝐯𝐚𝐥𝐢𝐝 𝐓𝐢𝐤𝐓𝐨𝐤 𝐥𝐢𝐧𝐤.",
@@ -453,35 +437,19 @@ async function tiktokCommand(sock, chatId, message) {
             }, { quoted: message });
         }
 
-        const menuText = formatTikTokBanner([
-            "🎬 𝐓𝐢𝐤𝐓𝐨𝐤 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐌𝐞𝐧𝐮",
-            `𝐓𝐢𝐭𝐥𝐞 : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
-            "𝟏. 𝐕𝐢𝐝𝐞𝐨 𝐦𝐩𝟒",
-            "𝟐. 𝐀𝐮𝐝𝐢𝐨 𝐦𝐩𝟑",
-            "𝟑. 𝐌𝐩𝟒 𝐟𝐢𝐥𝐞/𝐝𝐨𝐜",
-            "𝐑𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝟏, 𝟐, 𝐨𝐫 𝟑 𝐭𝐨 𝐬𝐞𝐥𝐞𝐜𝐭 (𝟑 𝐦𝐢𝐧𝐬)"
-        ]);
-
-        let sentMenu = null;
-        if (mediaInfo.coverUrl) {
-            try {
-                const coverBuffer = await downloadBuffer(mediaInfo.coverUrl, 20000, 10 * 1024 * 1024);
-                if (Buffer.isBuffer(coverBuffer) && coverBuffer.length > 512) {
-                    sentMenu = await sock.sendMessage(chatId, {
-                        image: coverBuffer,
-                        caption: menuText
-                    }, { quoted: message });
-                }
-            } catch (coverErr) {
-                console.error(`[TIKTOK] Cover preview download failed: ${coverErr.message}`);
-            }
-        }
-
-        if (!sentMenu) {
-            sentMenu = await sock.sendMessage(chatId, {
-                text: menuText
-            }, { quoted: message });
-        }
+        const sentMenu = await sendOptionMenu(sock, chatId, {
+            text: [
+                "🎬 TikTok Download",
+                `Title : ${mediaInfo.title || "TikTok Video"}`,
+                "Tap an option below:"
+            ].join("\n"),
+            options: [
+                { id: "tt:1", title: "🎬 Video MP4" },
+                { id: "tt:2", title: "🎵 Audio MP3" },
+                { id: "tt:3", title: "📁 MP4 Document" }
+            ],
+            quoted: message
+        });
 
         const senderId = getSenderId(message);
         const key = getSelectionKey(chatId, senderId);

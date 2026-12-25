@@ -8,6 +8,7 @@
  * ============================================================================ */
 
 const axios = require('axios');
+const { getCommandArg } = require('../lib/downloadOptions');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -118,9 +119,7 @@ async function spotifyCommand(sock, chatId, message) {
     try {
         if (!sock || !chatId || !message?.key) return;
 
-        const rawText = extractMessageText(message);
-        const used = rawText ? rawText.split(/\s+/)[0] : '.spotify';
-        const query = rawText.slice(used.length).trim();
+        const query = getCommandArg(message);
 
         if (!query) {
             await sock.sendMessage(
@@ -184,51 +183,9 @@ async function spotifyCommand(sock, chatId, message) {
         const duration = r.duration || 'N/A';
         const trackUrl = r.url || 'N/A';
 
-        const infoBanner = formatSpotifyBanner([
-            '🎵 𝐒𝐩𝐨𝐭𝐢𝐟𝐲 𝐓𝐫𝐚𝐜𝐤',
-            `𝐓𝐢𝐭𝐥𝐞    : ${title}`,
-            `𝐀𝐫𝐭𝐢𝐬𝐭  : ${artist}`,
-            `𝐃𝐮𝐫𝐚𝐭𝐢𝐨𝐧 : ${duration}`,
-            `𝐋𝐢𝐧𝐤    : ${trackUrl}`
-        ], '🎵 𝐒𝐏𝐎𝐓𝐈𝐅𝐘 𝐏𝐋𝐀𝐘𝐄𝐑');
-
-        const thumbUrl = typeof r.thumbnails === 'string' && r.thumbnails.trim()
-            ? r.thumbnails.trim()
-            : (Array.isArray(r.thumbnails) && r.thumbnails[0] ? String(r.thumbnails[0]).trim() : '');
-
-        if (thumbUrl) {
-            try {
-                await sock.sendMessage(
-                    chatId,
-                    {
-                        image: { url: thumbUrl },
-                        caption: infoBanner
-                    },
-                    { quoted: message }
-                );
-            } catch (thumbErr) {
-                console.warn('[SPOTIFY] thumbnail send failed, falling back to text:', thumbErr?.message || thumbErr);
-                await sock.sendMessage(chatId, { text: infoBanner }, { quoted: message });
-            }
-        } else {
-            await sock.sendMessage(chatId, { text: infoBanner }, { quoted: message });
-        }
-
         const voiceNote = await prepareVoiceNoteAudio(audioBuffer, contentType);
         const safeName = sanitizeFileName(title, 'spotify_track');
 
-        await sock.sendMessage(
-            chatId,
-            {
-                text: formatSpotifyBanner([
-                    '✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞',
-                    `𝐓𝐢𝐭𝐥𝐞   : ${title}`,
-                    `𝐀𝐫𝐭𝐢𝐬𝐭 : ${artist}`,
-                    '🎙️ 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐚𝐬 𝐯𝐨𝐢𝐜𝐞 𝐧𝐨𝐭𝐞...'
-                ], '✅ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄')
-            },
-            { quoted: message }
-        );
 
         await sock.sendMessage(
             chatId,

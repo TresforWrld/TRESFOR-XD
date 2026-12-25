@@ -9,6 +9,7 @@
  * ============================================================================ */
 
 const yts = require('yt-search');
+const { getCommandArg } = require('../lib/downloadOptions');
 const axios = require('axios');
 const { execFile } = require('child_process');
 const fs = require('fs');
@@ -438,8 +439,8 @@ async function playCommand(sock, chatId, message) {
         if (!sock || !chatId || !message?.key) return;
 
         // --- Step 1: Parse Search Query ---
-        const text = extractMessageText(message);
-        const searchQuery = text.split(/\s+/).slice(1).join(' ').trim();
+        // ".play <title>" and replying ".play" to a title/link both work
+        const searchQuery = getCommandArg(message);
 
         if (!searchQuery) {
             await sock.sendMessage(chatId, {
@@ -467,10 +468,7 @@ async function playCommand(sock, chatId, message) {
         const video = videos[0];
         const videoTitle = sanitizeFileName(video.title || searchQuery, searchQuery);
 
-        // --- Step 3: Send Large Queued Song Card ---
-        await sock.sendMessage(chatId, {
-            text: formatQueuedSongCard(video, videoTitle)
-        }, { quoted: message });
+        // Media only: no queued/complete cards around the audio.
 
         // --- Step 4: Fetch, Download & Prepare Playable MP3 Audio (with Backup Fallback) ---
         let track;
@@ -485,17 +483,6 @@ async function playCommand(sock, chatId, message) {
         const { buf: rawAudioBuffer, contentType, title, provider } = track;
         const playable = await preparePlayableAudio(rawAudioBuffer, contentType, title);
 
-        // --- Step 5: Send Final Download Complete Message, Then Playable MP3 Audio Right Below It ---
-        await sock.sendMessage(chatId, {
-            text: formatPlayBanner([
-                '✅ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐂𝐨𝐦𝐩𝐥𝐞𝐭𝐞 🎶',
-                `🎼 𝐓𝐢𝐭𝐥𝐞   : ${title}`,
-                `🔌 𝐒𝐨𝐮𝐫𝐜𝐞 : ${provider}`,
-                '🎧 𝐒𝐞𝐧𝐝𝐢𝐧𝐠 𝐩𝐥𝐚𝐲𝐚𝐛𝐥𝐞 𝐌𝐏𝟑 𝐚𝐮𝐝𝐢𝐨 𝐛𝐞𝐥𝐨𝐰... 🎵',
-                '𝐅𝐨𝐫𝐦𝐚𝐭 𝐂𝐡𝐨𝐢𝐜𝐞 : 𝐔𝐬𝐞 *.𝐬𝐨𝐧𝐠* 𝐢𝐟 𝐲𝐨𝐮 𝐰𝐚𝐧𝐭 𝐭𝐨 𝐩𝐢𝐜𝐤 𝐚 𝐟𝐨𝐫𝐦𝐚𝐭.',
-                `𝐁𝐲      : ${botName}`
-            ], '✅ 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃 𝐂𝐎𝐌𝐏𝐋𝐄𝐓𝐄')
-        }, { quoted: message });
 
         await sock.sendMessage(chatId, {
             audio: playable.audio,

@@ -9,6 +9,7 @@
  * ============================================================================ */
 
 const axios = require("axios");
+const { extractUrl } = require("../lib/downloadOptions");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
@@ -339,20 +340,8 @@ async function downloadVideoToBuffer(videoUrl) {
 }
 
 function extractFacebookUrlFromMessage(message) {
-    const m = message?.message || {};
-    const text =
-        m.conversation ||
-        m.extendedTextMessage?.text ||
-        m.imageMessage?.caption ||
-        m.videoMessage?.caption ||
-        "";
-
-    const args = String(text).trim().split(/\s+/).filter(Boolean);
-    const candidate = (args[1] || "").trim();
-    if (candidate) return candidate;
-
-    const urlMatch = String(text).match(/https?:\/\/(?:www\.|m\.|web\.|mbasic\.)?(?:facebook\.com|fb\.watch)\/\S+/i);
-    return urlMatch ? urlMatch[0].trim() : "";
+    // ".fb <link>" and replying ".fb" to a link both work
+    return extractUrl(message, /(?:facebook\.com|fb\.watch)/i);
 }
 
 async function safeSendMessage(sock, chatId, content, options) {
@@ -405,17 +394,7 @@ async function facebookCommand(sock, chatId, message) {
             return;
         }
 
-        await safeSendMessage(
-            sock,
-            chatId,
-            {
-                text: formatFacebookBanner([
-                    "⏳ 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐢𝐧𝐠...",
-                    "𝐅𝐞𝐭𝐜𝐡𝐢𝐧𝐠 𝐲𝐨𝐮𝐫 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐯𝐢𝐝𝐞𝐨, 𝐩𝐥𝐞𝐚𝐬𝐞 𝐰𝐚𝐢𝐭."
-                ], "📥 𝐅𝐀𝐂𝐄𝐁𝐎𝐎𝐊 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑")
-            },
-            { quoted: message }
-        );
+        try { await sock.sendMessage(chatId, { react: { text: '⏳', key: message.key } }); } catch (_) {}
 
         const mediaOutcome = await requestFacebookMedia(facebookUrl);
         let videoBuffer = mediaOutcome.directBuffer;
@@ -442,10 +421,7 @@ async function facebookCommand(sock, chatId, message) {
                 video: videoBuffer,
                 mimetype: "video/mp4",
                 fileName: "TRESFOR-XD_Facebook_Video.mp4",
-                caption: formatFacebookBanner([
-                    "📥 𝐅𝐚𝐜𝐞𝐛𝐨𝐨𝐤 𝐕𝐢𝐝𝐞𝐨",
-                    `𝐁𝐲 : ${botName}`
-                ], "📥 𝐅𝐀𝐂𝐄𝐁𝐎𝐎𝐊 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐄𝐑")
+                caption: '📥 Facebook Video'
             },
             { quoted: message }
         );
