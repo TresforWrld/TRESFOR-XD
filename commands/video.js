@@ -33,8 +33,8 @@ const { execFile } = require('child_process');
 const settings = require('../settings');
 const { formatCard, formatError } = require('../lib/uiFormat');
 
-const MAX_DOWNLOAD_BYTES = 80 * 1024 * 1024; // refuse anything bigger
-const MAX_VIDEO_BYTES = 60 * 1024 * 1024;    // bigger than this is sent as a document
+const MAX_DOWNLOAD_BYTES = 40 * 1024 * 1024; // 360p default: ~15MB typical // refuse anything bigger
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;    // bigger than this is sent as a document
 const MIN_VALID_BYTES = 10 * 1024;           // smaller than this is an error page, not a video
 const MAX_MINUTES = 20;
 
@@ -235,7 +235,7 @@ function extractAioVideoUrl(payload) {
             const items = list.filter((i) => i && /^https?:\/\//i.test(String(i.url || i.downloadUrl || '')));
             // Muxed avc1 (video+audio) only; adaptive video-only has no sound.
             const muxed = items.filter((i) => i.audioQuality && Number(i.height) > 0 && /avc1/i.test(String(i.mimeType || '')));
-            muxed.sort((a, b) => Math.abs((Number(a.height)||0)-480) - Math.abs((Number(b.height)||0)-480));
+            muxed.sort((a, b) => Math.abs((Number(a.height)||0)-360) - Math.abs((Number(b.height)||0)-360));
             if (muxed[0]) return String(muxed[0].url || muxed[0].downloadUrl).trim();
         }
     }
@@ -499,7 +499,7 @@ async function providerCobalt(youtubeUrl, signal) {
 
     const res = await axios.post(
         COBALT_API_URL,
-        { url: youtubeUrl, videoQuality: '720' },
+        { url: youtubeUrl, videoQuality: '360' },
         { timeout: 10000, signal, headers }
     );
 
@@ -548,17 +548,17 @@ async function providerEmmyMux(youtubeUrl, signal) {
         headers: { 'Accept': 'application/json', 'User-Agent': UA }
     });
     const medias = res?.data?.result?.medias || res?.data?.medias || [];
-    const vids = medias.filter((m) => m?.url && Number(m.height) > 0 && Number(m.height) <= 720
+    const vids = medias.filter((m) => m?.url && Number(m.height) > 0 && Number(m.height) <= 480
         && /avc1/i.test(String(m.mimeType || '')) && !/vp9|vp09|av01|opus/i.test(String(m.mimeType || ''))
-        && Number(m.contentLength || 0) < 55 * 1024 * 1024);
-    vids.sort((a, b) => (Number(b.height) <= 480 ? Number(b.height) : 480 - (Number(b.height) - 480)) - (Number(a.height) <= 480 ? Number(a.height) : 480 - (Number(a.height) - 480))); // prefer largest <=480p: fast + WhatsApp-friendly
+        && Number(m.contentLength || 0) < 25 * 1024 * 1024);
+    vids.sort((a, b) => Math.abs(Number(a.height)-360) - Math.abs(Number(b.height)-360)); // 360p: radical speed
     const auds = medias.filter((m) => m?.url && m.audioQuality && /mp4a/i.test(String(m.mimeType || ''))
         && !/opus/i.test(String(m.mimeType || '')));
-    auds.sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0));
+    auds.sort((a, b) => Number(a.bitrate || 0) - Number(b.bitrate || 0)); // lowest m4a: smaller = faster
     if (!vids[0] || !auds[0]) throw new Error('Emmy: no avc1+m4a pair');
     const [vBuf, aBuf] = await Promise.all([
-        downloadBuffer(vids[0].url, null, signal, 70000),
-        downloadBuffer(auds[0].url, null, signal, 70000)
+        downloadBuffer(vids[0].url, null, signal, 45000),
+        downloadBuffer(auds[0].url, null, signal, 45000)
     ]);
     const tmpDir = path.join(os.tmpdir(), 'tresfor_video');
     fs.mkdirSync(tmpDir, { recursive: true });
@@ -715,19 +715,20 @@ function makePublicProvider(endpointBuilder) {
 // before the next even started — that was the multi-minute .video delay.
 const PROVIDER_GROUPS = [
     [
-        { name: 'adeel', run: async (u, signal) => { const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl: u, title: '', timeout: 12000, signal }); return { url: r.downloadUrl }; } },
-        { name: 'yt-dlp', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 60, timeout: 70000, ladders: [null], signal }); return { buffer: r.buffer }; } },
-        { name: 'emmy-mux', run: providerEmmyMux }
+        { name: 'ytdl-neww', run: async (u, signal) => { const r = await require('../lib/ytSources').newwVideo({ youtubeUrl: u, title: '', timeout: 20000, signal }); return { url: r.downloadUrl }; } },
+        { name: 'emmy-mux', run: providerEmmyMux },
+        { name: 'adeel', run: async (u, signal) => { const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl: u, title: '', timeout: 10000, signal }); return { url: r.downloadUrl }; } },
+        { name: 'yt-dlp', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 25, timeout: 45000, ladders: [null], format: '18', signal }); return { buffer: r.buffer }; } }
     ],
     [
-        { name: 'yt-dlp-tv', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 60, timeout: 50000, ladders: ['tv,web_safari'], signal }); return { buffer: r.buffer }; } },
+        { name: 'yt-dlp-tv', run: async (u, signal) => { const r = await require('../lib/mediaKit').ytdlpDownload(u, { audio: false, maxMb: 25, timeout: 45000, ladders: ['tv,web_safari'], signal }); return { buffer: r.buffer }; } },
         { name: 'cobalt', run: providerCobalt },
         { name: 'knightbot', run: providerKnightBot },
         { name: 'siputzx', run: makePublicProvider((u) => `https://api.siputzx.my.id/api/d/ytmp4?url=${u}`) },
         { name: 'vreden', run: makePublicProvider((u) => `https://api.vreden.my.id/api/ytmp4?url=${u}`) }
     ]
 ];
-const GROUP_BUDGET_MS = [80000, 60000];
+const GROUP_BUDGET_MS = [65000, 55000];
 
 async function fetchVideoBuffer(youtubeUrl, progress = null) {
     const failures = [];
@@ -742,7 +743,7 @@ async function fetchVideoBuffer(youtubeUrl, progress = null) {
                 const pt = Date.now();
                 try {
                     const result = await provider.run(youtubeUrl, ctrl.signal);
-                    const buffer = result.buffer || await downloadBuffer(result.url, null, ctrl.signal, 60000);
+                    const buffer = result.buffer || await downloadBuffer(result.url, null, ctrl.signal, 45000);
                     const probe = probeCodecs(buffer);
                     console.log(`[VIDEO] source=${provider.name} probe video=${probe.video} audio=${probe.audio} ms=${Date.now() - pt} bytes=${buffer.length}`);
                     if (!probe.playable) {
@@ -840,21 +841,29 @@ function fetchDeduped(targetUrl, progress) {
 async function videoCommand(sock, chatId, message) {
     const t0 = Date.now();
     let replied = false;
+    // Inner command sends the video itself whenever it finishes — even after
+    // the watchdog card — so the user never has to re-send the command.
     const work = videoCommandInner(sock, chatId, message, t0).then(() => { replied = true; });
-    // Watchdog: never leave the user hanging in silence. The download keeps
-    // running in the background and lands in cache, so a repeat of the same
-    // command then sends instantly.
-    const watchdog = new Promise((resolve) => setTimeout(resolve, 160000));
-    const done = await Promise.race([work.then(() => true), watchdog.then(() => false)]);
-    if (!done && !replied) {
-        console.warn(`[VIDEO] watchdog fired ms=${Date.now() - t0}`);
+    const progressTimer = setTimeout(async () => {
+        if (replied) return;
+        console.log(`[VIDEO] progress update ms=${Date.now() - t0}`);
         try {
-            await sock.sendMessage(chatId, { react: { text: '❌', key: message.key } });
             await sock.sendMessage(chatId, {
-                text: formatError('⏱️ 𝐕𝐈𝐃𝐄𝐎 𝐓𝐀𝐊𝐈𝐍𝐆 𝐋𝐎𝐍𝐆', 'Download servers are slow right now. Send the same *.video* command again in a moment — it will send instantly once ready.')
+                text: formatError('⏳ 𝐒𝐓𝐈𝐋𝐋 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃𝐈𝐍𝐆', 'Servers are slow — still working on your video. It will be sent here automatically, no need to send the command again.')
             }, { quoted: message });
         } catch (_) {}
-        work.catch(() => {});
+    }, 45000);
+    const watchdog = new Promise((resolve) => setTimeout(resolve, 160000));
+    const done = await Promise.race([work.then(() => true), watchdog.then(() => false)]);
+    clearTimeout(progressTimer);
+    if (!done && !replied) {
+        console.warn(`[VIDEO] watchdog fired ms=${Date.now() - t0} (auto-send pending)`);
+        try {
+            await sock.sendMessage(chatId, {
+                text: formatError('⏱️ 𝐕𝐈𝐃𝐄𝐎 𝐓𝐀𝐊𝐈𝐍𝐆 𝐋𝐎𝐍𝐆', 'Download servers are slow right now. Your video will be sent here automatically once ready — no need to send the command again.')
+            }, { quoted: message });
+        } catch (_) {}
+        work.then(() => console.log(`[VIDEO] auto-sent after watchdog total ms=${Date.now() - t0}`)).catch(() => {});
     }
 }
 

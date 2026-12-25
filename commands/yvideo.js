@@ -75,6 +75,10 @@ function extractVideoLink(data, depth = 0) {
 
 async function fetchYouTubeVideoUrl(youtubeUrl, title) {
     try {
+        const r = await require('../lib/ytSources').newwVideo({ youtubeUrl, title });
+        if (r?.downloadUrl) return { downloadUrl: r.downloadUrl, resolvedTitle: r.title || title };
+    } catch (_) {}
+    try {
         const r = await require('../lib/ytSources').adeelVideo({ youtubeUrl, title });
         if (r?.downloadUrl) return { downloadUrl: r.downloadUrl, resolvedTitle: r.title || title };
     } catch (_) {}
@@ -85,11 +89,11 @@ async function fetchYouTubeVideoUrl(youtubeUrl, title) {
     const candidates = [
         {
             url: `${EMMY_API_BASE}/savetube`,
-            params: { url: youtubeUrl, type: 'mp4', format: 'mp4', quality: '720' }
+            params: { url: youtubeUrl, type: 'mp4', format: 'mp4', quality: '360' }
         },
         {
             url: `${EMMY_API_BASE}/ytshortdown`,
-            params: { url: youtubeUrl, type: 'mp4', format: 'mp4', quality: '720' }
+            params: { url: youtubeUrl, type: 'mp4', format: 'mp4', quality: '360' }
         },
         {
             url: `${EMMY_API_BASE}/clipto`,
