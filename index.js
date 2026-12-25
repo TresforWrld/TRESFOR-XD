@@ -14,6 +14,47 @@
  *   "Link with phone number instead" -> enter the code.
  * ============================================================================ */
 
+// --- Render / cloud hosting -------------------------------------------------
+// ffmpeg-static ships a binary for hosts without apt/system ffmpeg (Render).
+// Prepending its folder to PATH makes every spawn('ffmpeg') / fluent-ffmpeg
+// call find it. Harmless on panels that already have ffmpeg.
+try {
+    const ffmpegStaticPath = require('ffmpeg-static');
+    if (ffmpegStaticPath) {
+        const sep = process.platform === 'win32' ? ';' : ':';
+        process.env.PATH = require('path').dirname(ffmpegStaticPath) + sep + (process.env.PATH || '');
+    }
+} catch (_) { /* system ffmpeg will be used instead */ }
+
+// HTTP keep-alive / health server. Render (and similar hosts) require the
+// service to bind process.env.PORT, and health-check GET /. Started in the
+// parent process so the port stays open while the bot child restarts.
+if (process.env.PORT && !process.env.BOT_CHILD) {
+    const http = require('http');
+    const fsHealth = require('fs');
+    const server = http.createServer((req, res) => {
+        const hasSession = Boolean(process.env.SESSION_ID) || fsHealth.existsSync('./session/creds.json');
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        if (hasSession) {
+            res.end('TRESFOR-XD is running.\nSend .menu to the bot on WhatsApp.\n');
+        } else {
+            res.end(
+                'TRESFOR-XD is deployed but not linked yet.\n\n' +
+                '1. Get your SESSION_ID at https://tresfor-xd-link.onrender.com\n' +
+                '2. In Render: your service -> Environment -> add SESSION_ID with that value.\n' +
+                '3. Save and redeploy. The bot will connect automatically.\n'
+            );
+        }
+    });
+    server.on('error', (e) => console.warn('[HTTP] Health server error:', e?.message || e));
+    server.listen(Number(process.env.PORT), () => {
+        console.log(`[HTTP] Health server listening on port ${process.env.PORT}`);
+        if (!process.env.SESSION_ID && !fsHealth.existsSync('./session/creds.json')) {
+            console.log('[SESSION] No SESSION_ID set. Get one at https://tresfor-xd-link.onrender.com then add it in Render -> Environment -> SESSION_ID and redeploy.');
+        }
+    });
+}
+
 // Must stay first: the parent process only supervises and restarts the bot.
 if (require('./lib/launcher')()) return;
 
@@ -552,6 +593,14 @@ async function startXeonBotInc() {
             console.log(chalk.yellow('[PAIRING] Clearing unfinished pairing data, starting fresh...'));
             try { fs.rmSync('./session', { recursive: true, force: true }); } catch (_) {}
             ({ state, saveCreds } = await useMultiFileAuthState('./session'));
+        }
+        // On Render there is no console to pair from, and settings.js may hold
+        // someone else's number. Without a SESSION_ID, stay alive (health page
+        // explains the steps) instead of pairing the wrong number or crashing.
+        if (!isLinked && process.env.RENDER && !process.env.SESSION_ID) {
+            RAW_INDEX_CONSOLE.log('[SESSION] No SESSION_ID set on Render. Get one at https://tresfor-xd-link.onrender.com, add it in Render -> Environment -> SESSION_ID, then redeploy. Waiting...');
+            await new Promise(() => {}); // keep child alive; parent serves health page
+            return;
         }
         const shouldPairByPhone = !isLinked && !useQrMode;
         const msgRetryCounterCache = new NodeCache({ stdTTL: 300, checkperiod: 120 });

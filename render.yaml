@@ -1,0 +1,23 @@
+# TRESFOR-XD on Render — no panel needed.
+# 1. Get a SESSION_ID at https://tresfor-xd-link.onrender.com
+# 2. Deploy: https://render.com/deploy?repo=https://github.com/TresforWrld/TRESFOR-XD
+# 3. Paste SESSION_ID when Render asks, then deploy.
+# Free plan notes: service sleeps after ~15 min without HTTP traffic
+# (first message after sleep is delayed while it wakes), disk is ephemeral
+# (session is restored from SESSION_ID on every start), 512 MB RAM.
+services:
+  - type: web
+    name: tresfor-xd
+    runtime: node
+    plan: free
+    buildCommand: npm install --legacy-peer-deps
+    startCommand: node --max-old-space-size=384 index.js
+    healthCheckPath: /
+    envVars:
+      - key: SESSION_ID
+        sync: false
+      - key: NODE_VERSION
+        value: "20"
+      # Free tier has 512 MB RAM: keep concurrent mini bots low.
+      - key: MINI_BOT_MAX
+        value: "3"

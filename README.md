@@ -95,7 +95,19 @@
 <a href="https://github.com/TresforWrld/TRESFOR-XD/fork"><img src="https://img.shields.io/badge/Fork_the_repo-181717?style=for-the-badge&logo=github&logoColor=white" alt="Fork the repo" /></a>
 </p>
 
-TRESFOR-XD is deployed on **Katabump**. No commands to type on your own computer.
+### Deploy on Render (no panel needed)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/TresforWrld/TRESFOR-XD)
+
+1. Get your **SESSION_ID** from the linking site: https://tresfor-xd-link.onrender.com
+2. Tap **Deploy to Render** above and sign in / create a free Render account.
+3. Paste your `SESSION_ID` when Render asks for it, then deploy.
+4. When the service is live, send `.menu` to your bot on WhatsApp 🎉
+5. To update later: Render dashboard → your service → **Manual Deploy → Deploy latest commit** (or enable auto-deploy).
+
+> **Free plan limits, honestly:** the service sleeps after ~15 minutes with no HTTP traffic, so the first command after sleep can take ~30–60 seconds while it wakes (a free uptime pinger hitting your Render URL every 10 minutes reduces this). Disk is ephemeral — your session is restored from `SESSION_ID` on every start, so keep that value safe and never share it. RAM is 512 MB, so mini bots are capped at 3 by default (`MINI_BOT_MAX`).
+
+TRESFOR-XD can also be deployed on **Katabump**. No commands to type on your own computer.
 
 | Step | What to do |
 |:---:|---|
