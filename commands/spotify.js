@@ -8,7 +8,7 @@
  * ============================================================================ */
 
 const axios = require('axios');
-const { getCommandArg } = require('../lib/downloadOptions');
+const { getCommandArg, sendOptionMenu, getChoice } = require('../lib/downloadOptions');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -16,6 +16,10 @@ const crypto = require('crypto');
 const settings = require('../settings');
 
 const REQUEST_TIMEOUT_MS = 30000;
+const spotifyPending = new Map();
+function spotifyKey(chatId, message) {
+    return `${chatId}:${message?.key?.participant || message?.key?.remoteJid || ''}`;
+}
 const DOWNLOAD_TIMEOUT_MS = 45000;
 
 function getBrandTitle() {
@@ -135,89 +139,47 @@ async function spotifyCommand(sock, chatId, message) {
             return;
         }
 
-        const apiUrl = `https://okatsu-rolezapiiz.vercel.app/search/spotify?q=${encodeURIComponent(query)}`;
-        const { data } = await axios.get(apiUrl, {
+        // Spotify's old free API is dead; search iTunes for the real
+        // track + cover, then deliver audio through the music engine.
+        const { data } = await axios.get('https://itunes.apple.com/search', {
+            params: { term: query, media: 'music', entity: 'song', limit: 1 },
             timeout: REQUEST_TIMEOUT_MS,
             headers: { 'user-agent': 'Mozilla/5.0' }
         });
-
-        const rawResult = data?.result;
-        const r = Array.isArray(rawResult) ? rawResult[0] : rawResult;
-        if (!data?.status || !r || typeof r !== 'object') {
-            throw new Error(`Invalid API response: ${JSON.stringify(data)?.slice(0, 200)}`);
-        }
-
-        const audioUrl = String(r.audio || r.url || r.download || '').trim();
-        if (!audioUrl || !audioUrl.startsWith('http')) {
-            await sock.sendMessage(
-                chatId,
-                {
-                    text: formatSpotifyBanner([
-                        '❌ 𝐍𝐨 𝐀𝐮𝐝𝐢𝐨 𝐅𝐨𝐮𝐧𝐝',
-                        `𝐐𝐮𝐞𝐫𝐲 : ${query}`,
-                        '𝐍𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝𝐚𝐛𝐥𝐞 𝐚𝐮𝐝𝐢𝐨 𝐟𝐨𝐮𝐧𝐝 𝐟𝐨𝐫 𝐭𝐡𝐢𝐬 𝐪𝐮𝐞𝐫𝐲.'
-                    ], '⚠️ 𝐒𝐏𝐎𝐓𝐈𝐅𝐘 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃')
-                },
-                { quoted: message }
-            );
+        const r = data?.results?.[0];
+        if (!r) {
+            await sock.sendMessage(chatId, {
+                text: formatSpotifyBanner([
+                    '❌ 𝐍𝐨 𝐓𝐫𝐚𝐜𝐤 𝐅𝐨𝐮𝐧𝐝',
+                    `𝐐𝐮𝐞𝐫𝐲 : ${query}`,
+                    '𝐓𝐫𝐲 𝐭𝐡𝐞 𝐞𝐱𝐚𝐜𝐭 𝐬𝐨𝐧𝐠 + 𝐚𝐫𝐭𝐢𝐬𝐭.'
+                ], '⚠️ 𝐒𝐏𝐎𝐓𝐈𝐅𝐘 𝐍𝐎𝐓 𝐅𝐎𝐔𝐍𝐃')
+            }, { quoted: message });
             return;
         }
+        const title = r.trackName || query;
+        const artist = r.artistName || 'Unknown Artist';
+        const coverUrl = String(r.artworkUrl100 || '').replace('100x100', '600x600');
 
-        const audioRes = await axios.get(audioUrl, {
-            responseType: 'arraybuffer',
-            timeout: DOWNLOAD_TIMEOUT_MS,
-            headers: {
-                'user-agent': 'Mozilla/5.0',
-                'referer': 'https://open.spotify.com/'
-            }
-        });
-
-        const audioBuffer = Buffer.from(audioRes.data);
-        const contentType = String(audioRes.headers['content-type'] || '').toLowerCase();
-        if (!audioBuffer.length || contentType.includes('text/html')) {
-            throw new Error(`Audio download returned invalid content-type: ${contentType || 'unknown'}`);
-        }
-
-        const title = r.title || r.name || 'Unknown Title';
-        const artist = r.artist || 'Unknown Artist';
-        const duration = r.duration || 'N/A';
-        const trackUrl = r.url || 'N/A';
-
-        const thumbUrl = typeof r.thumbnails === 'string' && r.thumbnails.trim()
-            ? r.thumbnails.trim()
-            : (Array.isArray(r.thumbnails) && r.thumbnails[0] ? String(r.thumbnails[0]).trim() : '');
-        if (thumbUrl) {
+        spotifyPending.set(spotifyKey(chatId, message), { title, artist });
+        let cover = null;
+        if (coverUrl) {
             try {
-                await sock.sendMessage(chatId, {
-                    image: { url: thumbUrl },
-                    caption: `🎵 ${title} — ${artist}`
-                }, { quoted: message });
+                const img = await axios.get(coverUrl, { responseType: 'arraybuffer', timeout: 10000 });
+                if (Buffer.from(img.data).length > 512) cover = Buffer.from(img.data);
             } catch (_) {}
         }
-
-        const voiceNote = await prepareVoiceNoteAudio(audioBuffer, contentType);
-        const safeName = sanitizeFileName(title, 'spotify_track');
-
-
-        await sock.sendMessage(
-            chatId,
-            {
-                audio: voiceNote.buffer,
-                mimetype: voiceNote.mimetype,
-                ptt: true,
-                fileName: `${safeName}.ogg`,
-                contextInfo: {
-                    forwardingScore: 1,
-                    isForwarded: true,
-                    forwardedNewsletterMessageInfo: {
-                        newsletterJid: '',
-                        newsletterName: botName,
-                        serverMessageId: -1
-                    }
-                }
-            },
-            { quoted: message }
-        );
+        await sendOptionMenu(sock, chatId, {
+            text: `🎵 *${title}* — ${artist}\nChoose how to receive it:`,
+            options: [
+                { id: 'spotify:1', title: '🎵 Audio MP3', description: 'Play in chat' },
+                { id: 'spotify:2', title: '📁 Audio File', description: 'Document download' },
+                { id: 'spotify:3', title: '🎙️ Voice Note', description: 'PTT style' }
+            ],
+            quoted: message,
+            buttonText: 'Choose an option',
+            image: cover || undefined
+        });
     } catch (error) {
         console.error('[SPOTIFY] error:', error?.response?.status || '', error?.message || error);
         try {
@@ -238,4 +200,25 @@ async function spotifyCommand(sock, chatId, message) {
     }
 }
 
+async function handleSpotifyReply(sock, chatId, message) {
+    const choice = getChoice(message, 'spotify');
+    if (!choice) return false;
+    const pending = spotifyPending.get(spotifyKey(chatId, message));
+    if (!pending) return false;
+    spotifyPending.delete(spotifyKey(chatId, message));
+    try {
+        const yts = require('yt-search');
+        const { videos } = await yts(`${pending.title} ${pending.artist} audio`);
+        if (!videos?.length) throw new Error('no audio source found');
+        const play = require('./play');
+        await play.deliverMusicChoice(sock, chatId, message,
+            { video: videos[0], title: sanitizeFileName(`${pending.title} - ${pending.artist}`) }, choice);
+    } catch (err) {
+        console.error('[SPOTIFY] delivery error:', err?.message || err);
+        await sock.sendMessage(chatId, { text: '❌ Could not fetch that track. Try *.song <title>* or try again later.' }, { quoted: message });
+    }
+    return true;
+}
+
 module.exports = spotifyCommand;
+module.exports.handleSpotifyReply = handleSpotifyReply;

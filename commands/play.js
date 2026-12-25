@@ -9,7 +9,7 @@
  * ============================================================================ */
 
 const yts = require('yt-search');
-const { getCommandArg } = require('../lib/downloadOptions');
+const { getCommandArg, sendOptionMenu, getChoice } = require('../lib/downloadOptions');
 const axios = require('axios');
 const { execFile } = require('child_process');
 const fs = require('fs');
@@ -431,6 +431,63 @@ async function preparePlayableAudio(audioBuffer, contentType, safeTitle) {
     };
 }
 
+const musicPending = new Map(); // chatId:sender -> {video, title, flow}
+function musicKey(chatId, message) {
+    return `${chatId}:${message?.key?.participant || message?.key?.remoteJid || ''}`;
+}
+
+async function downloadTrackAudio(video, videoTitle) {
+    try {
+        const found = await fetchAudioWithFallback(video.url, videoTitle);
+        return { ...found, ...(await downloadVerifiedAudioBuffer(found.downloadUrl)) };
+    } catch (err) {
+        console.warn('[PLAY] APIs failed, using yt-dlp:', err?.message || err);
+        const alt = await require('../lib/ytdlp').getAudio(video);
+        return { buf: alt.buffer, contentType: alt.contentType, title: videoTitle, provider: alt.source || 'yt-dlp' };
+    }
+}
+
+async function deliverMusicChoice(sock, chatId, message, pending, choice) {
+    const track = await downloadTrackAudio(pending.video, pending.title);
+    const playable = await preparePlayableAudio(track.buf, track.contentType, track.title || pending.title);
+    if (choice === '2') {
+        await sock.sendMessage(chatId, {
+            document: playable.audio,
+            mimetype: 'audio/mpeg',
+            fileName: playable.fileName
+        }, { quoted: message });
+    } else if (choice === '3') {
+        await sock.sendMessage(chatId, {
+            audio: playable.audio,
+            mimetype: playable.mimetype,
+            ptt: true,
+            fileName: playable.fileName
+        }, { quoted: message });
+    } else {
+        await sock.sendMessage(chatId, {
+            audio: playable.audio,
+            mimetype: playable.mimetype,
+            ptt: false,
+            fileName: playable.fileName
+        }, { quoted: message });
+    }
+}
+
+async function handleMusicReply(sock, chatId, message) {
+    const choice = getChoice(message, 'music');
+    if (!choice) return false;
+    const pending = musicPending.get(musicKey(chatId, message));
+    if (!pending) return false;
+    musicPending.delete(musicKey(chatId, message));
+    try {
+        await deliverMusicChoice(sock, chatId, message, pending, choice);
+    } catch (err) {
+        console.error('[MUSIC] delivery error:', err?.message || err);
+        await sock.sendMessage(chatId, { text: '❌ Could not fetch that audio. Try *.song <title>* or try again later.' }, { quoted: message });
+    }
+    return true;
+}
+
 // --- Main Play Command Handler ---
 async function playCommand(sock, chatId, message) {
     const botName = getBrandTitle();
@@ -471,37 +528,26 @@ async function playCommand(sock, chatId, message) {
         const video = videos[0];
         const videoTitle = sanitizeFileName(video.title || searchQuery, searchQuery);
 
-        // Media only: no queued/complete cards around the audio.
-
-        // --- Step 4: Fetch, Download & Prepare Playable MP3 Audio (with Backup Fallback) ---
-        let track;
-        try {
-            const found = await fetchAudioWithFallback(video.url, videoTitle);
-            track = { ...found, ...(await downloadVerifiedAudioBuffer(found.downloadUrl)) };
-        } catch (err) {
-            console.warn('[PLAY] APIs failed, using yt-dlp:', err?.message || err);
-            const alt = await require('../lib/ytdlp').getAudio(video);
-            track = { buf: alt.buffer, contentType: alt.contentType, title: videoTitle, provider: alt.source || 'yt-dlp' };
-        }
-        const { buf: rawAudioBuffer, contentType, title, provider } = track;
-
+        // Selector like .song: cover photo + tappable format options.
+        musicPending.set(musicKey(chatId, message), { video, title: videoTitle });
+        let cover = null;
         if (video.thumbnail) {
             try {
-                await sock.sendMessage(chatId, {
-                    image: { url: video.thumbnail },
-                    caption: `🎼 ${video.title || title}`
-                }, { quoted: message });
+                const img = await axios.get(video.thumbnail, { responseType: 'arraybuffer', timeout: 10000 });
+                if (Buffer.from(img.data).length > 512) cover = Buffer.from(img.data);
             } catch (_) {}
         }
-        const playable = await preparePlayableAudio(rawAudioBuffer, contentType, title);
-
-
-        await sock.sendMessage(chatId, {
-            audio: playable.audio,
-            mimetype: playable.mimetype,
-            ptt: playable.ptt,
-            fileName: playable.fileName
-        }, { quoted: message });
+        await sendOptionMenu(sock, chatId, {
+            text: `🎼 *${video.title || videoTitle}*\nChoose how to receive it:`,
+            options: [
+                { id: 'music:1', title: '🎵 Audio MP3', description: 'Play in chat' },
+                { id: 'music:2', title: '📁 Audio File', description: 'Document download' },
+                { id: 'music:3', title: '🎙️ Voice Note', description: 'PTT style' }
+            ],
+            quoted: message,
+            buttonText: 'Choose an option',
+            image: cover || undefined
+        });
     } catch (error) {
         console.error('[PLAY] Error in play command:', error?.message || error);
         try {
@@ -519,3 +565,8 @@ async function playCommand(sock, chatId, message) {
 }
 
 module.exports = playCommand;
+module.exports.handleMusicReply = handleMusicReply;
+module.exports.downloadTrackAudio = downloadTrackAudio;
+module.exports.deliverMusicChoice = deliverMusicChoice;
+module.exports.musicPending = musicPending;
+module.exports.musicKey = musicKey;

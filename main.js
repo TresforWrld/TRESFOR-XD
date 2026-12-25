@@ -729,7 +729,8 @@ const {
     gdriveCommand = unavailableCommand('.gdrive'),
     wikiCommand = unavailableCommand('.wiki'),
     synonymCommand = unavailableCommand('.synonym'),
-    gpaCommand = unavailableCommand('.gpa')
+    gpaCommand = unavailableCommand('.gpa'),
+    handleUniversitySelection = async () => false
 } = universityModule;
 
 const {
@@ -756,7 +757,9 @@ const instagramCommand = require('./commands/instagram');
 const facebookCommand = require('./commands/facebook');
 const pinterestCommand = require('./commands/pinterest');
 const spotifyCommand = require('./commands/spotify');
+const { handleSpotifyReply } = require('./commands/spotify');
 const playCommand = require('./commands/play');
+const { handleMusicReply } = require('./commands/play');
 const tiktokCommand = require('./commands/tiktok');
 const { handleTikTokReply } = require('./commands/tiktok');
 const songCommand = require('./commands/song');
@@ -1673,13 +1676,16 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
 
         // Tapped option selections route FIRST, before ban checks,
         // guards, chatbot or any other handler can swallow them.
-        if (/^(?:tt|song):[1-3]$/.test(userMessage)
-            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc))$/.test(userMessage)) {
+        if (/^(?:tt|song|music|spotify):[1-3]$/.test(userMessage)
+            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc)|cite:(?:apa|ieee|both)|arxiv:[1-5]|arxivfmt:(?:pdf|txt)|define:(?:syn|ant|ex))$/.test(userMessage)) {
             console.log('[SELECTION] tap received:', userMessage, 'chat:', chatId);
             try {
                 if (await handleTikTokReply(sock, chatId, message)) return;
                 if (await handleSongReply(sock, chatId, message)) return;
+                if (await handleMusicReply(sock, chatId, message)) return;
+                if (await handleSpotifyReply(sock, chatId, message)) return;
                 if (await handleMenuSelection(sock, chatId, message)) return;
+                if (await handleUniversitySelection(sock, chatId, message)) return;
                 if (await handleDocFormatReply(sock, chatId, message, userMessage)) return;
                 console.warn('[SELECTION] no handler accepted:', userMessage);
             } catch (err) {

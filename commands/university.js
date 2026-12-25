@@ -25,6 +25,91 @@ const { formatError } = require('../lib/uiFormat');
 const { runSelfEditingProgress } = require('../lib/progressReporter');
 const { createZip } = require('../lib/zipLite');
 const { guard } = require('../lib/noLinks');
+const { sendOptionMenu, getChoice } = require('../lib/downloadOptions');
+
+const uniPending = new Map(); // chatId:sender -> {kind, data, expiresAt}
+function uniKey(chatId, message) {
+    return `${chatId}:${message?.key?.participant || message?.key?.remoteJid || ''}`;
+}
+function setUniPending(chatId, message, kind, data) {
+    uniPending.set(uniKey(chatId, message), { kind, data, expiresAt: Date.now() + 10 * 60 * 1000 });
+}
+function getUniPending(chatId, message, kind) {
+    const entry = uniPending.get(uniKey(chatId, message));
+    if (!entry || entry.kind !== kind || entry.expiresAt < Date.now()) return null;
+    return entry.data;
+}
+
+async function handleUniversitySelection(sock, chatId, message) {
+    // .cite style
+    const citeChoice = getChoice(message, 'cite');
+    if (citeChoice) {
+        const top = getUniPending(chatId, message, 'cite');
+        if (!top) return false;
+        const lines = [`*Title* : ${top.title}`, `*Year*  : ${top.year}`];
+        if (citeChoice === 'ieee' || citeChoice === 'both') lines.push('*IEEE*:', formatIeeeFromRecord(top));
+        if (citeChoice === 'apa' || citeChoice === 'both') lines.push('*APA*:', formatApaFromRecord(top));
+        await sock.sendMessage(chatId, { text: box('📚 VERIFIED CITATION', lines) }, { quoted: message });
+        return true;
+    }
+    // .arxiv paper pick -> format selector
+    const arxivChoice = getChoice(message, 'arxiv');
+    if (arxivChoice) {
+        const papers = getUniPending(chatId, message, 'arxiv');
+        const paper = papers?.[Number(arxivChoice) - 1];
+        if (!paper) return false;
+        setUniPending(chatId, message, 'arxivfmt', paper);
+        await sendOptionMenu(sock, chatId, {
+            text: `📄 *${paper.title}* (${paper.year})\nHow do you want it?`,
+            options: [
+                { id: 'arxivfmt:pdf', title: '📕 PDF Paper', description: 'Full paper file' },
+                { id: 'arxivfmt:txt', title: '📝 Plain Text', description: 'Abstract in chat' }
+            ],
+            quoted: message,
+            buttonText: 'Choose format'
+        });
+        return true;
+    }
+    const arxivFmt = getChoice(message, 'arxivfmt');
+    if (arxivFmt) {
+        const paper = getUniPending(chatId, message, 'arxivfmt');
+        if (!paper) return false;
+        if (arxivFmt === 'txt') {
+            await sock.sendMessage(chatId, {
+                text: box('🔬 ARXIV PAPER', [
+                    `*Title* : ${paper.title}`,
+                    `*Year*  : ${paper.year}`,
+                    `*Authors* : ${(paper.authors || []).join(', ') || 'Unknown'}`,
+                    '',
+                    paper.abstract || 'No abstract available.'
+                ])
+            }, { quoted: message });
+            return true;
+        }
+        const file = await downloadRecordPdf(paper);
+        if (file) {
+            await sendDocument(sock, chatId, message, file.buffer, file.fileName, `📄 ${paper.title} (${paper.year})`);
+        } else {
+            await sock.sendMessage(chatId, { text: 'ℹ️ Could not download that PDF right now. Please try again.' }, { quoted: message });
+        }
+        return true;
+    }
+    // .define follow-ups
+    const defineChoice = getChoice(message, 'define');
+    if (defineChoice) {
+        const word = getUniPending(chatId, message, 'define');
+        if (!word) return false;
+        if (defineChoice === 'syn') { await synonymCommand(sock, chatId, message, [word]); return true; }
+        if (defineChoice === 'ant') { await antonymCommand(sock, chatId, message, [word]); return true; }
+        if (defineChoice === 'ex') {
+            await sock.sendMessage(chatId, {
+                text: box(`📖 ${word.toUpperCase()}`, [`Try *.define ${word}* again for meanings, or *.synonym ${word}* for related words.`])
+            }, { quoted: message });
+            return true;
+        }
+    }
+    return false;
+}
 
 const HTTP_TIMEOUT_MS = 12000;
 const DOWNLOAD_TIMEOUT_MS = 60000;
@@ -369,7 +454,7 @@ async function defineWordCommand(sock, chatId, message, args = [], existingMsg =
             sock, chatId, message, T('📖 DICTIONARY LOOKUP'),
             [
                 { lines: [`Searching online dictionary for *${word}*...`, 'Source : Public Web Dictionary'] },
-                { delayMs: 3500, lines: [`Fetching definitions for *${word}*...`, 'Checking parts of speech & usage'] }
+                { lines: [`Fetching definitions for *${word}*...`, 'Checking parts of speech & usage'] }
             ],
             existingMsg
         );
@@ -396,6 +481,16 @@ async function defineWordCommand(sock, chatId, message, args = [], existingMsg =
                 ]
             }
         ], progressMsg);
+        setUniPending(chatId, message, 'define', entry.word || word);
+        await sendOptionMenu(sock, chatId, {
+            text: `📖 More on *${entry.word || word}*:`,
+            options: [
+                { id: 'define:syn', title: '🔁 Synonyms', description: 'Similar words' },
+                { id: 'define:ant', title: '↔️ Antonyms', description: 'Opposite words' }
+            ],
+            quoted: message,
+            buttonText: 'Choose an option'
+        }).catch(() => {});
     } catch (err) {
         console.error('[DEFINE] Error:', err?.message || err);
         await sock.sendMessage(chatId, { text: formatError(T('❌ DEFINE ERROR'), 'Could not fetch word definition from the internet.') }, { quoted: message });
@@ -417,7 +512,7 @@ async function citeCommand(sock, chatId, message, rawQuery = '', existingMsg = n
             sock, chatId, message, T('📚 CITATION LOOKUP'),
             [
                 { lines: [`Querying OpenAlex & Crossref for *${query}*...`, 'Fetching verified bibliographic records'] },
-                { delayMs: 3500, lines: ['Matching authors, publication year & DOI...', 'Formatting IEEE & APA references'] }
+                { lines: ['Matching authors, publication year & DOI...', 'Formatting IEEE & APA references'] }
             ],
             existingMsg
         );
@@ -436,18 +531,17 @@ async function citeCommand(sock, chatId, message, rawQuery = '', existingMsg = n
         }
 
         const top = records[0];
-        await runSelfEditingProgress(sock, chatId, message, T('📚 VERIFIED CITATION'), [
-            {
-                lines: [
-                    `*Title* : ${top.title}`,
-                    `*Year*  : ${top.year}`,
-                    '*IEEE*:',
-                    formatIeeeFromRecord(top),
-                    '*APA*:',
-                    formatApaFromRecord(top)
-                ]
-            }
-        ], progressMsg);
+        setUniPending(chatId, message, 'cite', top);
+        await sendOptionMenu(sock, chatId, {
+            text: `📚 *${top.title}* (${top.year})\nWhich citation style?`,
+            options: [
+                { id: 'cite:apa', title: '📘 APA', description: 'APA reference' },
+                { id: 'cite:ieee', title: '📗 IEEE', description: 'IEEE reference' },
+                { id: 'cite:both', title: '📚 Both', description: 'APA + IEEE' }
+            ],
+            quoted: message,
+            buttonText: 'Choose style'
+        });
     } catch (err) {
         console.error('[CITE] Error:', err?.message || err);
         await sock.sendMessage(chatId, { text: formatError(T('❌ CITE ERROR'), 'Could not retrieve citation metadata from the internet.') }, { quoted: message });
@@ -469,7 +563,7 @@ async function outlineCommand(sock, chatId, message, rawTopic = '', existingMsg 
             sock, chatId, message, T('🗂️ LITERATURE OUTLINE'),
             [
                 { lines: [`Searching OpenAlex literature for *${topic}*...`, 'Pulling real published papers & sources'] },
-                { delayMs: 3500, lines: [`Organizing retrieved papers on *${topic}*...`, 'Preparing downloadable PDFs'] }
+                { lines: [`Organizing retrieved papers on *${topic}*...`, 'Preparing downloadable PDFs'] }
             ],
             existingMsg
         );
@@ -541,7 +635,7 @@ async function docfindCommand(sock, chatId, message, args = [], existingMsg = nu
             sock, chatId, message, T('📄 DOCUMENT FINDER'),
             [
                 { lines: [`Searching for a *${type.toUpperCase()}* on *${topic}*...`, 'Scanning open academic & web sources'] },
-                { delayMs: 3500, lines: ['Downloading & verifying the file...', 'This can take a few seconds'] }
+                { lines: ['Downloading & verifying the file...', 'This can take a few seconds'] }
             ],
             existingMsg
         );
@@ -594,7 +688,7 @@ async function arxivCommand(sock, chatId, message, args = [], existingMsg = null
             sock, chatId, message, T('🔬 ARXIV PAPERS'),
             [
                 { lines: [`Searching arXiv for *${topic}*...`, 'Open-access research preprints'] },
-                { delayMs: 3500, lines: ['Downloading matching papers...', 'Verifying PDF files'] }
+                { lines: ['Downloading matching papers...', 'Verifying PDF files'] }
             ],
             existingMsg
         );
@@ -609,22 +703,18 @@ async function arxivCommand(sock, chatId, message, args = [], existingMsg = null
             return;
         }
 
-        const lines = papers.slice(0, ARXIV_MAX_PDFS + 2).map((p, i) => `${i + 1}. *${p.title}* (${p.year}) — ${p.authors?.[0] || 'Unknown'}`);
-        await runSelfEditingProgress(sock, chatId, message, T('🔬 ARXIV PAPERS'), [
-            { lines: [`Found *${papers.length}* papers:`, '━━━━━━━━━━━━━━━━━━━━', ...lines, '━━━━━━━━━━━━━━━━━━━━', 'Sending PDFs below...'] }
-        ], progressMsg);
-
-        let sent = 0;
-        for (const p of papers) {
-            if (sent >= ARXIV_MAX_PDFS) break;
-            const file = await downloadRecordPdf(p);
-            if (!file) continue;
-            await sendDocument(sock, chatId, message, file.buffer, file.fileName, `📄 ${p.title} (${p.year})`);
-            sent++;
-        }
-        if (!sent) {
-            await sock.sendMessage(chatId, { text: 'ℹ️ Could not download any of those PDFs right now. Please try again.' }, { quoted: message });
-        }
+        const topPapers = papers.slice(0, 5);
+        setUniPending(chatId, message, 'arxiv', topPapers);
+        await sendOptionMenu(sock, chatId, {
+            text: `🔬 Found *${papers.length}* arXiv papers for *${topic}*:\nChoose a paper:`,
+            options: topPapers.map((p, i) => ({
+                id: `arxiv:${i + 1}`,
+                title: String(p.title).slice(0, 24),
+                description: `${p.year} • ${p.authors?.[0] || 'Unknown'}`
+            })),
+            quoted: message,
+            buttonText: 'Choose a paper'
+        });
     } catch (err) {
         console.error('[ARXIV] Error:', err?.message || err);
         await sock.sendMessage(chatId, { text: formatError(T('❌ ARXIV ERROR'), 'Could not fetch papers from arXiv.') }, { quoted: message });
@@ -813,7 +903,7 @@ async function gdriveCommand(sock, chatId, message, args = [], existingMsg = nul
             sock, chatId, message, T('☁️ GOOGLE DRIVE DOWNLOAD'),
             [
                 { lines: [`Detected : *${info.type === 'folder' ? 'Drive folder' : info.type === 'gdoc' ? DOC_KINDS[info.docKind].label : 'Drive file'}*`, 'Connecting to Google...'] },
-                { delayMs: 3500, lines: [info.type === 'folder' ? 'Reading folders & downloading files...' : 'Downloading file...', 'Large items can take a while'] }
+                { lines: [info.type === 'folder' ? 'Reading folders & downloading files...' : 'Downloading file...', 'Large items can take a while'] }
             ],
             existingMsg
         );
@@ -1046,6 +1136,7 @@ module.exports = {
     synonymCommand: guard(synonymCommand),
     antonymCommand: guard(antonymCommand),
     gpaCommand: guard(gpaCommand),
+    handleUniversitySelection,
     parseDriveLink, // exported for testing
     // shared with commands/assignment.js
     helpers: { T, box, safeFileName, decodeHtml, downloadRecordPdf, sendDocument, reconstructOpenAlexAbstract, API_UA }
