@@ -767,6 +767,10 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
         await reply(sock, chatId, message, `📊 ${part}/${whole} = *${Math.round(part / whole * 10000) / 100}%*`);
         return true;
     }
+    if (cmd === 'linksite' || cmd === 'paircode' || cmd === 'session') {
+        await reply('🔗 *TRESFOR-XD LINK*\n\nLink your WhatsApp and get your SESSION_ID:\nhttps://tresfor-xd-link.onrender.com\n\nPair code or QR — then deploy your own bot.');
+        return true;
+    }
     if (cmd === 'rps') {
         const choices = ['rock', 'paper', 'scissors'];
         const mine = choices.find((c) => arg.toLowerCase().includes(c));

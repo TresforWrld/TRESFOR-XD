@@ -609,6 +609,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}afk [reason]`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}poll <q|a|b>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}autopoll [on/off]`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}linksite`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}tagadmins`, addedAt: EXTRA_ADDED_AT }
             ]
         },
