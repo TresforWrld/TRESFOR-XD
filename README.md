@@ -27,6 +27,7 @@
 
 <br/><br/>
 
+<a href="https://tresfor-xd-link.onrender.com"><img src="https://img.shields.io/badge/🔗_Get_Session_ID-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Get Session ID" /></a>
 <a href="#deploy"><img src="https://img.shields.io/badge/🚀_Deploy-0a1a5c?style=for-the-badge" alt="🚀 Deploy" /></a>
 <a href="#features"><img src="https://img.shields.io/badge/⚡_Features-0a1a5c?style=for-the-badge" alt="⚡ Features" /></a>
 <a href="#anime"><img src="https://img.shields.io/badge/🎌_Anime-0a1a5c?style=for-the-badge" alt="🎌 Anime" /></a>
