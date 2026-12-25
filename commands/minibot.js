@@ -11,7 +11,8 @@ const {
     normalizePhone,
     startMiniSession,
     refreshMiniSession,
-    getMiniBotPanelSummary
+    getMiniBotPanelSummary,
+    disconnectMiniSession
 } = require('../lib/miniBotManager');
 
 function getText(message) {
@@ -68,7 +69,7 @@ async function minibotCommand(sock, chatId, message, explicitArgs) {
             const { pairingCode } = await startMiniSession(targetPhone, {
                 ownerJid: senderJid || `${targetPhone}@s.whatsapp.net`,
                 requestCode: true,
-                wipeAuth: true
+                wipeAuth: false
             });
 
             await sock.sendMessage(chatId, {
@@ -108,6 +109,24 @@ async function minibotCommand(sock, chatId, message, explicitArgs) {
                     '♻️ 𝐒𝐞𝐬𝐬𝐢𝐨𝐧 𝐑𝐞𝐟𝐫𝐞𝐬𝐡𝐞𝐝',
                     `📱 𝐍𝐮𝐦𝐛𝐞𝐫 : ${targetPhone}`,
                     ...(pairingCode ? [`🔑 𝐍𝐞𝐰 𝐂𝐨𝐝𝐞 : ${pairingCode}`] : ['🟢 𝐒𝐞𝐬𝐬𝐢𝐨𝐧 𝐑𝐞𝐜𝐨𝐧𝐧𝐞𝐜𝐭𝐢𝐧𝐠...'])
+                ])
+            }, { quoted: message });
+            return;
+        }
+
+        if (sub === 'disconnect' || sub === 'unlink' || sub === 'logout') {
+            const targetPhone = normalizePhone(args[1] || senderNum);
+            if (!isBotOwner && targetPhone !== senderNum) {
+                await sock.sendMessage(chatId, {
+                    text: formatMiniBanner(['❌ 𝐘𝐨𝐮 𝐜𝐚𝐧 𝐨𝐧𝐥𝐲 𝐝𝐢𝐬𝐜𝐨𝐧𝐧𝐞𝐜𝐭 𝐲𝐨𝐮𝐫 𝐨𝐰𝐧 𝐦𝐢𝐧𝐢-𝐛𝐨𝐭.'])
+                }, { quoted: message });
+                return;
+            }
+            await disconnectMiniSession(targetPhone);
+            await sock.sendMessage(chatId, {
+                text: formatMiniBanner([
+                    '🔌 𝐌𝐢𝐧𝐢-𝐁𝐨𝐭 𝐃𝐢𝐬𝐜𝐨𝐧𝐧𝐞𝐜𝐭𝐞𝐝',
+                    `📱 𝐍𝐮𝐦𝐛𝐞𝐫 : ${targetPhone}`
                 ])
             }, { quoted: message });
             return;

@@ -31,6 +31,18 @@ const sessionGenerations = new Map();
 
 let messageHandlerCallback = null;
 
+// Panel protection: hard cap on concurrent mini sessions + pairing rate limit.
+const MAX_MINI_BOTS = Math.max(1, Number(process.env.MINI_BOT_MAX || 15));
+const pairAttempts = new Map(); // phone -> [timestamps]
+let cachedVersion = null;
+async function getVersion() {
+    if (!cachedVersion) {
+        try { cachedVersion = (await fetchLatestBaileysVersion()).version; }
+        catch (_) { cachedVersion = undefined; }
+    }
+    return cachedVersion;
+}
+
 function formatMiniBanner(lines) {
     const body = lines.map((line) => `✩ ${line}`).join('\n');
     return `
@@ -94,7 +106,19 @@ function attachMiniBotRouter(miniSock, phone, routeIncomingMessage) {
             const messages = Array.isArray(upsert?.messages) ? upsert.messages : [];
             for (const msg of messages) {
                 if (!msg?.message) continue;
-                if (msg.key?.fromMe) continue;
+                if (msg.key?.fromMe) {
+                    // The mini-bot owner commands it from their own phone,
+                    // so fromMe commands must run. Bot-sent echoes are
+                    // filtered by id shape and non-command text.
+                    const m = msg.message;
+                    const text = String(
+                        m.conversation || m.extendedTextMessage?.text ||
+                        m.imageMessage?.caption || m.videoMessage?.caption || ''
+                    ).trim();
+                    const id = String(msg.key?.id || '');
+                    if (!text.startsWith('.')) continue;
+                    if (id.startsWith('BAE5') && id.length === 16) continue;
+                }
 
                 const chatId = msg.key?.remoteJid;
                 if (!chatId || chatId === 'status@broadcast' || chatId.endsWith('@newsletter')) continue;
@@ -161,6 +185,19 @@ async function startMiniSession(phone, options = {}) {
     const registry = loadRegistry();
     const sessionDir = path.join(SESSIONS_ROOT, cleanPhone);
 
+    if (!activeMiniSockets.has(cleanPhone) && activeMiniSockets.size >= MAX_MINI_BOTS) {
+        throw new Error(`Mini-bot panel is full (${MAX_MINI_BOTS} active). Try again later.`);
+    }
+    if (options.requestCode) {
+        const now = Date.now();
+        const attempts = (pairAttempts.get(cleanPhone) || []).filter((t) => now - t < 10 * 60 * 1000);
+        if (attempts.length >= 3) {
+            throw new Error('Too many pairing attempts. Wait 10 minutes and try again.');
+        }
+        attempts.push(now);
+        pairAttempts.set(cleanPhone, attempts);
+    }
+
     const nextGen = (sessionGenerations.get(cleanPhone) || 0) + 1;
     sessionGenerations.set(cleanPhone, nextGen);
 
@@ -196,15 +233,21 @@ async function startMiniSession(phone, options = {}) {
     });
 
     const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-    const { version } = await fetchLatestBaileysVersion();
+    const version = await getVersion();
 
     const miniSock = makeWASocket({
         version,
         logger: pino({ level: 'silent' }),
         auth: state,
-        browser: Browsers.ubuntu('Chrome'),
+        browser: state.creds.me ? Browsers.android('13') : Browsers.ubuntu('Chrome'),
         connectTimeoutMs: 60000,
-        defaultQueryTimeoutMs: 60000
+        defaultQueryTimeoutMs: 60000,
+        // Lightweight: no history sync, no presence, no full store.
+        syncFullHistory: false,
+        shouldSyncHistoryMessage: () => false,
+        markOnlineOnConnect: false,
+        generateHighQualityLinkPreview: false,
+        getMessage: async () => undefined
     });
 
     activeMiniSockets.set(cleanPhone, miniSock);
@@ -216,7 +259,8 @@ async function startMiniSession(phone, options = {}) {
 
     if (typeof options.onSocketCreated === 'function') {
         options.onSocketCreated(miniSock, cleanPhone);
-    } else if (messageHandlerCallback) {
+    }
+    if (messageHandlerCallback) {
         attachMiniBotRouter(miniSock, cleanPhone, messageHandlerCallback);
     }
 
@@ -265,6 +309,7 @@ async function startMiniSession(phone, options = {}) {
             miniRuntimeStatus.set(cleanPhone, {
                 status: 'active',
                 needsRefresh: false,
+                fails: 0,
                 lastUpdated: Date.now()
             });
             const currentReg = loadRegistry();
@@ -291,7 +336,17 @@ async function startMiniSession(phone, options = {}) {
             });
 
             if (!loggedOut && !options.noAutoReconnect) {
-                const reconnectDelay = restartRequired ? 250 : 4000;
+                const fails = (miniRuntimeStatus.get(cleanPhone)?.fails || 0) + 1;
+                miniRuntimeStatus.set(cleanPhone, {
+                    ...(miniRuntimeStatus.get(cleanPhone) || {}), fails
+                });
+                if (fails > 8) {
+                    console.warn(`[MINIBOT:${cleanPhone}] Giving up reconnect after ${fails} failures; use .minibot refresh.`);
+                    return;
+                }
+                const reconnectDelay = restartRequired
+                    ? 250
+                    : Math.min(60000, 4000 * 2 ** Math.min(fails - 1, 4));
                 setTimeout(() => {
                     if (sessionGenerations.get(cleanPhone) !== nextGen) return;
                     startMiniSession(cleanPhone, {
@@ -315,14 +370,14 @@ async function startMiniSession(phone, options = {}) {
 async function restoreAllMiniSessions(onSocketCreated) {
     const registry = loadRegistry();
     const phones = Object.keys(registry);
-    for (const phone of phones) {
+    for (const phone of phones.slice(0, MAX_MINI_BOTS)) {
         try {
             await startMiniSession(phone, {
                 ownerJid: registry[phone]?.ownerJid,
                 requestCode: false,
                 onSocketCreated
             });
-            await delay(800);
+            await delay(2000);
         } catch (err) {
             console.error(`[MINIBOT] Failed to restore session ${phone}:`, err?.message || err);
         }
@@ -383,7 +438,27 @@ async function broadcastToMiniBots(broadcastText, options = {}) {
     return { activeBotsUsed, deliveredGroups };
 }
 
+async function disconnectMiniSession(phone) {
+    const cleanPhone = normalizePhone(phone);
+    sessionGenerations.set(cleanPhone, (sessionGenerations.get(cleanPhone) || 0) + 1);
+    const sock = activeMiniSockets.get(cleanPhone);
+    if (sock) {
+        try { await sock.logout(); } catch (_) {
+            try { sock.end(undefined); } catch (_) {}
+        }
+        activeMiniSockets.delete(cleanPhone);
+    }
+    const registry = loadRegistry();
+    delete registry[cleanPhone];
+    saveRegistry(registry);
+    try { fs.rmSync(path.join(SESSIONS_ROOT, cleanPhone), { recursive: true, force: true }); } catch (_) {}
+    miniRuntimeStatus.delete(cleanPhone);
+    return true;
+}
+
 module.exports = {
+    disconnectMiniSession,
+    MAX_MINI_BOTS,
     formatMiniBanner,
     normalizePhone,
     startMiniSession,
