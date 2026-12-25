@@ -408,26 +408,39 @@ async function normalizeWhatsAppMp4(inputBuffer, progress = null) {
 
         if (progress) await progress.update(86, 'Transcoding to WhatsApp MP4...', formatBytes(inputBuffer.length));
 
-        await execFfmpeg([
-            '-y',
-            '-i', inPath,
-            '-vf', 'scale=min(640\,iw):-2',
-            '-r', '24',
-            '-c:v', 'libx264',
-            '-preset', 'ultrafast',
-            '-crf', '28',
-            '-pix_fmt', 'yuv420p',
-            '-c:a', 'aac',
-            '-b:a', '96k',
-            '-movflags', '+faststart',
-            outPath
-        ], 300000);
-
-        const normalized = fs.readFileSync(outPath);
-        if (Buffer.isBuffer(normalized) && normalized.length >= MIN_VALID_BYTES && isIsoMp4Buffer(normalized)) {
-            console.log(`[VIDEO] transcoded via ffmpeg (${normalized.length} bytes)`);
-            return { buffer: normalized, forceDocument: false };
+        // Retry ladder: smaller/faster each time. -threads 2 avoids
+        // panel OOM kills from x264 spawning a thread per core.
+        let lastErr = null;
+        for (const [width, crf] of [[640, '28'], [480, '30'], [360, '32']]) {
+            try {
+                await execFfmpeg([
+                    '-y',
+                    '-threads', '2',
+                    '-i', inPath,
+                    '-vf', `scale=min(${width}\\,iw):-2`,
+                    '-r', '24',
+                    '-c:v', 'libx264',
+                    '-preset', 'ultrafast',
+                    '-crf', crf,
+                    '-pix_fmt', 'yuv420p',
+                    '-c:a', 'aac',
+                    '-b:a', '96k',
+                    '-movflags', '+faststart',
+                    outPath
+                ], 240000);
+                const normalized = fs.readFileSync(outPath);
+                if (Buffer.isBuffer(normalized) && normalized.length >= MIN_VALID_BYTES && isIsoMp4Buffer(normalized)) {
+                    console.log(`[VIDEO] transcoded via ffmpeg (${normalized.length} bytes, ${width}px)`);
+                    return { buffer: normalized, forceDocument: false };
+                }
+                lastErr = new Error('transcoded file invalid');
+            } catch (err) {
+                lastErr = err;
+                console.warn(`[VIDEO] transcode ${width}px failed:`,
+                    String(err?.message || err).split('\n').filter(Boolean).pop());
+            }
         }
+        throw lastErr || new Error('transcode failed');
     } catch (err) {
         console.warn('[VIDEO] ffmpeg normalization failed:', String(err?.message || err).split('\n').filter(Boolean).pop());
     } finally {
