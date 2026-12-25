@@ -250,6 +250,10 @@ function scoreVideoCandidate(video, query) {
     }
 
     if (wantsLyrics && /\blyrics?\b/i.test(title)) score += 6;
+    if (!wantsLyrics && /\blyrics?\b/i.test(title)) score -= 25;
+    if (!wantsLyrics && /\b(official audio|audio only|visualizer|karaoke|instrumental|cover)\b/i.test(title)) score -= 12;
+    if (/\b(official (music )?video|music video)\b/i.test(title)) score += 15;
+    if (/\bofficial\b/i.test(title)) score += 5;
     if (wantsFull && /\b(full|official|audio|video)\b/i.test(title)) score += 4;
     if (!wantsCompilation && /\b(10 hour|1 hour|mix|compilation)\b/i.test(title)) score -= 8;
     if (typeof video?.seconds === 'number' && video.seconds > 0 && video.seconds <= MAX_MINUTES * 60) {
@@ -260,8 +264,12 @@ function scoreVideoCandidate(video, query) {
 }
 
 async function searchYouTubeVideo(query) {
+    const wantsLyrics = /\blyrics?\b/i.test(query);
+    const searchQuery = wantsLyrics || /\b(video|official)\b/i.test(query)
+        ? query
+        : `${query} official video`;
     try {
-        const primarySearch = await yts(query);
+        const primarySearch = await yts(searchQuery);
         const primaryVids = Array.isArray(primarySearch?.videos) ? primarySearch.videos : [];
         if (primaryVids.length) {
             const top = [...primaryVids.slice(0, 8)].sort(
@@ -271,7 +279,7 @@ async function searchYouTubeVideo(query) {
         }
     } catch (_) {}
 
-    const fallbackQuery = /\blyrics?\b/i.test(query) ? query : `${query} lyrics`;
+    const fallbackQuery = query;
     try {
         const fallbackSearch = await yts(fallbackQuery);
         const vids = Array.isArray(fallbackSearch?.videos) ? fallbackSearch.videos : [];

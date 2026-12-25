@@ -699,6 +699,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}guessnumber`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}rps [rock/paper/scissors]`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}dicebot`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}cpp`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}itquiz`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}binary`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}scores`, addedAt: '2026-12-25T00:00:00Z' },

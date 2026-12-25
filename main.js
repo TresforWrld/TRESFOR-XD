@@ -764,6 +764,7 @@ const instagramCommand = require('./commands/instagram');
 const facebookCommand = require('./commands/facebook');
 const pinterestCommand = require('./commands/pinterest');
 const spotifyCommand = require('./commands/spotify');
+const cppCommand = require('./commands/cpp');
 const { handleSpotifyReply } = require('./commands/spotify');
 const playCommand = require('./commands/play');
 const { handleMusicReply } = require('./commands/play');
@@ -3001,6 +3002,10 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await newsCommand(sock, chatId);
                 commandExecuted = true;
                 break;
+            case /^\.cpp(?:\s|$)/.test(userMessage): {
+                await cppCommand(sock, chatId, message);
+                break;
+            }
             case userMessage.startsWith('.ttt') || userMessage.startsWith('.tictactoe'): {
                 const tttText = userMessage.split(' ').slice(1).join(' ');
                 await tictactoeCommand(sock, chatId, senderId, tttText);

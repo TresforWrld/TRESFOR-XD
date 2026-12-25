@@ -171,8 +171,21 @@ async function yvideoCommand(sock, chatId, message, queryText = '') {
         let authorName = '';
 
         if (!/^https?:\/\//i.test(query)) {
-            const search = await yts(query);
-            const firstVideo = search?.videos?.[0];
+            const wantsLyrics = /\blyrics?\b/i.test(query);
+            const search = await yts(wantsLyrics || /\b(video|official)\b/i.test(query) ? query : `${query} official video`);
+            const ranked = [...(search?.videos || [])].sort((a, b) => {
+                const score = (v) => {
+                    const t = String(v?.title || '').toLowerCase();
+                    let sc = 0;
+                    if (!wantsLyrics && /\blyrics?\b/.test(t)) sc -= 25;
+                    if (!wantsLyrics && /\b(official audio|visualizer|karaoke|cover)\b/.test(t)) sc -= 12;
+                    if (/\b(official (music )?video|music video)\b/.test(t)) sc += 15;
+                    if (/\bofficial\b/.test(t)) sc += 5;
+                    return sc;
+                };
+                return score(b) - score(a);
+            });
+            const firstVideo = ranked[0];
             if (!firstVideo?.url) {
                 await sock.sendMessage(
                     chatId,
