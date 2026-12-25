@@ -13,7 +13,26 @@
  *
  * The bot must be a group admin for delete/kick/lock actions.
  * ========================================================================== */
+const fs = require('fs');
+const path = require('path');
 const { createStore } = require('../lib/store');
+
+function antiChannelOverride(chatId) {
+    try {
+        const data = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'alwaysOnGuards.json'), 'utf8'));
+        return data?.[chatId]?.antichannel;
+    } catch (_) { return undefined; }
+}
+function writeAntiChannelOverride(chatId, value) {
+    try {
+        const file = path.join(process.cwd(), 'data', 'alwaysOnGuards.json');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        let data = {};
+        try { data = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) {}
+        data[chatId] = { ...(data[chatId] || {}), antichannel: value };
+        fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    } catch (_) {}
+}
 const {
     banner, getArgs, getRest, getContextInfo, getGroupContext, getGroupMeta,
     isOwnerOrSudo, getSenderId, getSenderCandidates, participantMatches,
@@ -332,7 +351,7 @@ async function runGuards(sock, message) {
 
         if (g.antibot?.on && looksLikeBot(message)) {
             violation = { action: g.antibot.action || 'delete', reason: 'Bots are not allowed in this group.' };
-        } else if (g.antichfwd?.on && isChannelForward(message)) {
+        } else if (g.antichfwd?.on && antiChannelOverride(chatId) !== false && isChannelForward(message)) {
             violation = { action: g.antichfwd.action || 'delete', reason: 'Forwarding channel posts is not allowed here.' };
         }
 
@@ -529,6 +548,7 @@ commands.antichannelfwd = async (sock, chatId, message) => {
     if (v === undefined) return reply(sock, chatId, message, banner('📢 ANTI CHANNEL FORWARD', ['Usage: `.antichannelfwd on [delete|kick]` / `off`', `Status: ${cfg(chatId).antichfwd?.on ? 'ON' : 'OFF'}`]));
     cfg(chatId).antichfwd = { on: v, action: actionOf(act, 'delete') };
     store.save();
+    writeAntiChannelOverride(chatId, v);
     return reply(sock, chatId, message, banner('📢 ANTI CHANNEL FORWARD', [v ? `✅ Enabled (action: ${cfg(chatId).antichfwd.action})` : '❌ Disabled']));
 };
 

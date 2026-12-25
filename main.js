@@ -825,6 +825,7 @@ const audioFxModule = safeRequire('./commands/audioFx', 'audioFx');
 const aiStylesModule = safeRequire('./commands/aiStyles', 'aiStyles');
 const extraCommands = { ...audioFxModule.commands, ...aiStylesModule.commands, ...groupGuard.commands };
 delete extraCommands.dalle;
+delete extraCommands.antichannelfwd; // main toggle handles both guard layers
 const utilitiesCommand = typeof utilitiesModule === 'function' ? utilitiesModule : unavailableCommand('Utilities');
 
 // ============================================================================

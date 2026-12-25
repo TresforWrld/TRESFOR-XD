@@ -59,8 +59,19 @@ function ghHeaders() {
 }
 
 async function gh(apiPath) {
-    const res = await axios.get(`https://api.github.com${apiPath}`, { headers: ghHeaders(), timeout: 20000 });
-    return res.data;
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            const res = await axios.get(`https://api.github.com${apiPath}`, { headers: ghHeaders(), timeout: 20000 });
+            return res.data;
+        } catch (err) {
+            lastErr = err;
+            const status = err?.response?.status;
+            if (status && status < 500 && status !== 403 && status !== 429) throw err;
+            await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        }
+    }
+    throw lastErr;
 }
 
 function readState() {
@@ -97,7 +108,23 @@ async function isOwner(sock, chatId, message) {
 }
 
 async function getLatest() {
-    const repo = await gh(`/repos/${REPO}`);
+    let repo;
+    try {
+        repo = await gh(`/repos/${REPO}`);
+    } catch (err) {
+        // GitHub API rate-limited/unreachable on this host: fall back to
+        // the branch archive (codeload) which needs no API quota.
+        const branch = BRANCH || 'main';
+        return {
+            sha: `branch-${branch}`,
+            short: branch,
+            branch,
+            iso: new Date().toISOString(),
+            message: 'Latest version',
+            repoBytes: 5 * 1024 * 1024,
+            apiFallback: true
+        };
+    }
     const branch = BRANCH || repo.default_branch;
     const commit = await gh(`/repos/${REPO}/commits/${encodeURIComponent(branch)}`);
 
@@ -292,7 +319,12 @@ async function performUpdate(latest, notifyJid, progress = () => {}) {
     // Work out what changed before the installed version is overwritten.
     const changes = latest.changes || await getChanges(readState().sha, latest).catch(() => null);
 
-    const res = await axios.get(`https://api.github.com/repos/${REPO}/zipball/${latest.sha}`, {
+    const zipUrl = latest.apiFallback
+        ? `https://codeload.github.com/${REPO}/zip/refs/heads/${latest.branch}`
+        : `https://api.github.com/repos/${REPO}/zipball/${latest.sha}`;
+    let res;
+    try {
+        res = await axios.get(zipUrl, {
         headers: ghHeaders(),
         responseType: 'arraybuffer',
         timeout: 120000,
@@ -303,7 +335,18 @@ async function performUpdate(latest, notifyJid, progress = () => {}) {
             const total = e.total || latest.repoBytes || 1;
             progress(5 + Math.min(1, e.loaded / total) * 55, 'Downloading update...');
         }
-    });
+        });
+    } catch (err) {
+        if (latest.apiFallback) throw err;
+        // API zipball failed (rate limit etc.) — retry via codeload.
+        res = await axios.get(`https://codeload.github.com/${REPO}/zip/refs/heads/${latest.branch}`, {
+            headers: { 'User-Agent': 'TRESFOR-XD-updater' },
+            responseType: 'arraybuffer',
+            timeout: 120000,
+            maxContentLength: MAX_ZIP_BYTES,
+            maxBodyLength: MAX_ZIP_BYTES
+        });
+    }
 
     const zipBuffer = Buffer.from(res.data);
     const entries = readZipEntries(zipBuffer);
@@ -340,8 +383,13 @@ async function performUpdate(latest, notifyJid, progress = () => {}) {
 
         if (rel === 'package.json') pkgChanged = true;
 
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, data);
+        try {
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, data);
+        } catch (writeErr) {
+            console.warn('[UPDATE] skipped file:', rel, writeErr?.message || writeErr);
+            continue;
+        }
         if (existing) modified++; else added++;
         await progress(60 + (done / entries.length) * 30, 'Applying files & preserving config...');
     }
@@ -486,7 +534,10 @@ async function updateCommand(sock, chatId, message) {
         restartSoon();
     } catch (err) {
         console.error('[UPDATE] install failed:', err?.response?.status || '', err?.stack || err?.message || err);
-        await sock.sendMessage(chatId, { text: formatError('❌ 𝐔𝐏𝐃𝐀𝐓𝐄 𝐅𝐀𝐈𝐋𝐄𝐃', 'Update failed. Nothing was restarted. Check the console log.') }, { quoted: message });
+        const reason = err?.response?.status === 403 || err?.response?.status === 429
+            ? 'GitHub rate limit on this host. Wait a few minutes and send *.update* again.'
+            : `Reason: ${String(err?.message || err).slice(0, 120)}`;
+        await sock.sendMessage(chatId, { text: formatError('❌ 𝐔𝐏𝐃𝐀𝐓𝐄 𝐅𝐀𝐈𝐋𝐄𝐃', `Update failed. Nothing was restarted. ${reason}`) }, { quoted: message });
     } finally {
         busy = false;
     }
