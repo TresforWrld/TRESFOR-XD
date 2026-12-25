@@ -115,9 +115,18 @@ async function getLatest() {
         // GitHub API rate-limited/unreachable on this host: fall back to
         // the branch archive (codeload) which needs no API quota.
         const branch = BRANCH || 'main';
+        // Resolve the real commit SHA from the public Atom feed (no API quota).
+        let sha = `branch-${branch}`;
+        try {
+            const feed = await axios.get(`https://github.com/${REPO}/commits/${branch}.atom`, {
+                headers: { 'User-Agent': 'TRESFOR-XD-updater' }, timeout: 15000
+            });
+            const m = String(feed.data).match(/Commit\/([0-9a-f]{40})/i);
+            if (m) sha = m[1];
+        } catch (_) {}
         return {
-            sha: `branch-${branch}`,
-            short: branch,
+            sha,
+            short: sha.slice(0, 7),
             branch,
             iso: new Date().toISOString(),
             message: 'Latest version',
