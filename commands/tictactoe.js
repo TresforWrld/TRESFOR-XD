@@ -1,4 +1,21 @@
 const TicTacToe = require('../lib/tictactoe');
+const { sendOptionMenu } = require('../lib/downloadOptions');
+
+async function sendBoardWithMoves(sock, chatId, room, headerLines) {
+    const [row1, row2, row3] = renderBoardRows(room.game);
+    const board = room.game.render();
+    const empty = board.map((v, i) => (v === 'X' || v === 'O' ? null : i + 1)).filter(Boolean);
+    const turnJid = room.game.currentTurn;
+    const turnLabel = turnJid === BOT_JID ? '🤖 Bot' : `@${String(turnJid).split('@')[0]}`;
+    await sendOptionMenu(sock, chatId, {
+        text: [...headerLines, row1, row2, row3, `🎲 Turn: ${turnLabel}`, '👇 Tap a square to move:'].join('\n'),
+        options: [
+            ...empty.map((n) => ({ id: `ttt:${n}`, title: `Square ${n}`, description: `Place your mark on ${n}` })),
+            { id: 'ttt:quit', title: '🏳️ Surrender', description: 'Give up this game' }
+        ],
+        buttonText: 'Tap your move'
+    });
+}
 
 // Store games globally
 const games = {};
@@ -115,16 +132,10 @@ async function tictactoeCommand(sock, chatId, senderId, text) {
                 bot: true
             };
             games[room.id] = room;
-            const [row1, row2, row3] = renderBoardRows(room.game);
-            await sock.sendMessage(chatId, {
-                text: formatTicTacToeBanner([
-                    '🎮 TicTacToe vs Bot!',
-                    'You are ❎ — type 1–9 to move',
-                    row1, row2, row3,
-                    'Quit: type *surrender*'
-                ]),
-                mentions: [senderId]
-            });
+            await sendBoardWithMoves(sock, chatId, room, [
+                '🎮 TicTacToe vs Bot!',
+                'You are ❎, bot is ⭕'
+            ]);
             return;
         }
 
@@ -145,21 +156,10 @@ async function tictactoeCommand(sock, chatId, senderId, text) {
             room.game.playerO = senderId;
             room.state = 'PLAYING';
 
-            const [row1, row2, row3] = renderBoardRows(room.game);
-
-            await sock.sendMessage(chatId, {
-                text: formatTicTacToeBanner([
-                    '🎮 𝐓𝐢𝐜𝐓𝐚𝐜𝐓𝐨𝐞 𝐆𝐚𝐦𝐞 𝐒𝐭𝐚𝐫𝐭𝐞𝐝!',
-                    `𝐓𝐮𝐫𝐧 : @${room.game.currentTurn.split('@')[0]}`,
-                    row1,
-                    row2,
-                    row3,
-                    `𝐑𝐨𝐨𝐦 : ${room.id}`,
-                    '𝐌𝐨𝐯𝐞 : 𝐓𝐲𝐩𝐞 𝟏–𝟗 𝐭𝐨 𝐩𝐥𝐚𝐜𝐞 𝐲𝐨𝐮𝐫 𝐦𝐚𝐫𝐤',
-                    '𝐐𝐮𝐢𝐭 : 𝐓𝐲𝐩𝐞 *𝐬𝐮𝐫𝐫𝐞𝐧𝐝𝐞𝐫* 𝐭𝐨 𝐠𝐢𝐯𝐞 𝐮𝐩'
-                ]),
-                mentions: [room.game.currentTurn, room.game.playerX, room.game.playerO]
-            });
+            await sendBoardWithMoves(sock, chatId, room, [
+                '🎮 TicTacToe Game Started!',
+                `❎ @${room.game.playerX.split('@')[0]} vs ⭕ @${room.game.playerO.split('@')[0]}`
+            ]);
         } else {
             // Create new room
             room = {
@@ -174,8 +174,9 @@ async function tictactoeCommand(sock, chatId, senderId, text) {
 
             await sock.sendMessage(chatId, {
                 text: formatTicTacToeBanner([
-                    '⏳ 𝐖𝐚𝐢𝐭𝐢𝐧𝐠 𝐟𝐨𝐫 𝐨𝐩𝐩𝐨𝐧𝐞𝐧𝐭',
-                    `𝐉𝐨𝐢𝐧 : 𝐓𝐲𝐩𝐞 *.𝐭𝐭𝐭 ${text || ''}*`
+                    '⏳ Waiting for opponent',
+                    `Join: type *.ttt ${text || ''}*`,
+                    'Or play now: *.ttt bot*'
                 ])
             });
 
@@ -283,37 +284,9 @@ async function handleTicTacToeMove(sock, chatId, senderId, text) {
             return;
         }
 
-        const [row1, row2, row3] = renderBoardRows(room.game);
-        const turnSymbol = room.game.currentTurn === room.game.playerO ? '⭕' : '❎';
-
-        const activeStr = formatTicTacToeBanner([
-            '🎮 𝐓𝐢𝐜𝐓𝐚𝐜𝐓𝐨𝐞 𝐆𝐚𝐦𝐞',
-            `🎲 𝐓𝐮𝐫𝐧 : @${room.game.currentTurn.split('@')[0]} (${turnSymbol})`,
-            row1,
-            row2,
-            row3,
-            `❎ 𝐏𝐥𝐚𝐲𝐞𝐫 𝐗 : @${room.game.playerX.split('@')[0]}`,
-            `⭕ 𝐏𝐥𝐚𝐲𝐞𝐫 𝐎 : @${room.game.playerO.split('@')[0]}`,
-            '• 𝐓𝐲𝐩𝐞 𝐚 𝐧𝐮𝐦𝐛𝐞𝐫 (𝟏–𝟗) 𝐭𝐨 𝐩𝐥𝐚𝐜𝐞 𝐲𝐨𝐮𝐫 𝐦𝐚𝐫𝐤',
-            '• 𝐓𝐲𝐩𝐞 *𝐬𝐮𝐫𝐫𝐞𝐧𝐝𝐞𝐫* 𝐭𝐨 𝐠𝐢𝐯𝐞 𝐮𝐩'
-        ]);
-
-        const mentions = [
-            room.game.playerX,
-            room.game.playerO,
-            room.game.currentTurn
-        ].filter(Boolean);
-
-        await sock.sendMessage(room.x, {
-            text: activeStr,
-            mentions
-        });
-
+        await sendBoardWithMoves(sock, room.x, room, ['🎮 TicTacToe']);
         if (room.o && room.x !== room.o) {
-            await sock.sendMessage(room.o, {
-                text: activeStr,
-                mentions
-            });
+            await sendBoardWithMoves(sock, room.o, room, ['🎮 TicTacToe']);
         }
     } catch (error) {
         console.error('Error in tictactoe move:', error);

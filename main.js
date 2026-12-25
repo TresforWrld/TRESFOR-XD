@@ -1684,7 +1684,7 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         // Tapped option selections route FIRST, before ban checks,
         // guards, chatbot or any other handler can swallow them.
         if (/^(?:tt|song|music|spotify):[1-3]$/.test(userMessage)
-            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc)|cite:(?:apa|ieee|both)|arxiv:[1-5]|arxivfmt:(?:pdf|txt)|define:(?:syn|ant|ex)|rps:(?:rock|paper|scissors))$/.test(userMessage)) {
+            || /^(?:menu:(?:all|new|s\d+)|doc:[1-3]|docfmt:(?:txt|pdf|doc)|cite:(?:apa|ieee|both)|arxiv:[1-5]|arxivfmt:(?:pdf|txt)|define:(?:syn|ant|ex)|rps:(?:rock|paper|scissors)|itq:[1-4]|ttt:(?:[1-9]|quit))$/.test(userMessage)) {
             console.log('[SELECTION] tap received:', userMessage, 'chat:', chatId);
             try {
                 if (await handleTikTokReply(sock, chatId, message)) return;
@@ -1694,6 +1694,12 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 if (await handleMenuSelection(sock, chatId, message)) return;
                 if (await handleUniversitySelection(sock, chatId, message)) return;
                 if (await require('./commands/extraCommands').handleRpsSelection(sock, chatId, message)) return;
+                if (await require('./commands/extraCommands').handleQuizSelection(sock, chatId, message)) return;
+                if (/^ttt:/.test(userMessage)) {
+                    const move = userMessage === 'ttt:quit' ? 'surrender' : userMessage.slice(4);
+                    await handleTicTacToeMove(sock, chatId, senderId, move);
+                    return;
+                }
                 if (await handleDocFormatReply(sock, chatId, message, userMessage)) return;
                 console.warn('[SELECTION] no handler accepted:', userMessage);
             } catch (err) {

@@ -40,6 +40,88 @@ const audioFx = require('./audioFx');
 const BOOT_AT = Date.now();
 const guessGames = new Map(); // chatId:sender -> {n, tries}
 const mathGames = new Map(); // chatId:sender -> answer
+const IT_QUESTIONS = [
+    ['What does CPU stand for?', ['Central Processing Unit', 'Computer Personal Unit', 'Central Program Utility', 'Core Processing Utility'], 0],
+    ['Which language runs natively in web browsers?', ['Python', 'JavaScript', 'Java', 'C++'], 1],
+    ['What does RAM stand for?', ['Read Access Memory', 'Random Access Memory', 'Rapid Access Machine', 'Read And Modify'], 1],
+    ['Binary 1010 in decimal is?', ['8', '10', '12', '5'], 1],
+    ['Which symbol starts a comment in Python?', ['//', '/*', '#', '--'], 2],
+    ['HTTP status 404 means?', ['Server error', 'OK', 'Not found', 'Redirect'], 2],
+    ['Which data structure is LIFO?', ['Queue', 'Stack', 'Array', 'Tree'], 1],
+    ['What does SQL stand for?', ['Structured Query Language', 'Simple Query Logic', 'System Query Language', 'Standard Question Language'], 0],
+    ['In JS, typeof null returns?', ['null', 'undefined', 'object', 'boolean'], 2],
+    ['Which port does HTTPS use?', ['80', '21', '443', '8080'], 2],
+    ['Git command to save changes to history?', ['git push', 'git commit', 'git pull', 'git clone'], 1],
+    ['What is 2^10?', ['512', '1000', '1024', '2048'], 2],
+    ['Which is NOT an operating system?', ['Linux', 'Windows', 'Oracle', 'macOS'], 2],
+    ['HTML stands for?', ['HyperText Markup Language', 'HighText Machine Language', 'Hyperlink Text Mode Language', 'Home Tool Markup Language'], 0],
+    ['A loop that never ends is called?', ['For loop', 'Infinite loop', 'While loop', 'Nested loop'], 1],
+    ['Which key uniquely identifies a table row?', ['Foreign key', 'Primary key', 'Index key', 'Unique key'], 1],
+    ['CSS property to change text color?', ['font-color', 'text-color', 'color', 'foreground'], 2],
+    ['What does IP stand for?', ['Internet Protocol', 'Internal Program', 'Input Process', 'Internet Page'], 0],
+    ['Which sorting algorithm is O(n log n) average?', ['Bubble sort', 'Merge sort', 'Selection sort', 'Insertion sort'], 1],
+    ['In Python, len([1,2,3]) returns?', ['2', '3', '4', 'Error'], 1]
+];
+const quizPending = new Map(); // chatId:sender -> {answer, kind}
+function loadScores() {
+    try {
+        const fs = require('fs'); const path = require('path');
+        const file = path.join(process.cwd(), 'data', 'gameScores.json');
+        return { file, data: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {} };
+    } catch (_) { return { file: null, data: {} }; }
+}
+function addScore(chatId, sender, points) {
+    const { file, data } = loadScores();
+    const key = `${chatId}:${sender}`;
+    data[key] = data[key] || { points: 0, streak: 0, name: String(sender).split('@')[0] };
+    if (points > 0) { data[key].points += points; data[key].streak += 1; }
+    else data[key].streak = 0;
+    try {
+        const fs = require('fs'); const path = require('path');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    } catch (_) {}
+    return data[key];
+}
+async function sendQuiz(sock, chatId, message, kind) {
+    const { sendOptionMenu } = require('../lib/downloadOptions');
+    let question; let options; let answer;
+    if (kind === 'binary') {
+        const n = 2 + Math.floor(Math.random() * 30);
+        const bin = n.toString(2);
+        question = `💻 Binary challenge: what is *${bin}* in decimal?`;
+        const set = new Set([n]);
+        while (set.size < 4) set.add(Math.max(1, n + Math.floor(Math.random() * 11) - 5));
+        options = [...set].sort(() => Math.random() - 0.5).map(String);
+        answer = options.indexOf(String(n));
+    } else {
+        const q = IT_QUESTIONS[Math.floor(Math.random() * IT_QUESTIONS.length)];
+        question = `💻 IT Quiz: ${q[0]}`;
+        options = q[1]; answer = q[2];
+    }
+    quizPending.set(`${chatId}:${senderJid(message)}`, { answer, kind });
+    await sendOptionMenu(sock, chatId, {
+        text: `${question}\n👇 Tap your answer (+10 pts, streaks count!):`,
+        options: options.map((o, i) => ({ id: `itq:${i + 1}`, title: String(o).slice(0, 24) })),
+        quoted: message,
+        buttonText: 'Choose answer'
+    });
+}
+async function handleQuizSelection(sock, chatId, message) {
+    const { getChoice } = require('../lib/downloadOptions');
+    const choice = getChoice(message, 'itq');
+    if (!choice) return false;
+    const key = `${chatId}:${senderJid(message)}`;
+    const pending = quizPending.get(key);
+    if (!pending) return false;
+    quizPending.delete(key);
+    const correct = Number(choice) - 1 === pending.answer;
+    const score = addScore(chatId, senderJid(message), correct ? 10 : 0);
+    await reply(sock, chatId, message, correct
+        ? `🎉 Correct! +10 pts\n🏆 Score: ${score.points} • 🔥 Streak: ${score.streak}\nSend *.itquiz* or *.binary* for more.`
+        : `❌ Wrong answer.\n🏆 Score: ${score.points} • Streak reset\nSend *.itquiz* to try again.`);
+    return true;
+}
 const AUTOPOLL_QUESTIONS = [
     ['Best time to chat?', 'Morning', 'Afternoon', 'Evening', 'Midnight'],
     ['Tea or coffee?', 'Tea', 'Coffee', 'Both', 'Neither'],
@@ -537,7 +619,17 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
         const op = pick(['+', '-', '×']);
         const result = op === '+' ? a + b : op === '-' ? a - b : a * b;
         mathGames.set(key, result);
-        await reply(sock, chatId, message, `🧮 ${a} ${op} ${b} = ?\nAnswer with *.math <answer>*`);
+        const { sendOptionMenu } = require('../lib/downloadOptions');
+        const opts = new Set([result]);
+        while (opts.size < 4) opts.add(result + Math.floor(Math.random() * 21) - 10);
+        const shuffled = [...opts].sort(() => Math.random() - 0.5);
+        quizPending.set(key, { answer: shuffled.indexOf(result), kind: 'math' });
+        await sendOptionMenu(sock, chatId, {
+            text: `🧮 ${a} ${op} ${b} = ?\n👇 Tap your answer:`,
+            options: shuffled.map((o, i) => ({ id: `itq:${i + 1}`, title: String(o) })),
+            quoted: message,
+            buttonText: 'Choose answer'
+        });
         return true;
     }
     if (cmd === 'anagram') {
@@ -703,6 +795,31 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
         return true;
     }
 
+    if (cmd === 'itquiz' || cmd === 'codequiz' || cmd === 'it') {
+        await sendQuiz(sock, chatId, message, 'it');
+        return true;
+    }
+    if (cmd === 'binary') {
+        await sendQuiz(sock, chatId, message, 'binary');
+        return true;
+    }
+    if (cmd === 'scores' || cmd === 'leaderboard') {
+        const { data } = loadScores();
+        const rows = Object.entries(data)
+            .filter(([k]) => k.startsWith(`${chatId}:`))
+            .map(([, v]) => v)
+            .sort((a, b) => b.points - a.points)
+            .slice(0, 10);
+        if (!rows.length) {
+            await reply(sock, chatId, message, '🏆 No scores yet. Play *.itquiz*, *.binary* or *.math* to earn points!');
+            return true;
+        }
+        const medals = ['🥇', '🥈', '🥉'];
+        await reply(sock, chatId, message,
+            '🏆 *Game Leaderboard*\n' + rows.map((r, i) => `${medals[i] || `${i + 1}.`} ${r.name} — ${r.points} pts 🔥${r.streak}`).join('\n'));
+        return true;
+    }
+
     // Settings info aliases
     if (SETTINGS_INFO[cmd]) { await reply(sock, chatId, message, SETTINGS_INFO[cmd]); return true; }
     if (cmd === 'settings2') { await settingsCommand(sock, chatId, message); return true; }
@@ -710,4 +827,4 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
     return false;
 }
 
-module.exports = { handleExtraCommand, handleRpsSelection, AI_ALIASES };
+module.exports = { handleExtraCommand, handleRpsSelection, handleQuizSelection, AI_ALIASES };
