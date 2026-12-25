@@ -529,6 +529,19 @@ async function startXeonBotInc() {
         }
 
         const { version } = await fetchLatestBaileysVersion();
+        // SESSION_ID from the TRESFOR-XD LINK site: restore creds before loading auth.
+        if (process.env.SESSION_ID && !fs.existsSync('./session/creds.json')) {
+            try {
+                const raw = String(process.env.SESSION_ID).replace(/^TRESFOR-XD:~?/, '');
+                const creds = Buffer.from(raw, 'base64').toString('utf8');
+                JSON.parse(creds);
+                fs.mkdirSync('./session', { recursive: true });
+                fs.writeFileSync('./session/creds.json', creds);
+                console.log('[SESSION] Restored creds from SESSION_ID');
+            } catch (e) {
+                console.warn('[SESSION] Invalid SESSION_ID:', e?.message || e);
+            }
+        }
         let { state, saveCreds } = await useMultiFileAuthState('./session');
         // "Linked" = a real, completed login. (creds.account is only set after WhatsApp confirms pairing.)
         const isLinked = Boolean(state?.creds?.registered || state?.creds?.account);
