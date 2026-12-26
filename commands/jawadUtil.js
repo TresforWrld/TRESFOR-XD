@@ -664,7 +664,7 @@ async function structure(sock, chatId, message) {
         `🤖 *${settings.botName || 'TRESFOR-XD'} Structure*\n`
         + `Owner: ${settings.botOwner || 'Tresfor Wrld'}\n`
         + `Powered: ANICADE™ TECH\n`
-        + `Version: ${settings.version || '2.0'} • Mode: ${settings.commandMode || 'public'} • Prefix: .\n`
+        + `Version: ${settings.version || '2.0'} • Prefix: .\n`
         + `Uptime: ${uptimeText()}\n`
         + (sections ? `Menu: ${total} commands in ${sections.length} sections (send *.menu2*)\n` : '')
         + '\nFeatures: AI chat & models • media downloaders (TikTok/IG/FB/YT/Pinterest) • '

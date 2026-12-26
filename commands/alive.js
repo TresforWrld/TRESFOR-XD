@@ -31,7 +31,6 @@ async function aliveCommand(sock, chatId, message) {
 ✩ Commands : ${commandCount}
 ✩ Runtime  : ${runtime}
 ✩ Prefix   : ${settings.prefix || '.'}
-✩ Mode     : Public
 ✩ Version  : ${settings.version}
 ✩ Status   : 🟢 Online 24/7
 ✩ Deploy   : anicadetech.web.app/bots

@@ -539,7 +539,7 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
     if (/^unban\d+$/.test(cmd)) { await unbanCommand(sock, chatId, message); return true; }
     if (cmd === 'uptime' || cmd === 'runtime') { await reply(sock, chatId, message, `⏱️ Runtime: ${runtimeText()}`); return true; }
     if (cmd === 'structure' || cmd === 'structure2') {
-        await reply(sock, chatId, message, '🤖 TRESFOR-XD\nOwner: Tresfor Wrld\nPowered: ANICADE Tech\nMode: Public');
+        await reply(sock, chatId, message, '🤖 TRESFOR-XD\nOwner: Tresfor Wrld\nPowered: ANICADE Tech');
         return true;
     }
     if (cmd === 'caption' || cmd === 'getimage' || cmd === 'cpp' || cmd === 'sts' || cmd === 'rs') {
