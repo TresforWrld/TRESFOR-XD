@@ -715,7 +715,7 @@ async function handle(sock, chatId, message, cmd, arg, ctx = {}) {
             case 'reject': await cmdAcceptReject(sock, chatId, message, text, ctx, 'reject'); break;
             case 'vote': await cmdVote(sock, chatId, message, text); break;
             case 'vote2': await cmdVote2(sock, chatId, message, text); break;
-            case 'chreact': await cmdChreact(sock, chatId, message, text, 1); break;
+            case 'chreact': await cmdChreact(sock, chatId, message, String(text || '').trim() === '2' ? '' : text, String(text || '').trim() === '2' ? 2 : 1); break;
             case 'chreact2': await cmdChreact(sock, chatId, message, text, 2); break;
             case 'gcstatus': await cmdGcstatus(sock, chatId, message, text, ctx, 1); break;
             case 'gcstatus2': await cmdGcstatus(sock, chatId, message, text, ctx, 2); break;

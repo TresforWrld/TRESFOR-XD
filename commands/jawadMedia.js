@@ -3,12 +3,14 @@
  * JAWAD-MD-style media pack, implemented for real:
  *  - .igmp3 <instagram link>          audio-only Instagram download
  *  - .dlnpm <package>                 npm registry info (never installs/runs)
- *  - .sound / .sound1-.sound16        16 distinct ffmpeg audio presets
- *  - .boydp1-22 / .girldp1-22        DP images, each number a distinct variant
- *  - .dog, .animegirl4, .animegirl5   real animal / anime images
- *  - .upscale1-16, .enhance1/4/8/16, .colorize, .unblur, .blurface,
+ *  - .sound [1-16]                    ffmpeg audio presets (no number = random)
+ *  - .boydp [1-22] / .girldp [1-22]  DP images (no number = random variant)
+ *  - .dog, .animegirl [1-5]          real animal / anime images
+ *  - .upscale [1-16], .enhance [1-16], .colorize, .unblur, .blurface,
  *    .removebg2                      image enhancement on a replied image
- *  - .font / .fancy / .font1-.font105 fancy Unicode text styles
+ *  - .font [1-105] <text>            fancy Unicode text (no number = random)
+ * Numbered forms (.girldp7, .font42) still work as aliases of the base
+ * command with that variant number; they are not separate commands.
  *  - .toimg, .tomp4, .fakechat        sticker converters + labelled fun text
  *
  * Plain-text replies are framed by the universal Unicode style upstream,
@@ -30,6 +32,21 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const MAX_AUDIO_IN = 30 * 1024 * 1024;
 const MAX_IMAGE_IN = 20 * 1024 * 1024;
 const MAX_DOWNLOAD = 60 * 1024 * 1024;
+
+// Numbered variant families collapsed into one base command each:
+// no number = random variant; ".base 7" and ".base7" pick variant 7.
+const VARIANT_RANGES = { girldp: 22, boydp: 22, font: 105, sound: 16, upscale: 16, enhance: 16, animegirl: 5 };
+const VARIANT_PATTERN = /^(girldp|boydp|font|sound|upscale|enhance|animegirl)(\d+)$/;
+const randomVariant = (max) => 1 + Math.floor(Math.random() * max);
+// Returns { n, rest } | { error } | { n: null, rest } (no number given).
+function parseVariantArg(arg, max, base) {
+    const text = String(arg || '').trim();
+    const m = /^(\d+)(?:\s+([\s\S]*))?$/.exec(text);
+    if (!m) return { n: null, rest: text };
+    const n = Number(m[1]);
+    if (n < 1 || n > max) return { error: `❌ *.${base}* variants run 1-${max}. Send *.${base}* for a random one, or *.${base} ${Math.min(7, max)}* / *.${base}${Math.min(7, max)}* to pick one.` };
+    return { n, rest: (m[2] || '').trim() };
+}
 
 /* ------------------------------ networking ------------------------------ */
 
@@ -230,18 +247,19 @@ const SOUND_PRESETS = [
 ];
 
 async function soundPreset(sock, chatId, message, n) {
-    if (!n) {
-        const lines = SOUND_PRESETS.map((p, i) => `*.sound${i + 1}* — ${p.name}`);
-        await reply(sock, chatId, message,
-            `🔊 *SOUND PRESETS*\nReply to an audio, voice note or video with one of:\n\n${lines.join('\n')}`);
-        return;
-    }
-    const preset = SOUND_PRESETS[n - 1];
     const target = getMediaTarget(message, ['audio', 'video', 'document']);
     const okDoc = target?.kind !== 'document' || /^(audio|video)\//.test(target.mimetype);
+    if (!n && (!target || !okDoc)) {
+        const lines = SOUND_PRESETS.map((p, i) => `*.sound ${i + 1}* — ${p.name}`);
+        await reply(sock, chatId, message,
+            `🔊 *SOUND PRESETS* — reply to an audio, voice note or video with *.sound* for a random preset, or pick one:\n\n${lines.join('\n')}`);
+        return;
+    }
+    if (!n) n = randomVariant(SOUND_PRESETS.length);
+    const preset = SOUND_PRESETS[n - 1];
     if (!target || !okDoc) {
         await reply(sock, chatId, message,
-            `🔊 *.sound${n}* (${preset.name})\nReply to an audio, voice note or video with *.sound${n}* to apply it.\nSend *.sound* to list all 16 presets.`);
+            `🔊 *.sound ${n}* (${preset.name})\nReply to an audio, voice note or video with *.sound ${n}* to apply it. *.sound* alone picks a random preset (1-16).`);
         return;
     }
     await react(sock, message, '⏳');
@@ -256,7 +274,7 @@ async function soundPreset(sock, chatId, message, n) {
     } catch (err) {
         console.error(`[SOUND${n}]`, err?.message || err);
         await reply(sock, chatId, message,
-            `❌ Could not apply *.sound${n}* (${preset.name}). Max input 30 MB; make sure the replied media has an audio track.`);
+            `❌ Could not apply *.sound ${n}* (${preset.name}). Max input 30 MB; make sure the replied media has an audio track.`);
     }
 }
 
@@ -305,7 +323,7 @@ async function firstImage(sources) {
 }
 
 async function dpImage(sock, chatId, message, gender, n) {
-    const label = gender === 'boy' ? `👦 Boy DP ${n}` : `👧 Girl DP ${n}`;
+    const label = gender === 'boy' ? `👦 Boy DP ${n} • .boydp random • .boydp ${n} (1-22)` : `👧 Girl DP ${n} • .girldp random • .girldp ${n} (1-22)`;
     const portraitIdx = (n * 7 + (gender === 'boy' ? 3 : 11)) % 100;
     const portrait = () => fetchImageBuffer(
         `https://randomuser.me/api/portraits/${gender === 'boy' ? 'men' : 'women'}/${portraitIdx}.jpg`);
@@ -350,10 +368,15 @@ async function dogImage(sock, chatId, message) {
 }
 
 async function animeGirl(sock, chatId, message, n) {
-    // Existing: animegirl1=waifu, 2=neko, 3=megumin. 4/5 use new categories.
-    const plan = n === 4
-        ? { label: '🦊 Anime Girl 4', sources: [() => nekosBest('kitsune'), () => nekosLife('fox_girl'), () => waifuIm('kitsune')] }
-        : { label: '🌸 Anime Girl 5', sources: [() => waifuPics('shinobu'), () => waifuIm('shinobu'), () => nekosLife('waifu'), () => nekosBest('neko')] };
+    // Categories: 1=waifu, 2=neko, 3=megumin, 4=kitsune, 5=shinobu.
+    const plans = {
+        1: { label: '🌸 Anime Girl 1 • .animegirl random • .animegirl 1 (1-5)', sources: [() => waifuPics('waifu'), () => nekosBest('waifu'), () => nekosLife('waifu')] },
+        2: { label: '🐱 Anime Girl 2 • .animegirl random • .animegirl 2 (1-5)', sources: [() => waifuPics('neko'), () => nekosBest('neko'), () => nekosLife('neko')] },
+        3: { label: '💥 Anime Girl 3 • .animegirl random • .animegirl 3 (1-5)', sources: [() => waifuPics('megumin'), () => nekosBest('waifu'), () => nekosLife('waifu')] },
+        4: { label: '🦊 Anime Girl 4 • .animegirl random • .animegirl 4 (1-5)', sources: [() => nekosBest('kitsune'), () => nekosLife('fox_girl'), () => waifuIm('kitsune')] },
+        5: { label: '🌸 Anime Girl 5 • .animegirl random • .animegirl 5 (1-5)', sources: [() => waifuPics('shinobu'), () => waifuIm('shinobu'), () => nekosLife('waifu'), () => nekosBest('neko')] }
+    };
+    const plan = plans[n];
     try {
         const buffer = await firstImage(plan.sources);
         await sendImage(sock, chatId, message, buffer, plan.label);
@@ -417,7 +440,7 @@ async function aiUpscale(input, requestedScale) {
 
 async function upscale(sock, chatId, message, n) {
     const capped = Math.min(n, 4);
-    await withRepliedImage(sock, chatId, message, `upscale${n}`, async (input, target) => {
+    await withRepliedImage(sock, chatId, message, `upscale ${n}`, async (input, target) => {
         try {
             const out = await aiUpscale(input, n);
             await sendImage(sock, chatId, message, out,
@@ -439,10 +462,10 @@ async function upscale(sock, chatId, message, n) {
 async function enhance(sock, chatId, message, n) {
     // The remini/upscale providers expose no strength parameter, so enhanceN
     // is done locally where the strength is real and distinct per number.
-    const amount = { 1: 0.5, 4: 1.0, 8: 1.6, 16: 2.4 }[n];
-    const contrast = { 1: 1.03, 4: 1.07, 8: 1.12, 16: 1.18 }[n];
-    const saturation = { 1: 1.05, 4: 1.12, 8: 1.2, 16: 1.3 }[n];
-    await withRepliedImage(sock, chatId, message, `enhance${n}`, async (input, target) => {
+    const amount = 0.5 + (n - 1) * (1.9 / 15);
+    const contrast = 1.03 + (n - 1) * (0.15 / 15);
+    const saturation = 1.05 + (n - 1) * (0.25 / 15);
+    await withRepliedImage(sock, chatId, message, `enhance ${n}`, async (input, target) => {
         const filter = `unsharp=5:5:${amount}:5:5:0.0,eq=contrast=${contrast}:saturation=${saturation}`;
         const out = await ffmpegImage(input, target, filter);
         await sendImage(sock, chatId, message, out,
@@ -472,7 +495,7 @@ async function colorize(sock, chatId, message) {
     // colourise a greyscale photo, so say so instead of faking a result.
     await reply(sock, chatId, message,
         '🎨 *Colorize*\nA real colourisation API is not available in this bot right now, so I cannot honestly colourise that photo.\n' +
-        'What I can do: reply to the image with *.enhance8* (sharpen/contrast/colour boost) or *.upscale2* (bigger + sharper).');
+        'What I can do: reply to the image with *.enhance 8* (sharpen/contrast/colour boost) or *.upscale 2* (bigger + sharper).');
 }
 
 async function removebg2(sock, chatId, message, arg) {
@@ -616,28 +639,39 @@ function fontStyle(n, text) {
 const FONT_MAX = 200;
 
 async function fontCommand(sock, chatId, message, cmd, arg) {
-    const text = String(arg || '').trim().slice(0, FONT_MAX);
-    if (cmd === 'font' && !text) {
-        const lines = FONT_BASE.map(([name, fn], i) => `*.font${i + 1}* ${name}: ${fn('Abc 123')}`);
-        await reply(sock, chatId, message,
-            `🔤 *FANCY FONTS* — ${FONT_BASE.length} distinct base styles, *.font1* to *.font105* total ` +
-            `(numbers past ${FONT_BASE.length} combine a style with a decoration).\n` +
-            `Usage: *.font42 your text*\n\n${lines.join('\n')}`);
-        return;
+    // .font <text> random style; .font 42 <text> / .font42 <text> style 42;
+    // .font alone lists styles. .fancy is an unlisted alias (style 4).
+    let n = null;
+    let text = String(arg || '').trim();
+    const numbered = /^font(\d+)$/.exec(cmd);
+    if (numbered) {
+        n = Number(numbered[1]);
+        if (n < 1 || n > 105) {
+            await reply(sock, chatId, message,
+                `❌ *.font* styles run 1-105. Send *.font hello* for a random style, or *.font 42 hello* / *.font42 hello* to pick one.`);
+            return;
+        }
+    } else if (cmd === 'font') {
+        const parsed = parseVariantArg(text, 105, 'font');
+        if (parsed.error) { await reply(sock, chatId, message, parsed.error); return; }
+        if (parsed.n) { n = parsed.n; text = parsed.rest; }
+    } else if (cmd === 'fancy') {
+        n = 4;
     }
+    text = text.slice(0, FONT_MAX);
     if (!text) {
+        if (cmd === 'font' && !n) {
+            const lines = FONT_BASE.map(([name, fn], i) => `*.font ${i + 1}* ${name}: ${fn('Abc 123')}`);
+            await reply(sock, chatId, message,
+                `🔤 *FANCY FONTS* — *.font hello* sends a random style (1-105). ` +
+                `Pick one with *.font 42 hello* or *.font42 hello*.\n\n${lines.join('\n')}`);
+            return;
+        }
         await reply(sock, chatId, message,
-            `🔤 Usage: *.${cmd} <text>*\nExample: *.${cmd} hello*\nSend *.font* alone to list all styles.`);
+            `🔤 Usage: *.font <text>* for a random style, or *.font ${n || 42} <text>* for style ${n || 42} (1-105).\nExample: *.font hello*`);
         return;
     }
-    if (cmd === 'font') {
-        const samples = [];
-        for (let i = 1; i <= 15; i += 1) samples.push(`*.font${i}* ${fontStyle(i, text)}`);
-        await reply(sock, chatId, message,
-            `🔤 Samples for "${text.slice(0, 40)}" — use *.font1* to *.font105* for one style:\n\n${samples.join('\n')}`);
-        return;
-    }
-    const n = cmd === 'fancy' ? 4 : parseInt(cmd.slice(4), 10);
+    if (!n) n = randomVariant(105);
     await reply(sock, chatId, message, fontStyle(n, text));
 }
 
@@ -707,40 +741,66 @@ async function fakechat(sock, chatId, message, arg) {
 
 const COMMANDS = [
     'igmp3', 'dlnpm',
-    'sound', ...Array.from({ length: 16 }, (_, i) => `sound${i + 1}`),
-    ...Array.from({ length: 22 }, (_, i) => `boydp${i + 1}`),
-    ...Array.from({ length: 22 }, (_, i) => `girldp${i + 1}`),
-    'dog', 'animegirl4', 'animegirl5',
-    ...Array.from({ length: 16 }, (_, i) => `upscale${i + 1}`),
-    'enhance1', 'enhance4', 'enhance8', 'enhance16',
+    'sound', 'boydp', 'girldp', 'dog', 'animegirl',
+    'upscale', 'enhance',
     'colorize', 'unblur', 'blurface', 'removebg2',
-    'font', 'fancy', ...Array.from({ length: 105 }, (_, i) => `font${i + 1}`),
+    'font', 'fancy',
     'toimg', 'tomp4', 'fakechat'
 ];
 const COMMAND_SET = new Set(COMMANDS);
+// Numbered forms are aliases of the base command, not separate commands.
+const PATTERN = VARIANT_PATTERN;
 
 async function handle(sock, chatId, message, cmd, arg, ctx = {}) {
     void ctx; // no owner-only commands in this pack
     const name = String(cmd || '').toLowerCase().replace(/^\./, '').trim();
-    if (!COMMAND_SET.has(name)) return false;
+    const numbered = VARIANT_PATTERN.exec(name);
+    if (!COMMAND_SET.has(name) && !numbered) return false;
     const argument = typeof arg === 'string' && arg.trim() ? arg : getCommandArg(message);
 
-    let m;
+    // Resolve variant number: ".girldp7" or ".girldp 7"; none = random.
+    const variant = async (base) => {
+        const max = VARIANT_RANGES[base];
+        if (numbered && numbered[1] === base) {
+            const n = Number(numbered[2]);
+            if (n < 1 || n > max) {
+                await reply(sock, chatId, message,
+                    `❌ *.${base}* variants run 1-${max}. Send *.${base}* for a random one, or *.${base} ${Math.min(7, max)}* / *.${base}${Math.min(7, max)}* to pick one.`);
+                return undefined; // error already replied
+            }
+            return n;
+        }
+        const parsed = parseVariantArg(argument, max, base);
+        if (parsed.error) { await reply(sock, chatId, message, parsed.error); return undefined; }
+        return parsed.n; // may be null = random (sound handles its own list)
+    };
+
     if (name === 'igmp3') await igmp3(sock, chatId, message, argument);
     else if (name === 'dlnpm') await dlnpm(sock, chatId, message, argument);
-    else if (name === 'sound') await soundPreset(sock, chatId, message, 0);
-    else if ((m = /^sound(\d+)$/.exec(name))) await soundPreset(sock, chatId, message, Number(m[1]));
-    else if ((m = /^boydp(\d+)$/.exec(name))) await dpImage(sock, chatId, message, 'boy', Number(m[1]));
-    else if ((m = /^girldp(\d+)$/.exec(name))) await dpImage(sock, chatId, message, 'girl', Number(m[1]));
-    else if (name === 'dog') await dogImage(sock, chatId, message);
-    else if ((m = /^animegirl([45])$/.exec(name))) await animeGirl(sock, chatId, message, Number(m[1]));
-    else if ((m = /^upscale(\d+)$/.exec(name))) await upscale(sock, chatId, message, Number(m[1]));
-    else if ((m = /^enhance(1|4|8|16)$/.exec(name))) await enhance(sock, chatId, message, Number(m[1]));
-    else if (name === 'colorize') await colorize(sock, chatId, message);
+    else if (name === 'sound' || numbered?.[1] === 'sound') {
+        const n = await variant('sound');
+        if (n !== undefined) await soundPreset(sock, chatId, message, n || 0);
+    } else if (name === 'boydp' || numbered?.[1] === 'boydp') {
+        const n = await variant('boydp');
+        if (n !== undefined) await dpImage(sock, chatId, message, 'boy', n || randomVariant(22));
+    } else if (name === 'girldp' || numbered?.[1] === 'girldp') {
+        const n = await variant('girldp');
+        if (n !== undefined) await dpImage(sock, chatId, message, 'girl', n || randomVariant(22));
+    } else if (name === 'dog') await dogImage(sock, chatId, message);
+    else if (name === 'animegirl' || numbered?.[1] === 'animegirl') {
+        const n = await variant('animegirl');
+        if (n !== undefined) await animeGirl(sock, chatId, message, n || randomVariant(5));
+    } else if (name === 'upscale' || numbered?.[1] === 'upscale') {
+        const n = await variant('upscale');
+        if (n !== undefined) await upscale(sock, chatId, message, n || [2, 3, 4][Math.floor(Math.random() * 3)]);
+    } else if (name === 'enhance' || numbered?.[1] === 'enhance') {
+        const n = await variant('enhance');
+        if (n !== undefined) await enhance(sock, chatId, message, n || [1, 4, 8, 16][Math.floor(Math.random() * 4)]);
+    } else if (name === 'colorize') await colorize(sock, chatId, message);
     else if (name === 'unblur') await unblur(sock, chatId, message);
     else if (name === 'blurface') await blurface(sock, chatId, message);
     else if (name === 'removebg2') await removebg2(sock, chatId, message, argument);
-    else if (name === 'font' || name === 'fancy' || /^font\d+$/.test(name)) {
+    else if (name === 'font' || name === 'fancy' || numbered?.[1] === 'font') {
         await fontCommand(sock, chatId, message, name, argument);
     } else if (name === 'toimg') await toimg(sock, chatId, message);
     else if (name === 'tomp4') await tomp4(sock, chatId, message);
@@ -749,4 +809,4 @@ async function handle(sock, chatId, message, cmd, arg, ctx = {}) {
     return true;
 }
 
-module.exports = { handle, COMMANDS };
+module.exports = { handle, COMMANDS, PATTERN };

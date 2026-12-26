@@ -2175,10 +2175,18 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await removebgCommand.exec(sock, message, userMessage.split(' ').slice(1));
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.remini') || userMessage.startsWith('.enhance') || userMessage.startsWith('.upscale'):
+            case userMessage.startsWith('.remini'):
                 await reminiCommand(sock, chatId, message, userMessage.split(' ').slice(1));
                 commandExecuted = true;
                 break;
+            case /^\.(enhance|upscale)(\d+)?(\s|$)/.test(userMessage): {
+                // One base command each: no number = random strength/scale,
+                // ".enhance 8" / ".enhance8" picks variant 8 (1-16).
+                const token = userMessage.split(/\s+/)[0].slice(1).toLowerCase();
+                await require('./commands/jawadMedia').handle(sock, chatId, message, token, userMessage.split(/\s+/).slice(1).join(' '));
+                commandExecuted = true;
+                break;
+            }
             case userMessage.startsWith('.broadcast') || userMessage.startsWith('.bc'): {
                 const bcArgs = rawText.replace(/^\.(?:broadcast|bc)\b/i, '').trim();
                 await broadcastCommand(sock, chatId, message, bcArgs);

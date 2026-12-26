@@ -386,7 +386,7 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
     for (const pack of ['./jawadFun', './jawadMedia', './jawadGroup', './jawadUtil']) {
         try {
             const mod = require(pack);
-            if (mod?.COMMANDS?.includes(cmd) && await mod.handle(sock, chatId, message, cmd, arg, { isOwner, isGroup })) {
+            if ((mod?.COMMANDS?.includes(cmd) || mod?.PATTERN?.test(cmd)) && await mod.handle(sock, chatId, message, cmd, arg, { isOwner, isGroup })) {
                 return true;
             }
         } catch (err) {
