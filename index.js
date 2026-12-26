@@ -53,7 +53,7 @@ if (process.env.PORT && !process.env.BOT_CHILD) {
                     return;
                 }
                 console.log('[SESSION] SESSION_ID submitted via Render page. Restarting bot...');
-                res.end(healthPageHtml({ hasSession: true, sessionId: result.sessionId, message: 'SESSION_ID saved. Bot is restarting — also add it in Render -> Environment -> SESSION_ID so it survives redeploys.' }));
+                res.end(healthPageHtml({ hasSession: true, sessionId: result.sessionId, message: 'SESSION_ID saved. Bot is restarting — also add it as the SESSION_ID environment variable on your KataBump server so it survives redeploys.' }));
                 setTimeout(() => { try { global.__botChildRef?.child?.kill('SIGTERM'); } catch (_) {} }, 500);
             });
             return;

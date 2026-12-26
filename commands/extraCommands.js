@@ -784,7 +784,7 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
         return true;
     }
     if (cmd === 'linksite' || cmd === 'paircode' || cmd === 'session') {
-        await reply('⚡ *DEPLOY TRESFOR-XD ON RENDER*\n\n1. Create account: https://render.com/register\n2. Deploy your bot: https://render.com/deploy?repo=https://github.com/TresforWrld/TRESFOR-XD\n3. Open your Render service URL and submit your SESSION_ID in the form.\n4. Follow the TRESFOR-XD channel for updates.\n\nGuide: https://anicadetech.web.app/bots');
+        await reply('⚡ *DEPLOY TRESFOR-XD*\n\nYou do NOT need a Render account.\n\n1. Create your KataBump account via this referral link: https://rl.katabump.fr/497e26\n2. GitHub is optional — star/fork: https://github.com/TresforWrld/TRESFOR-XD\n3. Get your SESSION_ID: open https://tresfor-xd-link.onrender.com, enter your WhatsApp number.\n4. Deploy on your KataBump server with your SESSION_ID, press Start, send .menu to test.\n5. Follow the TRESFOR-XD channel for updates.\n\nGuide: https://anicadetech.xyz/bots');
         return true;
     }
     if (cmd === 'rps') {

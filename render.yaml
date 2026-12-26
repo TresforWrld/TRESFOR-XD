@@ -1,7 +1,6 @@
-# TRESFOR-XD on Render — no panel needed.
-# 1. Deploy, then submit your SESSION_ID on your Render service URL
-# 2. Deploy: https://render.com/deploy?repo=https://github.com/TresforWrld/TRESFOR-XD
-# 3. Paste SESSION_ID when Render asks, then deploy.
+# Internal hosting config (owner's linking/bot service).
+# Users do NOT create a Render account — deploy guide: https://anicadetech.xyz/bots
+# Users deploy on KataBump: https://rl.katabump.fr/497e26
 # Free plan notes: service sleeps after ~15 min without HTTP traffic
 # (first message after sleep is delayed while it wakes), disk is ephemeral
 # (session is restored from SESSION_ID on every start), 512 MB RAM.

@@ -94,18 +94,19 @@
 <a href="https://github.com/TresforWrld/TRESFOR-XD/fork"><img src="https://img.shields.io/badge/Fork_the_repo-181717?style=for-the-badge&logo=github&logoColor=white" alt="Fork the repo" /></a>
 </p>
 
-Start at **[anicadetech.xyz/bots](https://anicadetech.xyz/bots)** — the site guides you step by step (Render or KataBump). TRESFOR-XD can also be deployed on **Katabump**. No commands to type on your own computer.
+Start at **[anicadetech.xyz/bots](https://anicadetech.xyz/bots)** — the site guides you step by step. **You do NOT need a Render account.** The only account you need is **KataBump**; GitHub is optional, only to star or fork this repository. No commands to type on your own computer.
 
 | Step | What to do |
 |:---:|---|
 | 1️⃣ | **Create your KataBump account via [this referral link](https://rl.katabump.fr/497e26)** so the referral is applied |
-| 2️⃣ | **Create a server** and choose Node.js (version 18 or newer) |
-| 3️⃣ | **Download the bot** from GitHub: **Code → Download ZIP** |
-| 4️⃣ | **Upload** the ZIP in your server's file manager and unarchive it, with `main.js` in the main folder |
-| 5️⃣ | **Edit** `settings.js` with your name and number |
-| 6️⃣ | **Press Start** and watch the console |
-| 7️⃣ | **Pair:** enter your number like `2607XXXXXXXX`, then on your phone open **WhatsApp → Linked Devices → Link with phone number** and type the code |
-| 8️⃣ | Send `.menu` 🎉 |
+| 2️⃣ | **GitHub (optional):** star or fork this repository — not required to deploy |
+| 3️⃣ | **Create a server** on KataBump and choose Node.js (version 18 or newer) |
+| 4️⃣ | **Download the bot** from GitHub: **Code → Download ZIP** |
+| 5️⃣ | **Upload** the ZIP in your server's file manager and unarchive it, with `main.js` in the main folder |
+| 6️⃣ | **Edit** `settings.js` with your name and number |
+| 7️⃣ | **Press Start** and watch the console |
+| 8️⃣ | **Get your SESSION_ID:** open the [linking site](https://tresfor-xd-link.onrender.com), enter your WhatsApp number like `2607XXXXXXXX` and get your SESSION_ID / pairing code, then set it on your KataBump server |
+| 9️⃣ | Send `.menu` 🎉 |
 
 > Audio effects and AI photo styles need `ffmpeg` on the server.
 
