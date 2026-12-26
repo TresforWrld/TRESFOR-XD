@@ -8,13 +8,13 @@
 
 <br/>
 
-<img src="https://readme-typing-svg.demolab.com?font=Fredoka+One&size=28&pause=1000&color=00D4FF&center=true&vCenter=true&width=640&height=50&lines=300%2B+Commands.+Zero+Limits.;Music+%E2%80%A2+Media+%E2%80%A2+Anime+%E2%80%A2+AI+%E2%80%A2+Moderation;Built+by+Tresfor+Wrld+%28ANICADE+Tech%29" alt="Typing animation" />
+<img src="https://readme-typing-svg.demolab.com?font=Fredoka+One&size=28&pause=1000&color=00D4FF&center=true&vCenter=true&width=640&height=50&lines=650+Commands.+Zero+Limits.;Music+%E2%80%A2+Media+%E2%80%A2+Anime+%E2%80%A2+AI+%E2%80%A2+Moderation;Built+by+Tresfor+Wrld+%28ANICADE+Tech%29" alt="Typing animation" />
 
 <br/>
 
 <!-- CMD_COUNT_START -->
 <img src="https://img.shields.io/badge/VERSION-2.0-00d4ff?style=for-the-badge&logo=github&logoColor=white" alt="Version 2.0" />
-<img src="https://img.shields.io/badge/COMMANDS-300%2B-ff4500?style=for-the-badge&logo=gnometerminal&logoColor=white" alt="300+ commands" />
+<img src="https://img.shields.io/badge/COMMANDS-650-ff4500?style=for-the-badge&logo=gnometerminal&logoColor=white" alt="650 commands" />
 <img src="https://img.shields.io/badge/BAILEYS-MULTI--DEVICE-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Baileys multi-device" />
 <img src="https://img.shields.io/badge/LICENSE-MIT-ffa500?style=for-the-badge&logo=opensourceinitiative&logoColor=white" alt="MIT License" />
 <!-- CMD_COUNT_END -->
@@ -40,7 +40,7 @@
 
 ## 👁️ What is TRESFOR-XD?
 
-> **A multi-device WhatsApp bot with <!-- CMD_TEXT_START -->300+<!-- CMD_TEXT_END --> commands** for music and media, group protection, study help, AI tools, games and anime.
+> **A multi-device WhatsApp bot with <!-- CMD_TEXT_START -->650<!-- CMD_TEXT_END --> commands** for music and media, group protection, study help, AI tools, games, anime, sports, faith and fun. Every command reacts with its own emoji, and `.menu` shows a clean header with a tappable section selector (full list behind Read more).
 
 <table>
 <tr>
@@ -63,6 +63,12 @@
 .lockat 22:00              close the group every night
 .cite author|year|title|source
 .wordle                    start a word game
+.horoscope leo             daily horoscope
+.surah 36                  surah audio + translation
+.praytime Lusaka           prayer times
+.font 42 hello             fancy font style 42 (.font hello = random)
+.girldp                    random profile pic (.girldp 7 = pick one)
+.vote Ready?|Yes|No        group poll
 ```
 
 <img src="assests/divider.svg" alt="" width="100%" />
@@ -73,13 +79,19 @@
 
 | Area | What you get |
 |---|---|
-| 🎵 **Media** | Song, video and social downloads, stickers, view-once saving, status tools |
+| 🎵 **Media** | Song, video and social downloads (music: 3 tap options — Audio MP3 / Audio File / Voice Note), stickers, view-once saving, status tools |
+| 📂 **Menu** | Clean header (owner, commands, runtime, deploy link), sections behind Read more, tappable section selector |
+| ✨ **Reactions** | Every command reacts to your message with a suitable emoji |
+| 🔢 **Variants** | One base command, random by default — add a number to pick: `.girldp 7`, `.font 42 hello`, `.sound 3`, `.upscale 4` |
 | 🎚️ **Audio effects** | Bass, nightcore, 8D, echo, reverb, robot, speed and volume controls |
 | 🛡️ **Group protection** | Anti-link, anti-tag, anti-badword, anti-spam, slowmode, join requests, scheduled lock and unlock |
 | 🎓 **University** | Definitions, citations, outlines, references, grammar checks, GPA and reminders |
 | 🤖 **AI** | Chat, image generation and photo style conversion |
-| 🧰 **Utilities** | Calculator, QR, currency, crypto, hashing, encoding, earthquakes and a site security check |
+| 🧰 **Utilities** | Calculator, QR, currency, crypto, gold price, whois/IP lookup, notes, fake chat, manga search, speed test, hashing, encoding |
 | 🎮 **Games** | Wordle, scramble, riddles, flags, trivia, hangman, Connect4, tic-tac-toe, aviator |
+| 🔮 **Fun & fantasy** | Horoscope, fantasy roleplay (zombie, vampire, dragonfire…), rizz, pickup lines, ship names |
+| ⚽ **Sports** | Cricket and football scores and fixtures |
+| 🕌 **Faith** | Bible verse, Quran verse, surah audio (1–114), prayer times |
 | 🎌 **Anime** | Title lookup with ANICADE links, A-Z index, recommendations and reactions |
 | 🤖 **Mini-bot** | Pair additional numbers from a running bot |
 | 🔄 **Updates** | `.checkupdate` and `.update` from chat |
