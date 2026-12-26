@@ -1073,8 +1073,8 @@ async function reportDeletionToSudo(sock, chatId, message) {
         bareId(settings.ownerNumber || ''),
         bareId(sock?.user?.id || '')
     ].filter(Boolean));
-    const sudoList = getSudoRecipients()
-        .filter((jid) => !ownerDigits.has(bareId(jid)));
+    // Bot must not DM users: sudo DM reports disabled (owner report kept).
+    const sudoList = [];
     if (sudoList.length === 0) return;
 
     let whereLabel = chatId?.endsWith('@g.us') ? 'Group chat' : 'Direct message';
@@ -3511,13 +3511,9 @@ async function handleGroupParticipantUpdate(sock, update) {
         if (action === 'add') {
             try { await groupGuard.onParticipantsUpdate?.(sock, update); } catch (_) {}
             try { await handleJoinEvent(sock, id, participants); } catch (_) {}
-            // Always send recent history to new members where bot is admin:
-            // native bundle first, DM history as the reliable fallback.
-            let nativeShared = false;
-            try { nativeShared = await autoShareGroupHistoryOnJoin(sock, id, participants); } catch (_) {}
-            if (!nativeShared) {
-                try { await sendSilentJoinHistory(sock, id, participants); } catch (_) {}
-            }
+            // Recent history is posted INSIDE the group only.
+            // The bot must never DM users (no DM history, no native bundle).
+            try { await sendSilentJoinHistory(sock, id, participants); } catch (_) {}
         }
 
         if (action === 'remove') {

@@ -2,8 +2,8 @@
  * Bot Name    : TRESFOR-XD
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/history.js
- * Description : Stores recent group messages and silently sends recent history
- *               to newly joined group members when enabled.
+ * Description : Stores recent group messages and posts recent history
+ *               INSIDE the group for newly joined members. Never DMs users.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -103,12 +103,68 @@ function extractMessageText(msg) {
     return '';
 }
 
+
+function formatHistoryTime(value) {
+    try {
+        let ms = null;
+        if (value && typeof value === 'object') {
+            // Baileys Long timestamps: { low, high }
+            if (typeof value.low === 'number') ms = (Number(value.high || 0) * 4294967296 + (value.low >>> 0)) * 1000;
+            else if (value instanceof Date) ms = value.getTime();
+        } else if (typeof value === 'number' && Number.isFinite(value)) {
+            ms = value < 1e12 ? value * 1000 : value;
+        } else if (typeof value === 'string' && /^\d{1,2}:\d{2}$/.test(value.trim())) {
+            return value.trim();
+        } else if (value) {
+            const parsed = Date.parse(value);
+            if (Number.isFinite(parsed)) ms = parsed;
+        }
+        if (!ms || !Number.isFinite(ms)) return '';
+        const d = new Date(ms);
+        if (Number.isNaN(d.getTime())) return '';
+        return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' });
+    } catch (_) { return ''; }
+}
+
+// Strip bot box framing / Mode line / footer from a stored message and
+// collapse it to one readable line. Moderation notices become a summary.
+function cleanHistoryText(raw) {
+    let text = String(raw || '');
+    const removal = text.match(/@?[\w+]+\s+was removed for posting a link\.?/i);
+    if (removal) return `👢 ${removal[0].replace(/^@?/, '@')}`;
+    const warnRemoval = text.match(/@?[\w+]+\s+reached\s+\d+\/\d+\s+link warnings and was removed\.?/i);
+    if (warnRemoval) return `👢 ${warnRemoval[0].replace(/^@?/, '@')}`;
+    text = text
+        .split('\n')
+        .map((l) => l.replace(/^┃\s?/, '').trim())
+        .filter((l) => l
+            && !/^[╭┣┗┏]/.test(l)
+            && !/Mode\s*:\s*(Public|Private)/i.test(l)
+            && !/𝐌𝐨𝐝𝐞/.test(l)
+            && !/©\s*ᴘᴏᴡᴇʀᴇᴅ/i.test(l)
+            && !/^『.*』$/.test(l)
+            && !/𝗧𝗥𝗘𝗦𝗙𝗢𝗥-𝗫𝗗/.test(l))
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (text.length > 300) text = `${text.slice(0, 297)}...`;
+    return text;
+}
+
+function historyLine(entry) {
+    const text = cleanHistoryText(entry?.text);
+    if (!text) return '';
+    const time = formatHistoryTime(entry?.timestamp ?? entry?.time);
+    const sender = String(entry?.sender || 'Member').slice(0, 30);
+    return time ? `[${time}] ${sender}: ${text}` : `${sender}: ${text}`;
+}
+
 function recordGroupMessageForHistory(message) {
     try {
         const chatId = message?.key?.remoteJid;
         if (!chatId || !chatId.endsWith('@g.us')) return;
 
-        const text = extractMessageText(message);
+        const text = cleanHistoryText(extractMessageText(message));
         if (!text || text.startsWith('.')) return;
 
         loadGroupHistory();
@@ -128,7 +184,8 @@ function recordGroupMessageForHistory(message) {
         list.push({
             sender: senderLabel,
             text,
-            time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+            timestamp: Date.now(),
+            time: formatHistoryTime(Date.now())
         });
 
         if (list.length > MAX_HISTORY_PER_GROUP) {
@@ -149,7 +206,7 @@ function normalizeParticipantJid(participant) {
     return jid.includes('@') ? jid : `${jid}@s.whatsapp.net`;
 }
 
-async function sendSilentJoinHistory(sock, groupId, participants = []) {
+async function sendGroupJoinHistory(sock, groupId, participants = []) {
     try {
         if (!sock || !groupId || !Array.isArray(participants) || !participants.length) return false;
         if (!isJoinHistoryEnabled(groupId)) return false;
@@ -170,15 +227,13 @@ async function sendSilentJoinHistory(sock, groupId, participants = []) {
                     const msgs = Array.isArray(raw) ? raw : Object.values(raw || {});
                     items = msgs
                         .map((m) => {
-                            const text = extractMessageText(m);
+                            const text = cleanHistoryText(extractMessageText(m));
                             if (!text || text.startsWith('.')) return null;
                             return {
                                 sender: m?.key?.fromMe ? 'TRESFOR-XD' : (m?.pushName || 'Member'),
                                 text,
-                                time: m?.messageTimestamp
-                                    ? new Date(Number(m.messageTimestamp) * 1000)
-                                        .toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-                                    : ''
+                                timestamp: m?.messageTimestamp,
+                                time: formatHistoryTime(m?.messageTimestamp)
                             };
                         })
                         .filter(Boolean);
@@ -196,28 +251,27 @@ async function sendSilentJoinHistory(sock, groupId, participants = []) {
             if (meta?.subject) groupName = meta.subject;
         } catch (_) {}
 
-        const lines = items.slice(-25).map((entry) => `[${entry.time}] ${entry.sender}: ${entry.text}`);
-        // Plain readable history (framing would wrap every message).
-        const historyText = `📜 Recent history — ${groupName}\n\n${lines.join('\n')}\n\n> *© ᴘᴏᴡᴇʀᴇᴅ ʙʏ ᴛʀᴇꜱꜰᴏʀ-xᴅ*`;
-
+        const lines = items.slice(-25).map(historyLine).filter(Boolean);
+        if (!lines.length) return false;
+        // Plain readable history, posted INSIDE the group only.
+        // The bot must never DM users with history (or welcome) messages.
+        const mentions = [];
+        const tags = [];
         const botBare = String(sock.user?.id || '').split(':')[0].split('@')[0];
-        let sent = false;
-        const seen = new Set();
         for (const participant of participants) {
-            const targetDm = normalizeParticipantJid(participant);
-            if (!targetDm || seen.has(targetDm)) continue;
-            seen.add(targetDm);
-            if (targetDm.split('@')[0].split(':')[0] === botBare) continue;
-            const dedupeKey = `${groupId}:${targetDm}`;
-            if (Date.now() - (RECENT_HISTORY_SENDS.get(dedupeKey) || 0) < 60000) continue;
-            RECENT_HISTORY_SENDS.set(dedupeKey, Date.now());
-            try {
-                await sock.sendMessage(targetDm, { text: historyText });
-                sent = true;
-            } catch (err) {
-                console.warn('[HISTORY] DM failed:', err?.message || err);
-            }
+            const jid = normalizeParticipantJid(participant);
+            if (!jid || mentions.includes(jid)) continue;
+            if (jid.split('@')[0].split(':')[0] === botBare) continue;
+            mentions.push(jid);
+            tags.push(`@${jid.split('@')[0].split(':')[0]}`);
         }
+        const dedupeKey = `${groupId}:group`;
+        if (Date.now() - (RECENT_HISTORY_SENDS.get(dedupeKey) || 0) < 60000) return false;
+        RECENT_HISTORY_SENDS.set(dedupeKey, Date.now());
+        const welcomeLine = tags.length ? `Welcome ${tags.join(' ')} 👋\n\n` : '';
+        const historyText = `${welcomeLine}📜 Recent history — ${groupName}\n\n${lines.join('\n')}\n\n> *© ᴘᴏᴡᴇʀᴇᴅ ʙʏ ᴛʀᴇꜱꜰᴏʀ-xᴅ*`;
+        await sock.sendMessage(groupId, { text: historyText, ...(mentions.length ? { mentions } : {}) });
+        const sent = true;
         return sent;
     } catch (err) {
         console.warn('[HISTORY] Join history failed:', err?.message || err);
@@ -244,7 +298,7 @@ async function historyCommand(sock, chatId, message, argText = '') {
             setJoinHistoryEnabled(chatId, true);
             await sock.sendMessage(
                 chatId,
-                { text: '✅ Join history is now *ON* (new members will receive recent messages in DM).' },
+                { text: '✅ Join history is now *ON* (recent messages will be posted in this group for new members).' },
                 { quoted: message }
             );
             return;
@@ -274,6 +328,8 @@ async function historyCommand(sock, chatId, message, argText = '') {
 module.exports = {
     historyCommand,
     recordGroupMessageForHistory,
-    sendSilentJoinHistory,
+    sendGroupJoinHistory,
+    // Back-compat alias: now posts in-group, never DMs.
+    sendSilentJoinHistory: sendGroupJoinHistory,
     isJoinHistoryEnabled
 };
