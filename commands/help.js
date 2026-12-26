@@ -10,7 +10,6 @@
  * ============================================================================ */
 
 const settings = require('../settings');
-const { sendOptionMenu, getChoice } = require('../lib/downloadOptions');
 const fs = require('fs');
 const path = require('path');
 
@@ -106,45 +105,11 @@ function resolveModeLabel() {
     return 'Public';
 }
 
-function formatRuntime(totalSeconds = process.uptime()) {
-    let sec = Math.max(0, Math.floor(totalSeconds));
-    const d = Math.floor(sec / 86400); sec %= 86400;
-    const h = Math.floor(sec / 3600); sec %= 3600;
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return d > 0 ? `${d}d ${h}h ${m}m ${s}s` : `${h}h ${m}m ${s}s`;
-}
-
-// Menu top box: JAWAD-MD field order (Owner, Commands, Runtime, Prefix,
-// Mode, Version, then Deploy/Powered necessities) rendered in
-// TRESFOR-XD's existing universal Unicode style. Do not change glyphs.
-function buildTopBoxLines({ botName = '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃', prefix = '.', mode = 'Public' } = {}) {
-    const totalCommands = getMenuSections(prefix)
-        .reduce((sum, sec) => sum + sec.commands.length, 0);
-    return [
-        `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
-        `┃ ⌬ 𝐎𝐰𝐧𝐞𝐫 : ${settings.botOwner || 'Tresfor Wrld'}`,
-        `┃ ⌬ 𝐂𝐨𝐦𝐦𝐚𝐧𝐝𝐬 : ${totalCommands}`,
-        `┃ ⌬ 𝐑𝐮𝐧𝐭𝐢𝐦𝐞 : ${formatRuntime()}`,
-        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
-        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`,
-        `┃ ⌬ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧 : ${settings.version || '2.0'}`,
-        `┃ ⌬ 𝐃𝐞𝐩𝐥𝐨𝐲 : anicadetech.web.app/bots`,
-        `┃ ⌬ 𝐏𝐨𝐰𝐞𝐫𝐞𝐝 : ANICADE™ TECH`
-    ];
-}
-
 function getRawMenuSections(prefix) {
     return [
         {
             title: '🌐 CORE INFO',
             commands: [
-                { cmd: `${prefix}cmdsections` },
-                { cmd: `${prefix}sec <name|#>` },
-                { cmd: `${prefix}new` },
-                { cmd: `${prefix}requestcmd <idea>` },
-                { cmd: `${prefix}topmembers` },
-                { cmd: `${prefix}categories` },
                 { cmd: `${prefix}help` },
                 { cmd: `${prefix}menu` },
                 { cmd: `${prefix}newcmds`, addedAt: '2026-12-09T19:28:00Z' },
@@ -171,13 +136,6 @@ function getRawMenuSections(prefix) {
         {
             title: '👮 GROUP ADMIN',
             commands: [
-                { cmd: `${prefix}infogp` },
-                { cmd: `${prefix}infogrupo` },
-                { cmd: `${prefix}listreqs` },
-                { cmd: `${prefix}anularlink` },
-                { cmd: `${prefix}listadmin` },
-                { cmd: `${prefix}revoke` },
-                { cmd: `${prefix}antimention <on/off>` },
                 { cmd: `${prefix}add <number/@user>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}antigroupmention <on/off/kick>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}save [phone/@user/latest/list]`, addedAt: '2026-12-09T19:28:00Z' },
@@ -215,28 +173,12 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}goodbye <on/off>` },
                 { cmd: `${prefix}setgdesc <description>` },
                 { cmd: `${prefix}setgname <new name>` },
-                { cmd: `${prefix}setgpp` },
-                { cmd: `${prefix}end`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}gcpp`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}vote <q|opt|opt>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}vote2 <question>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}updategname <name>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}updategdesc <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}setwelcome <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}setgoodbye <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}grouplink`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}warnlist`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}accept`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}reject`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}requests`, addedAt: '2026-12-26T00:00:00Z' }
+                { cmd: `${prefix}setgpp` }
             ]
         },
         {
             title: '🔐 OWNER CONTROLS',
             commands: [
-                { cmd: `${prefix}clearsesi` },
-                { cmd: `${prefix}areact <on/off>` },
-                { cmd: `${prefix}autoreaction <on/off>` },
                 { cmd: `${prefix}tostatus [text/media]`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}broadcast [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}bc [scope] <message>`, addedAt: '2026-12-09T19:28:00Z' },
@@ -280,12 +222,6 @@ function getRawMenuSections(prefix) {
         {
             title: '🎓 UNIVERSITY',
             commands: [
-                { cmd: `${prefix}dict <word>` },
-                { cmd: `${prefix}thesaurus <word>` },
-                { cmd: `${prefix}finddoc <topic>` },
-                { cmd: `${prefix}translate <text> <lang>` },
-                { cmd: `${prefix}cancelremind <id>` },
-                { cmd: `${prefix}myreminders` },
                 { cmd: `${prefix}define <word>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}docfind <topic> [pdf|doc|md]`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}cite <auth|yr|title|src>`, addedAt: '2026-12-10T00:00:00Z' },
@@ -304,25 +240,12 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}evidence <statement>`, addedAt: UNI_ADDED_AT },
                 { cmd: `${prefix}essayplan <question>`, addedAt: UNI_ADDED_AT },
                 { cmd: `${prefix}grammar <text>`, addedAt: UNI_ADDED_AT },
-                { cmd: `${prefix}wordcount (reply)`, addedAt: UNI_ADDED_AT },
-                { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}convert <value> <from> <to>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}element <symbol/name>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}percentage <part> <whole>`, addedAt: '2026-12-25T00:00:00Z' }
+                { cmd: `${prefix}wordcount (reply)`, addedAt: UNI_ADDED_AT }
             ]
         },
         {
             title: '🎌 ANIME ANICADE',
             commands: [
-                { cmd: `${prefix}anirec` },
-                { cmd: `${prefix}anisite` },
-                { cmd: `${prefix}animewall` },
-                { cmd: `${prefix}animu` },
-                { cmd: `${prefix}animuquote` },
-                { cmd: `${prefix}randanime` },
-                { cmd: `${prefix}watchanime <title>` },
-                { cmd: `${prefix}wallpaper <query>` },
-                { cmd: `${prefix}awall` },
                 { cmd: `${prefix}anicade`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}anime <title>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}animerec`, addedAt: TODAY_ADDED_AT },
@@ -334,11 +257,6 @@ function getRawMenuSections(prefix) {
         {
             title: '🛠️ USEFUL TOOLS',
             commands: [
-                { cmd: `${prefix}tourl (reply media)` },
-                { cmd: `${prefix}screenshot <link>` },
-                { cmd: `${prefix}ssweb <link>` },
-                { cmd: `${prefix}iss` },
-                { cmd: `${prefix}app <name>` },
                 { cmd: `${prefix}calc <expression>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}qr <text>`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}shorten <link>`, addedAt: '2026-12-09T00:00:00Z' },
@@ -356,43 +274,12 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}crypto <coin>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}earthquake`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}npm <package>`, addedAt: EXTRA_ADDED_AT },
-                { cmd: `${prefix}gitstalk <user>`, addedAt: EXTRA_ADDED_AT },
-                { cmd: `${prefix}wthr <city>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}clock [timezone]`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}cd <seconds>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}type <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}cricket`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}circket`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}crescent`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}cupcoming`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}csearch <team>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}bibleverse`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}quranverse`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}football <team>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}goldprice`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}iplookup <ip>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}whois <domain>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}botinfo`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}serverinfo`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}ownercard`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}donate`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}dlnpm <package>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}manga <title>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}speedtest`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}fetch <link>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}praytime <city>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}surah <1-114/name>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}structure`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}mee`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}getlid`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}note <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}notes`, addedAt: '2026-12-26T00:00:00Z' }
+                { cmd: `${prefix}gitstalk <user>`, addedAt: EXTRA_ADDED_AT }
             ]
         },
         {
             title: '🤖 AI CHAT',
             commands: [
-                { cmd: `${prefix}dalle <prompt>` },
                 { cmd: `${prefix}gpt <question>` },
                 { cmd: `${prefix}gemini <question>` },
                 { cmd: `${prefix}imagine <prompt>` },
@@ -411,12 +298,6 @@ function getRawMenuSections(prefix) {
         {
             title: '📥 MEDIA DOWNLOADS',
             commands: [
-                { cmd: `${prefix}mp3 <song>` },
-                { cmd: `${prefix}music <song>` },
-                { cmd: `${prefix}ytmp3 <link>` },
-                { cmd: `${prefix}ig <link>` },
-                { cmd: `${prefix}insta <link>` },
-                { cmd: `${prefix}gdl <link>` },
                 { cmd: `${prefix}movie <title>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}apk <app name>`, addedAt: '2026-12-10T00:00:00Z' },
                 { cmd: `${prefix}yvideo <video name>`, addedAt: '2026-12-09T19:28:00Z' },
@@ -436,18 +317,6 @@ function getRawMenuSections(prefix) {
         {
             title: '🎨 MEDIA EDITOR',
             commands: [
-                { cmd: `${prefix}emix <emj1>+<emj2>` },
-                { cmd: `${prefix}enhance (reply image)` },
-                { cmd: `${prefix}upscale (reply image)` },
-                { cmd: `${prefix}rmbg (reply image)` },
-                { cmd: `${prefix}nobg (reply image)` },
-                { cmd: `${prefix}steal <packname>` },
-                { cmd: `${prefix}tg <link>` },
-                { cmd: `${prefix}stickertelegram <link>` },
-                { cmd: `${prefix}telesticker <link>` },
-                { cmd: `${prefix}spack <pack>` },
-                { cmd: `${prefix}ssearch <query>` },
-                { cmd: `${prefix}tomp3 (reply video)` },
                 { cmd: `${prefix}audiosticker (reply audio)`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}asticker (reply audio)`, addedAt: '2026-12-09T19:28:00Z' },
                 { cmd: `${prefix}sticker` },
@@ -463,18 +332,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}take <packname>` },
                 { cmd: `${prefix}emojimix <emj1>+<emj2>` },
                 { cmd: `${prefix}igs <insta link>` },
-                { cmd: `${prefix}igsc <insta link>` },
-                { cmd: `${prefix}toimg`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}tomp4`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}fakechat <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}colorize`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}unblur`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}blurface`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}removebg2`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}dog`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}animegirl`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}boydp`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}girldp`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}igsc <insta link>` }
             ]
         },
         {
@@ -503,9 +361,6 @@ function getRawMenuSections(prefix) {
         {
             title: '🎮 ARCADE GAMES',
             commands: [
-                { cmd: `${prefix}move <1-9>` },
-                { cmd: `${prefix}surrender` },
-                { cmd: `${prefix}gn <number>` },
                 { cmd: `${prefix}connect4 @user`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}c4 @user`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: 'c1-c7', addedAt: '2026-12-09T00:00:00Z' },
@@ -547,12 +402,6 @@ function getRawMenuSections(prefix) {
         {
             title: '🎉 SOCIAL FUN',
             commands: [
-                { cmd: `${prefix}shayri` },
-                { cmd: `${prefix}vibecheck @user` },
-                { cmd: `${prefix}lovenight @user` },
-                { cmd: `${prefix}char @user` },
-                { cmd: `${prefix}charcheck @user` },
-                { cmd: `${prefix}waste @user` },
                 { cmd: `${prefix}roast @user`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}flip`, addedAt: '2026-12-09T00:00:00Z' },
                 { cmd: `${prefix}coin`, addedAt: '2026-12-09T00:00:00Z' },
@@ -571,35 +420,12 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}wasted @user` },
                 { cmd: `${prefix}ship @user` },
                 { cmd: `${prefix}simp @user` },
-                { cmd: `${prefix}stupid @user [text]` },
-                { cmd: `${prefix}emoji`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}fan @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}cake @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}pickup`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}rizz @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}shipname <a> <b>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}chad @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}greenflag`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}horoscope <sign>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}lurk @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}marige @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}technologia @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}taroun @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}runmureed`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}bacha`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}bachi`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}repeat <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}nikal @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}fing @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}loading`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}spinner`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}rocket`, addedAt: '2026-12-26T00:00:00Z' }
+                { cmd: `${prefix}stupid @user [text]` }
             ]
         },
         {
             title: '🧩 CARDS EFFECTS',
             commands: [
-                { cmd: `${prefix}itssostupid` },
                 { cmd: `${prefix}heart` },
                 { cmd: `${prefix}horny` },
                 { cmd: `${prefix}circle` },
@@ -633,25 +459,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}wink` },
                 { cmd: `${prefix}facepalm` },
                 { cmd: `${prefix}quote` },
-                { cmd: `${prefix}loli` },
-                { cmd: `${prefix}shoot @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}sleep @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}smile @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}peck @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}blush @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}feed @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}shocked @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}bored @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}handhold @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}surprised @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}tired @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}sigh @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}nuzzle @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}headbang @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}nosebleed @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}bully @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}kill @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}cosplay`, addedAt: '2026-12-26T00:00:00Z' }
+                { cmd: `${prefix}loli` }
             ]
         },
         {
@@ -690,8 +498,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}alien`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}volume <0.1-10>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}tempo <0.25-4>`, addedAt: EXTRA_ADDED_AT },
-                { cmd: `${prefix}audiofx`, addedAt: EXTRA_ADDED_AT },
-                { cmd: `${prefix}sound`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}audiofx`, addedAt: EXTRA_ADDED_AT }
             ]
         },
         {
@@ -731,184 +538,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}rules [set/clear]`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}afk [reason]`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}poll <q|a|b>`, addedAt: EXTRA_ADDED_AT },
-                { cmd: `${prefix}autopoll [on/off]`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}linksite`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}tagadmins`, addedAt: EXTRA_ADDED_AT },
-                { cmd: `${prefix}antigcstatus <on/off>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}gcstatus <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}gcstatus2`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}delgcstatus`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}chreact`, addedAt: '2026-12-26T00:00:00Z' },
-            ]
-        },
-        {
-            title: '🤖 AI MODELS',
-            commands: [
-                { cmd: `${prefix}ai <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}chatgpt <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}gpt4 <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}gpt5 <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}gemini25 <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}deepseek <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}claude <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}grok <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}llama3 <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}mistral <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}copilot <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}perplexity <question>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}qwen3 <question>`, addedAt: '2026-12-25T00:00:00Z' }
-            ]
-        },
-        {
-            title: '✨ EXTRA FUN',
-            commands: [
-                { cmd: `${prefix}aura @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}compatibility @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}lovetest @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}sigma @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}boyfriend @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}girlfriend @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}bestfriend @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}clap @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}dance @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}bonk @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}neko`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}megumin`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}maid`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}garl`, addedAt: '2026-12-25T00:00:00Z' },
-            ]
-        },
-        {
-            title: '📥 EXTRA DOWNLOAD',
-            commands: [
-                { cmd: `${prefix}dl <link>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}igdl <link>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}ttdl <link>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}fbdl <link>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}gitclone <link>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}yts <song>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}drama <title>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}cartoon <title>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}chipmunk`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}baby`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}demon`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}toptt`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}igmp3 <link>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}pindl <link/query>`, addedAt: '2026-12-26T00:00:00Z' }
-            ]
-        },
-        {
-            title: '🎨 LOGO & FONTS',
-            commands: [
-                { cmd: `${prefix}logo <text>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}advglow <text>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}amongus <text>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}galaxy <text>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}clouds <text>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}beach <text>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}typography <text>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}font <text>`, addedAt: '2026-12-26T00:00:00Z' },
-            ]
-        },
-        {
-            title: '👑 EXTRA OWNER',
-            commands: [
-                { cmd: `${prefix}restart`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}shutdown`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}setppbot`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}block @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}unblock @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}blocklist`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}getbio @user`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}leave`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}uptime`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}link`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}join <link>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}everyone`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}ttt bot`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}guessnumber`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}rps [rock/paper/scissors]`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}dicebot`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}cpp`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}itquiz`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}binary`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}scores`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}c4 bot`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}mathquiz`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}anagram`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}lottery`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}bmi <kg> <m>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}password`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}sreact`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}audiosticker`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}status`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}status2`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}paymsg <amount>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}fs1`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}fs2`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}un1 @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}un2 @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}anticallmsg <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}sts`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}rs`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}caption <text>`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}getimage`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}ping2`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}menu2`, addedAt: '2026-12-26T00:00:00Z' }
-            ]
-        },
-        {
-            title: '🧙 FANTASY ROLEPLAY',
-            commands: [
-                { cmd: `${prefix}tsunami @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}volcano @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}tornado @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}hurricane @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}alieninvasion @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}zombie @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}vampire @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}werewolf @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}wizardmagic @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}fairy @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}mermaid @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}dragonfire @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}phoenix @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}pegasus @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}centaur @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}griffin @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}cyborg @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}ninja @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}samurai @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}viking @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}pirate @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}knight @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}gladiator @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}spartan @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}pharaoh @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}mayan @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}atlantis @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}olympus @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}valhalla @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}shaman @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}witchspell @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}necromancer @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}alchemist @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}monk @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}yogi @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}guru @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}sage @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}mystic @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}oracle @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}sorcerer @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}enchanter @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}conjurer @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}illusionist @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}diviner @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}seer @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}prophet @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}astral @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}medium @user`, addedAt: '2026-12-26T00:00:00Z' },
-                { cmd: `${prefix}telepath @user`, addedAt: '2026-12-26T00:00:00Z' }
+                { cmd: `${prefix}tagadmins`, addedAt: EXTRA_ADDED_AT }
             ]
         },
         {
@@ -1014,20 +644,6 @@ function buildNewCommandsSection(allCommands, nowMs = Date.now()) {
     };
 }
 
-function boldCommandNames(text) {
-    // Every command name in bold-sans unicode: .song -> .𝘀𝗼𝗻𝗴
-    return String(text).replace(/\.([a-zA-Z][a-zA-Z0-9]*)/g, (m, word) => {
-        const bold = [...word].map((ch) => {
-            const c = ch.charCodeAt(0);
-            if (c >= 97 && c <= 122) return String.fromCodePoint(0x1D5EE + c - 97);
-            if (c >= 65 && c <= 90) return String.fromCodePoint(0x1D5D4 + c - 65);
-            if (c >= 48 && c <= 57) return String.fromCodePoint(0x1D7EC + c - 48);
-            return ch;
-        }).join('');
-        return `.${bold}`;
-    });
-}
-
 function renderSectionLines(title, items = []) {
     const cleanTitle = formatSectionTitle(title);
     const out = [
@@ -1035,7 +651,7 @@ function renderSectionLines(title, items = []) {
         `┣┅╭┅『 ${cleanTitle} 』┅┈⊷`
     ];
     for (const item of items) {
-        out.push(`┃ ┣ ❏ ${boldCommandNames(item)}`);
+        out.push(`┃ ┣ ❏ ${item}`);
     }
     out.push(`┃ ╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
     return out;
@@ -1049,7 +665,19 @@ function buildUnicodeFrame({
     infoLines = [],
     sections = []
 }) {
-    const lines = buildTopBoxLines({ botName, prefix, mode });
+    const lines = [
+        `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
+        `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${userDisplay}`,
+        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
+        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`
+    ];
+
+    if (Array.isArray(infoLines) && infoLines.length > 0) {
+        lines.push(`┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
+        for (const infoLine of infoLines) {
+            lines.push(`┃ ${infoLine}`);
+        }
+    }
 
     lines.push(`┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
 
@@ -1063,63 +691,6 @@ function buildUnicodeFrame({
     lines.push(buildTinyCapsFooter(settings.botName || 'TRESFOR-XD'));
 
     return lines.join('\n').trim();
-}
-
-
-// WhatsApp "Read more" fold: a run of invisible left-to-right marks pushes
-// everything after it past WhatsApp's truncation point, so the message
-// collapses to the visible header with a "Read more" tap to expand.
-const READ_MORE_FOLD = '\u200e'.repeat(4001);
-
-function buildFoldedMenuText({ botName, userDisplay, prefix, mode, infoLines = [], sections = [] }) {
-    const headerLines = buildTopBoxLines({ botName, prefix, mode });
-    headerLines.push(`┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
-
-    const bodyLines = [`╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`];
-    for (const sec of sections) {
-        if (!sec || !sec.title) continue;
-        bodyLines.push(...renderSectionLines(sec.title, sec.items || []));
-    }
-    bodyLines.push(`┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
-    bodyLines.push('');
-    bodyLines.push(buildTinyCapsFooter(settings.botName || 'TRESFOR-XD'));
-
-    return `${headerLines.join('\n')}\n${READ_MORE_FOLD}\n${bodyLines.join('\n')}`;
-}
-
-const SECTION_PURPOSES = {
-    'CORE INFO': 'Menu, info & bot basics',
-    'GROUP ADMIN': 'Manage your group',
-    'OWNER CONTROLS': 'Bot owner settings',
-    'MINI BOT': 'Pair your own mini bot',
-    'UNIVERSITY': 'Study & research tools',
-    'ANIME ANICADE': 'Anime search & walls',
-    'USEFUL TOOLS': 'Everyday handy tools',
-    'AI CHAT': 'Chat & create with AI',
-    'MEDIA DOWNLOADS': 'Songs, videos & links',
-    'MEDIA EDITOR': 'Stickers & photo edits',
-    'TEXT STUDIO': 'Stylish text logos',
-    'ARCADE GAMES': 'Games to play in chat',
-    'WAIFU RANKS': 'Collect & rank waifus',
-    'SOCIAL FUN': 'Jokes, ships & vibes',
-    'CARDS EFFECTS': 'Fun profile cards',
-    'ANIME REACTIONS': 'Reaction GIFs & pics',
-    'GALLERY PIES': 'Country galleries',
-    'AUDIO EFFECTS': 'Voice & audio FX',
-    'AI PHOTO STYLES': 'Restyle your photos',
-    'GROUP PROTECTION': 'Anti-spam & safety',
-    'AI MODELS': 'Many AI models, one bot',
-    'EXTRA FUN': 'More fun commands',
-    'EXTRA DOWNLOAD': 'More downloaders',
-    'LOGO & FONTS': 'Logos & fancy fonts',
-    'EXTRA OWNER': 'Extra owner powers',
-    'REPO SOURCE': 'Bot source & repo',
-    'FANTASY ROLEPLAY': 'Fantasy roleplay fun'
-};
-
-function sectionDescription(sec) {
-    const purpose = SECTION_PURPOSES[stripLeadingDecoration(sec.title).toUpperCase()] || 'Tap to view commands';
-    return `${sec.commands.length} commands • ${purpose}`.slice(0, 72);
 }
 
 function extractQuotedText(message) {
@@ -1184,9 +755,9 @@ async function getSectionsMenuText(prefix = settings.prefix || '.', message = nu
             `✩ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧  : ${settings.version || '2.0'}`,
             `✩ 𝐎𝐰𝐧𝐞𝐫    : ${settings.botOwner || 'Tresfor Wrld'}`,
             `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${global.ytch || 'N/A'}`,
-            `✩ 𝐀𝐜𝐭𝐢𝐯𝐞 : ${totalCommands} Commands`,
+            `✩ 𝐀𝐜𝐭𝐢𝐯𝐞   : ⚡ ${totalCommands} Commands`,
             `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`,
-            `⚡ 𝐃𝐞𝐩𝐥𝐨𝐲 : anicadetech.web.app/bots`
+            `✩ 𝐃𝐞𝐩𝐥𝐨𝐲  : anicadetech.xyz/bots`
         ],
         sections: [
             {
@@ -1344,78 +915,11 @@ async function newCommandsCommand(sock, chatId, message) {
     }
 }
 
-async function sendMenuSelector(sock, chatId, message, fullMenuText = null, imageBuffer = null) {
-    const prefix = settings.prefix || '.';
-    const sections = getMenuSections(prefix);
-    const activeCount = sections.flatMap((sec) => sec.commands).length;
-    const newCount = sections.flatMap((sec) => sec.commands)
-        .filter((c) => c.addedAt && (Date.now() - new Date(c.addedAt).getTime()) < 30 * 24 * 60 * 60 * 1000).length;
-    const options = [
-        { id: 'menu:all', title: '📋 All Commands', description: `${activeCount} commands • full menu` },
-        { id: 'menu:new', title: '🆕 New Commands', description: `${newCount} added in the last month` },
-        ...sections.map((sec, i) => ({
-            id: `menu:s${i + 1}`,
-            title: [...sec.title].slice(0, 24).join(''),
-            description: sectionDescription(sec)
-        }))
-    ];
-    await sendOptionMenu(sock, chatId, {
-        text: fullMenuText || `🤖 TRESFOR-XD Menu\n${activeCount} Commands • Online 24/7\nChoose a section:`,
-        options,
-        quoted: message,
-        buttonText: '📂 Choose a Section',
-        footerText: '👇 Tap Read more for all commands, or pick a section below',
-        image: imageBuffer || undefined,
-        rawBody: Boolean(fullMenuText)
-    });
-}
-
-async function handleMenuSelection(sock, chatId, message) {
-    const choice = getChoice(message, 'menu');
-    if (!choice) return false;
-    const prefix = settings.prefix || '.';
-    if (choice === 'all') {
-        await helpCommand(sock, chatId, message, null, true);
-        return true;
-    }
-    if (choice === 'new') {
-        await newCommandsCommand(sock, chatId, message);
-        return true;
-    }
-    const sections = getMenuSections(prefix);
-    let section = null;
-    if (/^s\d+$/.test(choice)) {
-        section = sections[Number(choice.slice(1)) - 1];
-    } else {
-        // Typed replies: 1 = All Commands, 2.. = sections in selector order.
-        const index = Number(choice);
-        if (index === 1) {
-            await helpCommand(sock, chatId, message, null, true);
-            return true;
-        }
-        section = sections[index - 2];
-    }
-    if (!section) return false;
-    // Render the chosen section directly — title matching can miss
-    // emoji/decorated titles and silently send the wrong thing.
-    const { userDisplay, mentions } = resolveSenderInfo(message);
-    const text = buildUnicodeFrame({
-        botName: settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
-        userDisplay,
-        prefix,
-        mode: resolveModeLabel(),
-        sections: [{ title: section.title, items: section.commands.map((c) => c.cmd) }]
-    });
-    await sock.sendMessage(chatId, { text, ...getNewsletterContext(mentions) }, { quoted: message });
-    return true;
-}
-
-async function helpCommand(sock, chatId, message, _channelLink = null, forceFull = false) {
+async function helpCommand(sock, chatId, message) {
     let helpMessage = '';
 
     try {
         if (!sock || !chatId || !message?.key) return;
-
 
         const botName = settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
         const version = settings.version || '2.0';
@@ -1438,9 +942,7 @@ async function helpCommand(sock, chatId, message, _channelLink = null, forceFull
 
         const bottomNewSection = buildNewCommandsSection(activeCommands, nowMs);
 
-        // Visible part = bot-details header only (ends at Status: Online);
-        // every command section sits behind WhatsApp's Read more fold.
-        helpMessage = buildFoldedMenuText({
+        helpMessage = buildUnicodeFrame({
             botName,
             userDisplay,
             prefix,
@@ -1451,9 +953,9 @@ async function helpCommand(sock, chatId, message, _channelLink = null, forceFull
                 `✩ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧  : ${version}`,
                 `✩ 𝐎𝐰𝐧𝐞𝐫    : ${owner}`,
                 `✩ 𝐘𝐨𝐮𝐓𝐮𝐛𝐞  : ${ytChannel}`,
-                `✩ 𝐀𝐜𝐭𝐢𝐯𝐞 : ${activeCount} Commands`,
+                `✩ 𝐀𝐜𝐭𝐢𝐯𝐞   : ⚡ ${activeCount} Commands`,
                 `✩ 𝐒𝐭𝐚𝐭𝐮𝐬   : 🟢 Online 24/7`,
-                `⚡ 𝐃𝐞𝐩𝐥𝐨𝐲 : anicadetech.web.app/bots`
+            `✩ 𝐃𝐞𝐩𝐥𝐨𝐲  : anicadetech.xyz/bots`
             ],
             sections: [
                 ...categorySections,
@@ -1466,26 +968,28 @@ async function helpCommand(sock, chatId, message, _channelLink = null, forceFull
             path.join(__dirname, '../assets/bot_image.jpg')
         ];
         const imagePath = candidatePaths.find((p) => fs.existsSync(p));
-        const imageBuffer = imagePath ? fs.readFileSync(imagePath) : null;
 
-        if (forceFull) {
-            // Selector "All Commands": plain full menu, no selector again.
-            if (imageBuffer) {
-                await sock.sendMessage(chatId, {
+        if (imagePath) {
+            const imageBuffer = fs.readFileSync(imagePath);
+            await sock.sendMessage(
+                chatId,
+                {
                     image: imageBuffer,
                     caption: helpMessage,
                     ...getNewsletterContext(mentions)
-                }, { quoted: message });
-            } else {
-                await sock.sendMessage(chatId, {
+                },
+                { quoted: message }
+            );
+        } else {
+            console.error('[HELP] Bot image not found in:', candidatePaths);
+            await sock.sendMessage(
+                chatId,
+                {
                     text: helpMessage,
                     ...getNewsletterContext(mentions)
-                }, { quoted: message });
-            }
-        } else {
-            // One single message: full menu as the body, bot image as
-            // header, section selector attached as the button.
-            await sendMenuSelector(sock, chatId, message, helpMessage, imageBuffer);
+                },
+                { quoted: message }
+            );
         }
     } catch (error) {
         console.error('[HELP] Error in help command:', error?.message || error);
@@ -1509,100 +1013,5 @@ module.exports.newCommandsCommand = newCommandsCommand;
 module.exports.getNewCommandsMenuText = getNewCommandsMenuText;
 module.exports.sectionsCommand = sectionsCommand;
 module.exports.getSectionsMenuText = getSectionsMenuText;
-const COMMAND_INFO = {
-    song: ['Downloads a song as audio. Shows cover photo, then tap Audio MP3, Audio File or Voice Note.', '.song shape of you', 'Also works replying .song to a YouTube link'],
-    play: ['Plays/downloads a song directly as audio with cover photo.', '.play shape of you', 'Reply .play to a link or title too'],
-    music: ['Music search with cover photo and tappable format options.', '.music shape of you', ''],
-    spotify: ['Finds a Spotify track and delivers the audio.', '.spotify shape of you', ''],
-    video: ['Downloads the official music video (not lyrics) as a playable WhatsApp video.', '.video shape of you ed sheeran', 'Reply .video to a YouTube link too'],
-    yvideo: ['Downloads a YouTube video by name or link.', '.yvideo anime fight amv', ''],
-    tt: ['TikTok downloader. Tap Video, Audio or Document.', '.tt <tiktok link>', 'Or reply .tt to a TikTok link'],
-    ttt: ['Tic-tac-toe game. Tap a position to play.', '.ttt bot', '.ttt @user to challenge a friend'],
-    menu: ['Shows all commands with a section selector.', '.menu', '.command? explains any command, e.g. .song?'],
-    help: ['Shows all commands with a section selector.', '.help', ''],
-    add: ['Adds a person to the group (bot must be admin). If WhatsApp blocks it, sends an invite link.', '.add 2607xxxxxxxx', ''],
-    kick: ['Removes a member from the group (admin only).', '.kick @user', '.kick 2607xxxxxxxx also works'],
-    vv: ['Unlocks a view-once photo/video. Reply to the view-once message.', '.vv (reply to view-once)', ''],
-    viewonce: ['Unlocks a view-once photo/video. Reply to it.', '.viewonce (reply)', ''],
-    movie: ['Finds a full public-domain movie file to download.', '.movie <title>', ''],
-    docfind: ['Finds academic documents/papers, full text as plain text, PDF or doc. No links shown.', '.docfind <topic>', ''],
-    gpt: ['Asks AI a question.', '.gpt explain photosynthesis', ''],
-    ai: ['Asks AI a question.', '.ai explain photosynthesis', ''],
-    sticker: ['Turns a photo/video into a sticker. Reply to media or send with caption.', '.sticker (reply to photo)', ''],
-    minibot: ['Pair your own mini bot linked to TRESFOR-XD.', '.minibot pair 2607xxxxxxxx', ''],
-    linksite: ['Deploy TRESFOR-XD on Render: create account, deploy, submit SESSION_ID.', '.linksite', ''],
-    update: ['Updates the bot to the latest version and restarts (owner).', '.update', '.checkupdate shows if an update exists'],
-    antichannelfwd: ['Toggle deleting forwarded channel messages in the group.', '.antichannelfwd on', '.antichannelfwd off to allow them'],
-    history: ['Toggle sending group message history to new members.', '.history on', '.history off to disable'],
-    autopoll: ['Creates polls automatically or instantly.', '.autopoll', ''],
-    cpp: ['Couples profile pictures: splits one image into male/female halves.', '.cpp (reply to image)', ''],
-    itquiz: ['IT quiz game with points and streaks. Tap an answer.', '.itquiz', '.scores shows leaderboard'],
-    scores: ['Game leaderboard.', '.scores', ''],
-    calc: ['Calculator.', '.calc 25*4+10', ''],
-    convert: ['Unit converter.', '.convert 10 km to miles', ''],
-    ping: ['Checks bot speed/response.', '.ping', ''],
-    alive: ['Checks the bot is online.', '.alive', ''],
-    girldp: ['Girl DP image. No number = random variant.', '.girldp', '.girldp 7 or .girldp7 picks variant 7 (1-22)'],
-    boydp: ['Boy DP image. No number = random variant.', '.boydp', '.boydp 7 or .boydp7 picks variant 7 (1-22)'],
-    font: ['Fancy Unicode text. No number = random style.', '.font hello', '.font 42 hello or .font42 hello picks style 42 (1-105). .font alone lists styles'],
-    sound: ['Audio preset effect on replied audio. No number = random preset.', '.sound (reply to audio)', '.sound 3 or .sound3 picks preset 3 (1-16). .sound alone lists presets'],
-    upscale: ['Upscale a replied image. No number = random scale.', '.upscale (reply to image)', '.upscale 4 or .upscale4 picks scale 4 (1-16)'],
-    enhance: ['Enhance a replied image. No number = random strength.', '.enhance (reply to image)', '.enhance 8 or .enhance8 picks strength 8 (1-16)'],
-    animegirl: ['Anime girl image. No number = random category.', '.animegirl', '.animegirl 4 or .animegirl4 picks category 4 (1-5)'],
-    chreact: ['React to a channel post.', '.chreact ❤️', '.chreact 2 uses 🔥']
-};
-
-async function explainCommand(sock, chatId, message, name) {
-    const prefix = settings.prefix || '.';
-    const clean = String(name || '').toLowerCase().replace(/^\./, '').replace(/\?$/, '');
-    const sections = getMenuSections(prefix);
-    let hit = null, hitSec = null;
-    for (const sec of sections) {
-        const found = sec.commands.find((c) => {
-            const cmdName = String(c.cmd).replace(/^\./, '').split(/[\s<\[]/)[0].toLowerCase();
-            return cmdName === clean;
-        });
-        if (found) { hit = found; hitSec = sec; break; }
-    }
-    const variantBase = /^(girldp|boydp|font|sound|upscale|enhance|animegirl)\d+$/.exec(clean)?.[1];
-    const info = COMMAND_INFO[clean] || (variantBase ? COMMAND_INFO[variantBase] : null);
-    if (hit || info) {
-        if (!hit && variantBase) { const sec = sections.find((x) => x.commands.some((c) => String(c.cmd).replace(/^\./, '').split(/[\s<\[]/)[0].toLowerCase() === variantBase)); if (sec) hitSec = sec; }
-        const items = [
-            `Command : ${hit ? hit.cmd : prefix + clean}`,
-            ...(hitSec ? [`Section : ${hitSec.title}`] : []),
-            `Does    : ${info ? info[0] : 'Runs the ' + clean + ' feature from the ' + (hitSec ? hitSec.title : 'menu') + ' section.'}`,
-            `Usage   : ${info && info[1] ? info[1] : (hit ? hit.cmd : prefix + clean)}`,
-            ...(info && info[2] ? [`Options : ${info[2]}`] : []),
-            'Tip     : send it without ? to run it'
-        ];
-        const text = buildUnicodeFrame({
-            botName: settings.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃',
-            userDisplay: resolveSenderInfo(message).userDisplay,
-            prefix,
-            mode: resolveModeLabel(),
-            sections: [{ title: '❓ COMMAND HELP', items }]
-        });
-        await sock.sendMessage(chatId, { text }, { quoted: message });
-        return true;
-    }
-    // Suggest close matches for unknown commands.
-    const all = sections.flatMap((sec) => sec.commands.map((c) => String(c.cmd).replace(/^\./, '').split(/[\s<\[]/)[0].toLowerCase()));
-    const close = [...new Set(all)].filter((c) => c.startsWith(clean.slice(0, 3)) || c.includes(clean)).slice(0, 5);
-    await sock.sendMessage(chatId, {
-        text: `❓ *.${clean}* is not a command I know.${close.length ? '\nDid you mean: ' + close.map((c) => '*.' + c + '?*').join(' ') : ''}\nSend *.menu* to see all commands. *.command?* (e.g. *.song?*) explains any command.`
-    }, { quoted: message });
-    return true;
-}
-
 module.exports.sectionCommand = sectionCommand;
-module.exports.explainCommand = explainCommand;
 module.exports.getSectionMenuText = getSectionMenuText;
-module.exports.handleMenuSelection = handleMenuSelection;
-module.exports.sendMenuSelector = sendMenuSelector;
-module.exports.buildFoldedMenuText = buildFoldedMenuText;
-module.exports.READ_MORE_FOLD = READ_MORE_FOLD;
-module.exports.sectionDescription = sectionDescription;
-module.exports.buildTopBoxLines = buildTopBoxLines;
-module.exports.formatRuntime = formatRuntime;
-module.exports.getMenuSections = getMenuSections;
