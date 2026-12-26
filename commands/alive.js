@@ -13,18 +13,30 @@ async function aliveCommand(sock, chatId, message) {
             hour12: false
         }).replace(',', ' -');
 
+        let commandCount = '486';
+        let runtime = '0h 0m 0s';
+        try {
+            const help = require('./help');
+            commandCount = help.getMenuSections(settings.prefix || '.')
+                .reduce((sum, sec) => sum + sec.commands.length, 0);
+            runtime = help.formatRuntime();
+        } catch (_) {}
+
         const message1 = `
 ┏━━━━━━━━━━━━━❥❥❥
 ┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
 ┗━━━━━━━━━━━━━❥❥❥
 
-✩ Name    : ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
-✩ Type    : Multi-Session WhatsApp Bot
-✩ Version : ${settings.version}
-✩ Rating  : ★★★★★
-✩ Status  : 🟢 Online 24/7
-✩ Updated : ${updatedTime}
-✩ Deploy  : https://anicadetech.xyz/bots
+✩ Owner    : ${settings.botOwner || 'Tresfor Wrld'}
+✩ Commands : ${commandCount}
+✩ Runtime  : ${runtime}
+✩ Prefix   : ${settings.prefix || '.'}
+✩ Mode     : Public
+✩ Version  : ${settings.version}
+✩ Status   : 🟢 Online 24/7
+✩ Deploy   : anicadetech.web.app/bots
+✩ Powered  : ANICADE™ TECH
+✩ Updated  : ${updatedTime}
 
 🚘 ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
 `.trim();

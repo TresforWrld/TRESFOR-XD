@@ -106,6 +106,34 @@ function resolveModeLabel() {
     return 'Public';
 }
 
+function formatRuntime(totalSeconds = process.uptime()) {
+    let sec = Math.max(0, Math.floor(totalSeconds));
+    const d = Math.floor(sec / 86400); sec %= 86400;
+    const h = Math.floor(sec / 3600); sec %= 3600;
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return d > 0 ? `${d}d ${h}h ${m}m ${s}s` : `${h}h ${m}m ${s}s`;
+}
+
+// Menu top box: JAWAD-MD field order (Owner, Commands, Runtime, Prefix,
+// Mode, Version, then Deploy/Powered necessities) rendered in
+// TRESFOR-XD's existing universal Unicode style. Do not change glyphs.
+function buildTopBoxLines({ botName = '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃', prefix = '.', mode = 'Public' } = {}) {
+    const totalCommands = getMenuSections(prefix)
+        .reduce((sum, sec) => sum + sec.commands.length, 0);
+    return [
+        `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
+        `┃ ⌬ 𝐎𝐰𝐧𝐞𝐫 : ${settings.botOwner || 'Tresfor Wrld'}`,
+        `┃ ⌬ 𝐂𝐨𝐦𝐦𝐚𝐧𝐝𝐬 : ${totalCommands}`,
+        `┃ ⌬ 𝐑𝐮𝐧𝐭𝐢𝐦𝐞 : ${formatRuntime()}`,
+        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
+        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`,
+        `┃ ⌬ 𝐕𝐞𝐫𝐬𝐢𝐨𝐧 : ${settings.version || '2.0'}`,
+        `┃ ⌬ 𝐃𝐞𝐩𝐥𝐨𝐲 : anicadetech.web.app/bots`,
+        `┃ ⌬ 𝐏𝐨𝐰𝐞𝐫𝐞𝐝 : ANICADE™ TECH`
+    ];
+}
+
 function getRawMenuSections(prefix) {
     return [
         {
@@ -187,7 +215,20 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}goodbye <on/off>` },
                 { cmd: `${prefix}setgdesc <description>` },
                 { cmd: `${prefix}setgname <new name>` },
-                { cmd: `${prefix}setgpp` }
+                { cmd: `${prefix}setgpp` },
+                { cmd: `${prefix}end`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}gcpp`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}vote <q|opt|opt>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}vote2 <question>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}updategname <name>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}updategdesc <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}setwelcome <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}setgoodbye <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}grouplink`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}warnlist`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}accept`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}reject`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}requests`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -315,7 +356,37 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}crypto <coin>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}earthquake`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}npm <package>`, addedAt: EXTRA_ADDED_AT },
-                { cmd: `${prefix}gitstalk <user>`, addedAt: EXTRA_ADDED_AT }
+                { cmd: `${prefix}gitstalk <user>`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}wthr <city>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}clock [timezone]`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}cd <seconds>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}type <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}cricket`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}circket`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}crescent`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}cupcoming`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}csearch <team>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}bibleverse`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}quranverse`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}football <team>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}goldprice`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}iplookup <ip>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}whois <domain>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}botinfo`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}serverinfo`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}ownercard`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}donate`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}dlnpm <package>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}manga <title>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}speedtest`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}fetch <link>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}praytime <city>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}surah <1-114/name>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}structure`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}mee`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}getlid`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}note <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}notes`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -392,7 +463,37 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}take <packname>` },
                 { cmd: `${prefix}emojimix <emj1>+<emj2>` },
                 { cmd: `${prefix}igs <insta link>` },
-                { cmd: `${prefix}igsc <insta link>` }
+                { cmd: `${prefix}igsc <insta link>` },
+                { cmd: `${prefix}toimg`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}tomp4`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}fakechat <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}colorize`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}unblur`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}blurface`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}removebg2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}animegirl4`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}animegirl5`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}dog`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale1`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale3`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale4`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale5`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale6`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale7`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale8`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale9`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale10`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale11`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale12`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale13`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale14`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale15`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}upscale16`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}enhance1`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}enhance4`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}enhance8`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}enhance16`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -489,7 +590,29 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}wasted @user` },
                 { cmd: `${prefix}ship @user` },
                 { cmd: `${prefix}simp @user` },
-                { cmd: `${prefix}stupid @user [text]` }
+                { cmd: `${prefix}stupid @user [text]` },
+                { cmd: `${prefix}emoji`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}fan @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}cake @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}pickup`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}rizz @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}shipname <a> <b>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}chad @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}greenflag`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}horoscope <sign>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}lurk @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}marige @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}technologia @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}taroun @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}runmureed`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}bacha`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}bachi`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}repeat <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}nikal @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}fing @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}loading`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}spinner`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}rocket`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -529,7 +652,25 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}wink` },
                 { cmd: `${prefix}facepalm` },
                 { cmd: `${prefix}quote` },
-                { cmd: `${prefix}loli` }
+                { cmd: `${prefix}loli` },
+                { cmd: `${prefix}shoot @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sleep @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}smile @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}peck @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}blush @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}feed @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}shocked @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}bored @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}handhold @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}surprised @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}tired @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sigh @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}nuzzle @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}headbang @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}nosebleed @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}bully @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}kill @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}cosplay`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -568,7 +709,24 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}alien`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}volume <0.1-10>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}tempo <0.25-4>`, addedAt: EXTRA_ADDED_AT },
-                { cmd: `${prefix}audiofx`, addedAt: EXTRA_ADDED_AT }
+                { cmd: `${prefix}audiofx`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}sound`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound1`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound3`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound4`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound5`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound6`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound7`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound8`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound9`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound10`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound11`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound12`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound13`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound14`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound15`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sound16`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -610,7 +768,13 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}poll <q|a|b>`, addedAt: EXTRA_ADDED_AT },
                 { cmd: `${prefix}autopoll [on/off]`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}linksite`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}tagadmins`, addedAt: EXTRA_ADDED_AT }
+                { cmd: `${prefix}tagadmins`, addedAt: EXTRA_ADDED_AT },
+                { cmd: `${prefix}antigcstatus <on/off>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}gcstatus <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}gcstatus2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}delgcstatus`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}chreact`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}chreact2`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -647,7 +811,51 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}neko`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}megumin`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}maid`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}garl`, addedAt: '2026-12-25T00:00:00Z' }
+                { cmd: `${prefix}garl`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}boydp1`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp3`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp4`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp5`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp6`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp7`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp8`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp9`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp10`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp11`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp12`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp13`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp14`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp15`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp16`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp17`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp18`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp19`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp20`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp21`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}boydp22`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp1`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp3`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp4`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp5`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp6`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp7`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp8`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp9`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp10`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp11`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp12`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp13`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp14`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp15`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp16`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp17`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp18`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp19`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp20`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp21`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}girldp22`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -664,7 +872,9 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}chipmunk`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}baby`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}demon`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}toptt`, addedAt: '2026-12-25T00:00:00Z' }
+                { cmd: `${prefix}toptt`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}igmp3 <link>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}pindl <link/query>`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -678,7 +888,112 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}beach <text>`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}typography <text>`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}font1 <text>`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}fancy <text>`, addedAt: '2026-12-25T00:00:00Z' }
+                { cmd: `${prefix}fancy <text>`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}font <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font2 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font3 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font4 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font5 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font6 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font7 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font8 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font9 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font10 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font11 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font12 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font13 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font14 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font15 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font16 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font17 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font18 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font19 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font20 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font21 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font22 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font23 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font24 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font25 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font26 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font27 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font28 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font29 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font30 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font31 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font32 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font33 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font34 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font35 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font36 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font37 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font38 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font39 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font40 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font41 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font42 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font43 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font44 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font45 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font46 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font47 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font48 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font49 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font50 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font51 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font52 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font53 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font54 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font55 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font56 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font57 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font58 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font59 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font60 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font61 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font62 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font63 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font64 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font65 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font66 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font67 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font68 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font69 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font70 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font71 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font72 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font73 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font74 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font75 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font76 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font77 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font78 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font79 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font80 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font81 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font82 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font83 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font84 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font85 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font86 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font87 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font88 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font89 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font90 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font91 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font92 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font93 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font94 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font95 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font96 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font97 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font98 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font99 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font100 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font101 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font102 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font103 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font104 <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}font105 <text>`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -711,7 +1026,75 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}bmi <kg> <m>`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}password`, addedAt: '2026-12-25T00:00:00Z' },
                 { cmd: `${prefix}sreact`, addedAt: '2026-12-25T00:00:00Z' },
-                { cmd: `${prefix}audiosticker`, addedAt: '2026-12-25T00:00:00Z' }
+                { cmd: `${prefix}audiosticker`, addedAt: '2026-12-25T00:00:00Z' },
+                { cmd: `${prefix}status`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}status2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}paymsg <amount>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}fs1`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}fs2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}un1 @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}un2 @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}anticallmsg <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sts`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}rs`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}caption <text>`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}getimage`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}ping2`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}menu2`, addedAt: '2026-12-26T00:00:00Z' }
+            ]
+        },
+        {
+            title: '🧙 FANTASY ROLEPLAY',
+            commands: [
+                { cmd: `${prefix}tsunami @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}volcano @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}tornado @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}hurricane @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}alieninvasion @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}zombie @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}vampire @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}werewolf @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}wizardmagic @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}fairy @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}mermaid @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}dragonfire @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}phoenix @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}pegasus @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}centaur @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}griffin @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}cyborg @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}ninja @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}samurai @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}viking @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}pirate @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}knight @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}gladiator @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}spartan @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}pharaoh @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}mayan @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}atlantis @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}olympus @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}valhalla @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}shaman @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}witchspell @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}necromancer @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}alchemist @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}monk @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}yogi @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}guru @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sage @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}mystic @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}oracle @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}sorcerer @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}enchanter @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}conjurer @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}illusionist @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}diviner @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}seer @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}prophet @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}astral @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}medium @user`, addedAt: '2026-12-26T00:00:00Z' },
+                { cmd: `${prefix}telepath @user`, addedAt: '2026-12-26T00:00:00Z' }
             ]
         },
         {
@@ -852,19 +1235,7 @@ function buildUnicodeFrame({
     infoLines = [],
     sections = []
 }) {
-    const lines = [
-        `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
-        `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${userDisplay}`,
-        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
-        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`
-    ];
-
-    if (Array.isArray(infoLines) && infoLines.length > 0) {
-        lines.push(`┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
-        for (const infoLine of infoLines) {
-            lines.push(`┃ ${infoLine}`);
-        }
-    }
+    const lines = buildTopBoxLines({ botName, prefix, mode });
 
     lines.push(`┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
 
@@ -887,16 +1258,7 @@ function buildUnicodeFrame({
 const READ_MORE_FOLD = '\u200e'.repeat(4001);
 
 function buildFoldedMenuText({ botName, userDisplay, prefix, mode, infoLines = [], sections = [] }) {
-    const headerLines = [
-        `╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`,
-        `┃ ⌬ 𝐔𝐬𝐞𝐫 : ${userDisplay}`,
-        `┃ ⌬ 𝐏𝐫𝐞𝐟𝐢𝐱 : ${prefix}`,
-        `┃ ⌬ 𝐌𝐨𝐝𝐞 : ${mode}`
-    ];
-    if (infoLines.length) {
-        headerLines.push(`┣┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
-        for (const infoLine of infoLines) headerLines.push(`┃ ${infoLine}`);
-    }
+    const headerLines = buildTopBoxLines({ botName, prefix, mode });
     headerLines.push(`┗┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┈⊷`);
 
     const bodyLines = [`╭┅┅┅『 *${botName}* 』┅┅┅┈⊷`];
@@ -937,7 +1299,8 @@ const SECTION_PURPOSES = {
     'EXTRA DOWNLOAD': 'More downloaders',
     'LOGO & FONTS': 'Logos & fancy fonts',
     'EXTRA OWNER': 'Extra owner powers',
-    'REPO SOURCE': 'Bot source & repo'
+    'REPO SOURCE': 'Bot source & repo',
+    'FANTASY ROLEPLAY': 'Fantasy roleplay fun'
 };
 
 function sectionDescription(sec) {
@@ -1416,3 +1779,6 @@ module.exports.sendMenuSelector = sendMenuSelector;
 module.exports.buildFoldedMenuText = buildFoldedMenuText;
 module.exports.READ_MORE_FOLD = READ_MORE_FOLD;
 module.exports.sectionDescription = sectionDescription;
+module.exports.buildTopBoxLines = buildTopBoxLines;
+module.exports.formatRuntime = formatRuntime;
+module.exports.getMenuSections = getMenuSections;

@@ -380,6 +380,22 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
     const isOwner = Boolean(ctx.isOwnerOrSudo);
     const isGroup = String(chatId).endsWith('@g.us');
 
+    // JAWAD-MD pack (2026-12-26): missing commands + real implementations
+    // replacing earlier stubs. Each module returns false for commands it
+    // does not own, so existing routing below is never shadowed.
+    for (const pack of ['./jawadFun', './jawadMedia', './jawadGroup', './jawadUtil']) {
+        try {
+            const mod = require(pack);
+            if (mod?.COMMANDS?.includes(cmd) && await mod.handle(sock, chatId, message, cmd, arg, { isOwner, isGroup })) {
+                return true;
+            }
+        } catch (err) {
+            console.error('[JAWAD PACK]', pack, cmd, err?.message || err);
+            await reply(sock, chatId, message, '❌ That command hit a snag. Try again in a bit.');
+            return true;
+        }
+    }
+
     const ownerOnly = async () => {
         await reply(sock, chatId, message, '🚫 Owner only command.');
         return true;

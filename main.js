@@ -346,7 +346,7 @@ function stripOldUnicodeDecorations(str = '') {
         .replace(/━{4,}/g, '')
         .replace(/❄️🌹[^\n]*🌹❄️/g, '')
         .replace(/✩\s*Brought to you by ANICADE Tech/gi, '')
-        .replace(/^┃\s*⌬\s*(?:𝐔𝐬𝐞𝐫|𝐏𝐫𝐞𝐟𝐢𝐱)\s*:[^\n]*$/gim, '')
+        .replace(/^┃\s*⌬\s*(?:𝐔𝐬𝐞𝐫)\s*:[^\n]*$/gim, '')
         .replace(/^┃\s?/gm, '')
         .trim();
 }
@@ -3057,7 +3057,16 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 commandExecuted = true;
                 break;
             case /^\.cpp(?:\s|$)/.test(userMessage): {
-                await cppCommand(sock, chatId, message);
+                // Bare .cpp = couples profile picture (existing). With an
+                // argument (.cpp loops / pasted code) = C++ help, no exec.
+                const cppArg = rawText.replace(/^\.cpp\b/i, '').trim();
+                if (cppArg) {
+                    const jawadUtil = require('./commands/jawadUtil');
+                    await jawadUtil.handle(sock, chatId, message, 'cpp', cppArg, { isOwner: isOwnerOrSudoCheck });
+                } else {
+                    await cppCommand(sock, chatId, message);
+                }
+                commandExecuted = true;
                 break;
             }
             case userMessage.startsWith('.ttt') || userMessage.startsWith('.tictactoe'): {

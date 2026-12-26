@@ -41,7 +41,7 @@ function readState() {
         }
         const raw = fs.readFileSync(ANTICALL_PATH, 'utf8');
         const data = JSON.parse(raw || '{}');
-        return { enabled: Boolean(data?.enabled) };
+        return { enabled: Boolean(data?.enabled), message: typeof data?.message === 'string' ? data.message : '' };
     } catch (error) {
         console.error('[ANTICALL] Error reading state:', error?.message || error);
         return { enabled: false };
@@ -54,9 +54,10 @@ function writeState(enabled) {
         if (!fs.existsSync(dirPath)) {
             fs.mkdirSync(dirPath, { recursive: true });
         }
+        const prev = readState();
         fs.writeFileSync(
             ANTICALL_PATH,
-            JSON.stringify({ enabled: Boolean(enabled) }, null, 2),
+            JSON.stringify({ enabled: Boolean(enabled), ...(prev.message ? { message: prev.message } : {}) }, null, 2),
             'utf8'
         );
         return true;
