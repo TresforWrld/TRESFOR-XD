@@ -11,6 +11,9 @@ const settings = require('../settings');
 const DATA_PATH = process.env.BUSINESS_DATA_PATH || path.join(__dirname, '../data/business.json');
 const AI_ENDPOINT = 'https://zellapi.autos/ai/chatbot';
 const replyCooldown = new Map();
+const greetedChats = new Map(); // chatId -> last full greeting (avoid repeating intro)
+const conversationHistory = new Map(); // chatId -> recent customer/assistant turns
+const handledCalls = new Map(); // call id/caller -> timestamp (dedupe duplicate call events)
 // Tappable selector state: after tapping Place an order / Book, the
 // customer's next plain message is the item / appointment detail.
 // menuSentAt lets a typed number work only right after a text-fallback menu.
@@ -24,11 +27,11 @@ const { importBusinessFromUrl } = require('../lib/businessImport');
 const plain = (text) => ({ text, plainText: true });
 
 const DEFAULTS = {
-    enabled: false, away: false, replyMode: 'away', // away | always | off
-    ai: false, calls: true,
-    name: '', about: '', location: '', contact: '', payment: '',
+    enabled: false, away: false, replyMode: 'always', // always | away | off (always is the default when business mode is on)
+    ai: true, calls: true,
+    name: '', about: '', location: '', contact: '', payment: '', website: '', channel: '', socials: [],
     pendingImport: null, // draft awaiting owner approve/edit — never live until approved
-    greeting: '', awayMessage: '',
+    greeting: '', awayMessage: '', callMessage: '',
     hours: { open: '08:00', close: '17:00', days: [1, 2, 3, 4, 5, 6] }, // 0=Sun
     faq: [], catalogue: [], orders: [], appointments: [], leads: []
 };
@@ -36,7 +39,9 @@ const DEFAULTS = {
 function readState() {
     try {
         const raw = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8') || '{}');
-        return { ...structuredClone(DEFAULTS), ...raw, hours: { ...DEFAULTS.hours, ...(raw.hours || {}) } };
+        const merged = { ...structuredClone(DEFAULTS), ...raw, hours: { ...DEFAULTS.hours, ...(raw.hours || {}) } };
+        if (!Array.isArray(merged.socials)) merged.socials = [];
+        return merged;
     } catch (_) { return structuredClone(DEFAULTS); }
 }
 function writeState(state) {
@@ -61,14 +66,36 @@ function isOpenNow(s, now = new Date()) {
 const assistantActive = (s, now) => s.enabled && s.replyMode !== 'off' &&
     (s.replyMode === 'always' || s.away || !isOpenNow(s, now));
 
-function menuText(s) {
+function businessLinks(s) {
+    const links = [];
+    if (s.website) links.push({ label: '🌐 Website', url: s.website });
+    if (s.channel) links.push({ label: '📣 WhatsApp Channel', url: s.channel });
+    for (const item of (s.socials || [])) {
+        if (item?.url) links.push({ label: item.label || '🔗 Social', url: item.url });
+    }
+    return links;
+}
+function linksText(s) {
+    const links = businessLinks(s);
+    return links.length ? links.map(l => `${l.label}: ${l.url}`).join('\n') : '';
+}
+function isUnavailable(s, now = new Date()) { return Boolean(s.away || !isOpenNow(s, now)); }
+function greetingText(s, now = new Date()) {
+    if (s.greeting) return s.greeting;
+    if (isUnavailable(s, now)) {
+        return `Hello 👋 I'm the assistant for *${bizName(s)}*. They're currently unavailable, but I can assist you while they're away and take your message for them.`;
+    }
+    return `Hello 👋 I'm the assistant for *${bizName(s)}*. How may I assist you today?`;
+}
+function menuText(s, now = new Date()) {
     return [
-        `👋 Hello, I'm the assistant for *${bizName(s)}*.`,
-        s.away || !isOpenNow(s) ? (s.awayMessage || 'We are away right now, but I can help you here.') : (s.greeting || 'How can I help you today?'),
+        greetingText(s, now),
+        isUnavailable(s, now) && s.awayMessage ? `\n${s.awayMessage}` : '',
         s.about ? `\n${s.about}` : '',
         `\n🕐 Hours: ${s.hours.open}–${s.hours.close}`,
         s.location ? `📍 ${s.location}` : '',
         s.contact ? `📞 ${s.contact}` : '',
+        linksText(s) ? `\n${linksText(s)}` : '',
         `\nTap *Choose an option* below 👇`
     ].filter(Boolean).join('\n');
 }
@@ -99,14 +126,15 @@ const BUSINESS_OPTIONS = [
     { id: 'biz:catalogue', title: '🛍️ Catalogue', description: 'See products/services' },
     { id: 'biz:order', title: '🛒 Place an order', description: 'Order an item' },
     { id: 'biz:book', title: '📅 Book appointment', description: 'Book a date & time' },
-    { id: 'biz:faq', title: '❓ FAQ', description: 'Common questions' }
+    { id: 'biz:faq', title: '❓ FAQ', description: 'Common questions' },
+    { id: 'biz:links', title: '🌐 Website & socials', description: 'Website, channel and social links' }
 ];
 
 async function sendBusinessMenu(sock, chatId, message, s, introText = null, deps = {}) {
     menuSentAt.set(chatId, Date.now());
     return sendOptionMenu(sock, chatId, {
         text: introText || menuText(s),
-        options: BUSINESS_OPTIONS,
+        options: businessLinks(s).length ? BUSINESS_OPTIONS : BUSINESS_OPTIONS.filter(o => o.id !== 'biz:links'),
         quoted: message || null,
         buttonText: 'Choose an option',
         rawBody: true, hideOptionsList: true, plainText: true
@@ -248,6 +276,9 @@ async function handleBusinessImportSelection(sock, chatId, message, text, sender
         s.location = d.location || s.location; s.contact = d.contact || s.contact;
         if (d.catalogue.length) s.catalogue = d.catalogue;
         if (d.faq.length) s.faq = d.faq;
+        if (s.pendingImport.source && /facebook\.com/i.test(s.pendingImport.source)) {
+            if (!s.socials.some(x => x.url === s.pendingImport.source)) s.socials.push({ label: 'Facebook', url: s.pendingImport.source });
+        } else if (s.pendingImport.source) s.website = s.pendingImport.source;
         s.pendingImport = null;
         writeState(s);
         await send(`✅ *${s.name}* saved — profile, ${s.catalogue.length} catalogue item(s) and ${s.faq.length} FAQ(s) are live for the assistant.\nTurn it on with .business on if it is not already.`);
@@ -283,14 +314,38 @@ async function notifyOwner(sock, text) {
     if (jid && sock?.sendMessage) { try { await sock.sendMessage(jid, plain(text)); } catch (_) {} }
 }
 
-async function aiReply(s, text) {
+async function aiReply(s, text, chatId = '', opts = {}) {
     try {
-        const prompt = `You are the polite WhatsApp assistant for ${bizName(s)}. ${s.about || ''} Hours ${s.hours.open}-${s.hours.close}. ${s.location ? 'Location: ' + s.location + '.' : ''} Catalogue: ${s.catalogue.map(i => `${i.name} ${i.price || ''}`).join(', ') || 'none'}. Answer briefly and helpfully. Customer: ${text}`;
+        const history = (conversationHistory.get(chatId) || []).slice(-8)
+            .map(h => `${h.role}: ${h.text}`).join('\n');
+        const prompt = [
+            `You are the friendly human-like WhatsApp assistant for ${bizName(s)}. Chat naturally like a helpful person, not a robot or command menu.`,
+            `Do NOT introduce yourself again and do not say "I'm the assistant" in this reply. Answer the customer's actual message directly, briefly and warmly.`,
+            `If you do not know something, say you will pass it to ${bizName(s)} and ask if there is anything else you can help with. Never invent prices, stock, times or policies.`,
+            s.about ? `About: ${s.about}` : '',
+            `Hours: ${s.hours.open}-${s.hours.close}.`,
+            s.location ? `Location: ${s.location}.` : '',
+            s.contact ? `Contact: ${s.contact}.` : '',
+            linksText(s) ? `Links:\n${linksText(s)}` : '',
+            `Catalogue: ${s.catalogue.map(i => `${i.name}${i.price ? ' ' + i.price : ''}${i.desc ? ' - ' + i.desc : ''}`).join('; ') || 'none listed'}.`,
+            s.faq.length ? `FAQ: ${s.faq.map(f => `${f.q} => ${f.a}`).join('; ')}` : '',
+            history ? `Recent conversation:\n${history}` : '',
+            `Customer: ${text}`
+        ].filter(Boolean).join('\n');
+        if (typeof opts.aiFetch === 'function') {
+            const out = await opts.aiFetch(prompt);
+            return typeof out === 'string' && out.trim() ? out.trim().slice(0, 900) : null;
+        }
         const res = await fetch(`${AI_ENDPOINT}?text=${encodeURIComponent(prompt)}`, { signal: AbortSignal.timeout(12000) });
         const data = await res.json().catch(() => null);
         const out = data?.result || data?.response || data?.message;
         return typeof out === 'string' && out.trim() ? out.trim().slice(0, 900) : null;
     } catch (_) { return null; }
+}
+function rememberTurn(chatId, role, text) {
+    const rows = conversationHistory.get(chatId) || [];
+    rows.push({ role, text: String(text).slice(0, 500) });
+    conversationHistory.set(chatId, rows.slice(-12));
 }
 
 /* Public DM handler. Returns true if it replied. */
@@ -304,6 +359,11 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     // Tappable selector choices come back as biz:* ids.
     if (low === 'biz:catalogue') { await sendCatalogueSelector(sock, chatId, message, s, opts.deps); return true; }
     if (low === 'biz:faq') { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
+    if (low === 'biz:links') {
+        const links = linksText(s);
+        await sendBusinessMenu(sock, chatId, message, s, links ? `🌐 *${bizName(s)} online*\n${links}\n\nAnything else I can help with? Tap an option 👇` : 'No website or social links have been added yet. Anything else I can help with? Tap an option 👇', opts.deps);
+        return true;
+    }
     if (low === 'biz:order') {
         pendingPrompt.set(chatId, { action: 'order', at: Date.now() });
         return send('🛒 *Place an order*\nWhat would you like to order? Type the item name and send it here.');
@@ -338,12 +398,13 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     if (pending) pendingPrompt.delete(chatId);
 
     // Numbered reply only as text-fallback right after a menu was sent.
-    if (/^[1-4]$/.test(low) && Date.now() - (menuSentAt.get(chatId) || 0) < 15 * 60 * 1000) {
+    if (/^[1-5]$/.test(low) && Date.now() - (menuSentAt.get(chatId) || 0) < 15 * 60 * 1000) {
         return handleBusinessMessage(sock, chatId, message, BUSINESS_OPTIONS[Number(low) - 1].id, senderId, now, opts);
     }
 
     // Typed words still work (fallback / habit), but the menu is the selector.
     if (/^(catalogue|catalog|products|services|price list)$/.test(low)) { await sendCatalogueSelector(sock, chatId, message, s, opts.deps); return true; }
+    if (/^(website|socials|social|channel|links)$/.test(low)) return handleBusinessMessage(sock, chatId, message, 'biz:links', senderId, now, opts);
     if (/^(faq|faqs|questions)$/.test(low)) { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
     const orderM = low.match(/^order\s+(.+)/) || low.match(/^i (?:want|need) to (?:buy|order)\s+(.+)/);
     if (orderM) return placeOrder(sock, chatId, message, s, senderId, orderM[1], now);
@@ -356,16 +417,38 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
         s.leads.push({ from: senderId || chatId, text: t.slice(0, 200), at: now.toISOString() }); writeState(s);
         await notifyOwner(sock, `🎯 *New lead* — ${bizName(s)}\nFrom: ${String(senderId || chatId).split('@')[0]}\n"${t.slice(0, 200)}"`);
     }
+    // Respond to every customer message like a person. Only a tiny
+    // anti-loop guard for duplicate events arriving in the same second.
     const last = replyCooldown.get(chatId) || 0;
-    if (Date.now() - last < 60000) return false;
+    if (Date.now() - last < 1000 && opts.dedupe !== false) return false;
     replyCooldown.set(chatId, Date.now());
-    if (s.ai) { const ai = await aiReply(s, t); if (ai) return send(ai); }
-    await sendBusinessMenu(sock, chatId, message, s, null, opts.deps);
-    return true;
+    rememberTurn(chatId, 'Customer', t);
+    const greetedAt = greetedChats.get(chatId) || 0;
+    const needsGreeting = Date.now() - greetedAt > 12 * 60 * 60 * 1000;
+    if (s.ai) {
+        const ai = await aiReply(s, t, chatId, opts);
+        if (ai) {
+            rememberTurn(chatId, 'Assistant', ai);
+            if (needsGreeting) {
+                greetedChats.set(chatId, Date.now());
+                await sendBusinessMenu(sock, chatId, message, s, `${greetingText(s, now)}\n\n${ai}\n\nYou can also tap an option below 👇`, opts.deps);
+                return true;
+            }
+            return send(ai);
+        }
+    }
+    if (needsGreeting) {
+        greetedChats.set(chatId, Date.now());
+        await sendBusinessMenu(sock, chatId, message, s, null, opts.deps);
+        return true;
+    }
+    const fallback = `Thanks for your message 😊 I've noted that for *${bizName(s)}* and they'll get back to you. Is there anything else I can help you with in the meantime?`;
+    rememberTurn(chatId, 'Assistant', fallback);
+    return send(fallback);
 }
 
-/* Incoming calls: reject + instant assistant message. Returns true if handled. */
-async function handleBusinessCall(sock, calls) {
+/* Incoming calls: reject + ONE assistant message with selector attached. */
+async function handleBusinessCall(sock, calls, deps = {}) {
     const s = readState();
     if (!s.enabled || !s.calls || !Array.isArray(calls)) return false;
     let handled = false;
@@ -373,15 +456,20 @@ async function handleBusinessCall(sock, calls) {
         if (!call || (call.status && call.status !== 'offer')) continue;
         const caller = call.from || call.peerJid || call.chatId;
         if (!caller) continue;
+        const dedupeKey = String(call.id || caller);
+        if (Date.now() - (handledCalls.get(dedupeKey) || 0) < 60000) { handled = true; continue; }
+        handledCalls.set(dedupeKey, Date.now());
         handled = true;
         try { if (call.id && sock.rejectCall) await sock.rejectCall(call.id, caller); } catch (_) {}
+        const callText = s.callMessage || [
+            `📞 Hello 👋 I'm the assistant for *${bizName(s)}*. They're currently unavailable to take your call, but I can assist you while they're away.`,
+            `🎙️ Please leave a *voice note* here (like voicemail) or type your message, and I'll make sure they get it.`,
+            linksText(s) ? `\n${linksText(s)}` : '',
+            `Or tap an option below and I'll help you right away 👇`
+        ].filter(Boolean).join('\n\n');
         try {
-            await sock.sendMessage(caller, plain(
-                `📞 Hello, this is the assistant for *${bizName(s)}*. Sorry, we can't take your call right now.\n\n` +
-                `🎙️ Please leave a *voice note* here (like voicemail) or type your message, and we will get back to you.\n\n` +
-                `Or tap an option below and I'll help you right away 👇`));
-            await sendBusinessMenu(sock, caller, null, s,
-                `👋 I'm the assistant for *${bizName(s)}*. Tap *Choose an option* below 👇`);
+            greetedChats.set(caller, Date.now());
+            await sendBusinessMenu(sock, caller, null, s, callText, deps);
         } catch (_) {}
         await notifyOwner(sock, `📞 *Missed call handled* — ${bizName(s)}\nCaller: ${String(caller).split('@')[0]} (assistant messaged them)`);
     }
@@ -390,8 +478,10 @@ async function handleBusinessCall(sock, calls) {
 
 const HELP = (p) => `💼 *Business Mode*\n\n` +
     `${p}business on/off — toggle\n${p}business away on/off — assistant replies while away\n` +
-    `${p}business status | settings\n${p}business set name/about/location/contact/greeting/awaymsg <text>\n` +
-    `${p}business hours 08:00-17:00\n${p}business reply always/away/off\n` +
+    `${p}business status | settings\n${p}business set name/about/location/contact/payment <text>\n` +
+    `${p}business set website/channel <link> | social add <label> | <link> | social list/del <n>\n` +
+    `${p}business set greeting/awaymsg/callmsg <text> — customise messages\n` +
+    `${p}business hours 08:00-17:00\n${p}business reply always/away/off — always (default) answers every customer message\n` +
     `${p}business ai on/off — AI assistant replies\n${p}business calls on/off — auto-reject calls + assistant message\n` +
     `${p}business faq add <question> | <answer>\n${p}business faq list / del <n>\n` +
     `${p}business catalogue add <name> | <price> | <desc>\n${p}business catalogue list / del <n>\n` +
@@ -399,7 +489,7 @@ const HELP = (p) => `💼 *Business Mode*\n\n` +
     `${p}business import <website/Facebook link> — draft profile/catalogue/FAQ, approve before save\n` +
     `${p}business draft | profile | link — import draft, customer preview, wa.me order link\n` +
     `${p}business set payment <details> — shown on order confirmations/invoices\n\n` +
-    `Customers tap the assistant menu: Catalogue / Place an order / Book appointment / FAQ (typed catalogue/order/book/faq still work as fallback)\n` +
+    `Customers tap the assistant menu: Catalogue / Place an order / Book appointment / FAQ / Website & socials (typed catalogue/order/book/faq still work as fallback)\n` +
     `📞 Note: WhatsApp bots cannot answer voice-call audio — calls are rejected and the caller instantly gets the assistant message.`;
 
 async function businessCommand(sock, chatId, message, argsText, isOwner, prefix = '.', deps = {}) {
@@ -414,19 +504,43 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     const save = (msg) => { writeState(s); return send(msg); };
 
     if (!low || low === 'help') return send(HELP(prefix));
-    if (low === 'on') { s.enabled = true; return save(`💼 Business mode *ON* for ${bizName(s)}. Assistant replies: ${s.replyMode}. Calls: ${s.calls ? 'auto-reject + message' : 'off'}.`); }
+    if (low === 'on') { s.enabled = true; s.replyMode = 'always'; s.ai = true; return save(`💼 Business mode *ON* for ${bizName(s)}. Assistant will reply to every customer message like a person. Change anytime: ${prefix}business reply away/off or ${prefix}business ai off. Calls: ${s.calls ? 'auto-reject + one assistant message with options' : 'off'}.`); }
     if (low === 'off') { s.enabled = false; return save('💼 Business mode *OFF*.'); }
     if (low === 'away') { s.away = restText.toLowerCase() !== 'off'; return save(`💼 Away mode *${s.away ? 'ON — assistant is replying for you' : 'OFF'}*.`); }
     if (low === 'status' || low === 'settings') return send(
         `💼 *Business status*\nMode: ${s.enabled ? 'ON' : 'OFF'} | Away: ${s.away ? 'ON' : 'OFF'} | Open now: ${isOpenNow(s) ? 'yes' : 'no'}\n` +
         `Name: ${bizName(s)}\nHours: ${s.hours.open}–${s.hours.close}\nReply mode: ${s.replyMode} | AI: ${s.ai ? 'on' : 'off'} | Calls: ${s.calls ? 'on' : 'off'}\n` +
+        `Website: ${s.website || 'not set'} | Channel: ${s.channel || 'not set'} | Socials: ${(s.socials || []).length}\n` +
+        `Custom messages: greeting ${s.greeting ? 'yes' : 'default'}, away ${s.awayMessage ? 'yes' : 'default'}, call ${s.callMessage ? 'yes' : 'default'}\n` +
         `Catalogue: ${s.catalogue.length} | FAQ: ${s.faq.length} | Orders: ${s.orders.filter(o => o.status === 'new').length} new | Appointments: ${s.appointments.filter(a => a.status === 'new').length} new | Leads: ${s.leads.length}`);
     if (low === 'set') {
         const [field = '', ...val] = rest; const value = val.join(' ').trim();
-        const map = { name: 'name', about: 'about', location: 'location', contact: 'contact', greeting: 'greeting', awaymsg: 'awayMessage', payment: 'payment' };
-        if (!map[field.toLowerCase()] || !value) return send(`Usage: ${prefix}business set name/about/location/contact/greeting/awaymsg/payment <text>`);
-        s[map[field.toLowerCase()]] = value; return save(`✅ Business ${field} set.`);
+        const map = { name: 'name', about: 'about', location: 'location', contact: 'contact', greeting: 'greeting', awaymsg: 'awayMessage', away: 'awayMessage', callmsg: 'callMessage', call: 'callMessage', payment: 'payment', website: 'website', channel: 'channel' };
+        if (!map[field.toLowerCase()] || !value) return send(`Usage: ${prefix}business set name/about/location/contact/payment/website/channel/greeting/awaymsg/callmsg <text>`);
+        const key = map[field.toLowerCase()]; s[key] = ['website', 'channel'].includes(key) && !/^https?:\/\//i.test(value) ? `https://${value}` : value; return save(`✅ Business ${field} set.`);
     }
+    if (low === 'social' || low === 'socials') {
+        const action = (rest[0] || 'list').toLowerCase();
+        if (action === 'add') {
+            const raw = rest.slice(1).join(' ');
+            const [labelPart, urlPart] = raw.split('|').map(x => (x || '').trim());
+            const urlMatch = raw.match(/https?:\/\/\S+/) || raw.match(/(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?/i);
+            const url = urlPart || (urlMatch ? urlMatch[0] : '');
+            const label = urlPart ? labelPart : raw.replace(url, '').trim();
+            if (!url) return send(`Usage: ${prefix}business social add Facebook | https://facebook.com/YourPage`);
+            s.socials.push({ label: label || 'Social', url: /^https?:\/\//i.test(url) ? url : `https://${url}` });
+            return save(`✅ Social link added: ${label || 'Social'} — ${s.socials[s.socials.length - 1].url}`);
+        }
+        if (action === 'del' || action === 'delete' || action === 'remove') {
+            const n = parseInt(rest[1], 10) - 1;
+            if (!s.socials[n]) return send('❌ No such social link.');
+            const [removed] = s.socials.splice(n, 1);
+            return save(`🗑️ Removed ${removed.label}: ${removed.url}`);
+        }
+        if (action === 'clear') { s.socials = []; return save('🗑️ All social links removed.'); }
+        return send(s.socials.length ? '🔗 *Social links*\n\n' + s.socials.map((x, i) => `${i + 1}. ${x.label}: ${x.url}`).join('\n') : `🔗 No social links yet. Add one: ${prefix}business social add Facebook | https://facebook.com/YourPage`);
+    }
+    if (low === 'links') return send(linksText(s) ? `🌐 *${bizName(s)} online*\n${linksText(s)}` : '🌐 No website/channel/social links set yet.');
     if (low === 'hours') {
         const m = restText.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
         if (!m) return send(`Usage: ${prefix}business hours 08:00-17:00`);
@@ -435,7 +549,7 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     }
     if (low === 'reply') {
         if (!['always', 'away', 'off'].includes(restText.toLowerCase())) return send(`Usage: ${prefix}business reply always/away/off`);
-        s.replyMode = restText.toLowerCase(); return save(`💬 Assistant reply mode: *${s.replyMode}*.`);
+        s.replyMode = restText.toLowerCase(); if (s.replyMode === 'always') s.ai = true; return save(`💬 Assistant reply mode: *${s.replyMode}*${s.replyMode === 'always' ? ' — it will chat with every customer message' : ''}.`);
     }
     if (low === 'ai') { s.ai = restText.toLowerCase() === 'on'; return save(`🤖 AI assistant replies *${s.ai ? 'ON' : 'OFF'}* (FAQ/catalogue still answer first).`); }
     if (low === 'calls') { s.calls = restText.toLowerCase() !== 'off'; return save(`📞 Call handling *${s.calls ? 'ON — calls auto-rejected, caller gets assistant message' : 'OFF'}*.`); }
@@ -505,11 +619,10 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
         return send(`🔗 *${bizName(s)} order link*\nhttps://wa.me/${num}?text=${encodeURIComponent(`Hello ${bizName(s)}, I would like to order`)} \nShare it on your Page/status — customers tap and chat with the assistant.`);
     }
     if (low === 'profile') {
-        await send(menuText(s));
-        await sendBusinessMenu(sock, chatId, message, s, '👆 That is what customers see. Tap to preview an option:', deps);
+        await sendBusinessMenu(sock, chatId, message, s, `${menuText(s)}\n\n👆 That is what customers see.`, deps);
         return true;
     }
     return send(HELP(prefix));
 }
 
-module.exports = { plain, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText };
+module.exports = { plain, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText };
