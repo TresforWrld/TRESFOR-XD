@@ -11,6 +11,10 @@ const settings = require('../settings');
 const DATA_PATH = process.env.BUSINESS_DATA_PATH || path.join(__dirname, '../data/business.json');
 const AI_ENDPOINT = 'https://zellapi.autos/ai/chatbot';
 const replyCooldown = new Map();
+// Business messages are normal plain text: no Unicode box/frame and no
+// channel/newsletter context (owner instruction 2026-12-27). The
+// plainText flag is internal — send wrappers strip it before sending.
+const plain = (text) => ({ text, plainText: true });
 
 const DEFAULTS = {
     enabled: false, away: false, replyMode: 'away', // away | always | off
@@ -80,7 +84,7 @@ function matchFaq(s, text) {
 
 async function notifyOwner(sock, text) {
     const jid = ownerJid();
-    if (jid && sock?.sendMessage) { try { await sock.sendMessage(jid, { text }); } catch (_) {} }
+    if (jid && sock?.sendMessage) { try { await sock.sendMessage(jid, plain(text)); } catch (_) {} }
 }
 
 async function aiReply(s, text) {
@@ -99,7 +103,7 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     if (!(opts.force ? s.enabled : assistantActive(s, now)) || !text || text.startsWith('.')) return false;
     if (chatId.endsWith('@g.us') || message?.key?.fromMe) return false;
     const t = text.trim(), low = t.toLowerCase();
-    const send = async (body) => { await sock.sendMessage(chatId, { text: body }, { quoted: message }); return true; };
+    const send = async (body) => { await sock.sendMessage(chatId, plain(body), { quoted: message }); return true; };
 
     if (/^(catalogue|catalog|products|services|price list)$/.test(low)) return send(catalogueText(s));
     if (/^(faq|faqs|questions)$/.test(low)) return send(faqText(s));
@@ -143,10 +147,10 @@ async function handleBusinessCall(sock, calls) {
         handled = true;
         try { if (call.id && sock.rejectCall) await sock.rejectCall(call.id, caller); } catch (_) {}
         try {
-            await sock.sendMessage(caller, { text:
+            await sock.sendMessage(caller, plain(
                 `📞 Hello, this is the assistant for *${bizName(s)}*. Sorry, we can't take your call right now.\n\n` +
                 `🎙️ Please leave a *voice note* here (like voicemail) or type your message, and we will get back to you.\n\n` +
-                `You can also reply *catalogue*, *order <item>* or *book <date time>* and I'll help you right away.` });
+                `You can also reply *catalogue*, *order <item>* or *book <date time>* and I'll help you right away.`));
         } catch (_) {}
         await notifyOwner(sock, `📞 *Missed call handled* — ${bizName(s)}\nCaller: ${String(caller).split('@')[0]} (assistant messaged them)`);
     }
@@ -165,7 +169,7 @@ const HELP = (p) => `💼 *Business Mode*\n\n` +
     `📞 Note: WhatsApp bots cannot answer voice-call audio — calls are rejected and the caller instantly gets the assistant message.`;
 
 async function businessCommand(sock, chatId, message, argsText, isOwner, prefix = '.') {
-    const send = (text) => sock.sendMessage(chatId, { text }, { quoted: message });
+    const send = (text) => sock.sendMessage(chatId, plain(text), { quoted: message });
     const s = readState();
     const args = String(argsText || '').trim();
     const [sub = '', ...rest] = args.split(/\s+/);
@@ -231,4 +235,4 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     return send(HELP(prefix));
 }
 
-module.exports = { businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText };
+module.exports = { plain, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText };

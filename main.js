@@ -487,6 +487,22 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
         const isNewsletterTarget = typeof jid === 'string' && jid.endsWith('@newsletter');
         const isPrivateChat = typeof jid === 'string' && !jid.endsWith('@g.us') && !jid.endsWith('@newsletter');
 
+        // Business-mode messages are plain normal text: no Unicode
+        // frame, no channel/newsletter context. Strip the internal
+        // flag and send as-is (mention normalization still applies).
+        if (content && typeof content === 'object' && content.plainText) {
+            const { plainText, ...rest } = content;
+            if (rest.contextInfo) {
+                const ctx = { ...rest.contextInfo };
+                delete ctx.forwardedNewsletterMessageInfo;
+                delete ctx.forwardingScore;
+                delete ctx.isForwarded;
+                rest.contextInfo = ctx;
+            }
+            const normalized = await normalizeMentionsInContent(sock, jid, rest);
+            return await origSendMessage(jid, normalized, options);
+        }
+
         if (content && typeof content === 'object' && !content.react && !content.delete && !content.edit && !content.poll && !content.buttons && !content.sections) {
             const activeMeta = { ...(sock.__tresforStyleMeta || {}) };
             delete activeMeta.senderJid;
@@ -2804,13 +2820,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                     await businessCommand(sock, chatId, message, rest, Boolean(message.key.fromMe || senderIsOwnerOrSudo || senderIsSudo));
                 } else if (cmd === 'catalogue' || cmd === 'catalog') {
                     await handleBusinessMessage(sock, chatId, message, 'catalogue', senderId, new Date(), { force: true }) ||
-                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.' }, { quoted: message });
+                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.', plainText: true }, { quoted: message });
                 } else if (cmd === 'faq') {
                     await handleBusinessMessage(sock, chatId, message, 'faq', senderId, new Date(), { force: true }) ||
-                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.' }, { quoted: message });
+                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.', plainText: true }, { quoted: message });
                 } else {
                     await handleBusinessMessage(sock, chatId, message, `${cmd} ${rest}`, senderId, new Date(), { force: true }) ||
-                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.' }, { quoted: message });
+                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.', plainText: true }, { quoted: message });
                 }
                 commandExecuted = true;
                 break;
