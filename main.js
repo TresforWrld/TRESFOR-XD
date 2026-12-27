@@ -812,7 +812,7 @@ const removebgCommand = require('./commands/removebg');
 const { reminiCommand } = require('./commands/remini');
 const { igsCommand } = require('./commands/igs');
 const { anticallCommand, readState: readAnticallState } = require('./commands/anticall');
-const { businessCommand, handleBusinessMessage } = require('./commands/business');
+const { businessCommand, handleBusinessMessage, handleBusinessImportSelection } = require('./commands/business');
 const { pmblockerCommand, readState: readPmBlockerState } = require('./commands/pmblocker');
 const settingsCommand = require('./commands/settings');
 const soraCommand = require('./commands/sora');
@@ -1785,7 +1785,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         }
 
         try {
-            if (!userMessage.startsWith('.')) {
+            // Business import selector taps / edit answers come from the
+            // owner (fromMe), so route them before customer DM handling.
+            if (!isGroup && (userMessage.startsWith('bizimport:') || message.key.fromMe)) {
+                if (await handleBusinessImportSelection(sock, chatId, message, rawText || userMessage, senderId,
+                    Boolean(message.key.fromMe || senderIsOwnerOrSudo || senderIsSudo))) return;
+            }
+
+        if (!userMessage.startsWith('.')) {
                 const handledIndexReply = await handleAnimeIndexReply(sock, chatId, message);
                 if (handledIndexReply) return;
             }

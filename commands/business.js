@@ -17,6 +17,7 @@ const replyCooldown = new Map();
 const pendingPrompt = new Map(); // chatId -> { action: 'order'|'book', at }
 const menuSentAt = new Map(); // chatId -> timestamp
 const { sendOptionMenu } = require('../lib/downloadOptions');
+const { importBusinessFromUrl } = require('../lib/businessImport');
 // Business messages are normal plain text: no Unicode box/frame and no
 // channel/newsletter context (owner instruction 2026-12-27). The
 // plainText flag is internal — send wrappers strip it before sending.
@@ -25,7 +26,8 @@ const plain = (text) => ({ text, plainText: true });
 const DEFAULTS = {
     enabled: false, away: false, replyMode: 'away', // away | always | off
     ai: false, calls: true,
-    name: '', about: '', location: '', contact: '',
+    name: '', about: '', location: '', contact: '', payment: '',
+    pendingImport: null, // draft awaiting owner approve/edit — never live until approved
     greeting: '', awayMessage: '',
     hours: { open: '08:00', close: '17:00', days: [1, 2, 3, 4, 5, 6] }, // 0=Sun
     faq: [], catalogue: [], orders: [], appointments: [], leads: []
@@ -146,7 +148,7 @@ async function placeOrder(sock, chatId, message, s, senderId, item, now) {
     const order = { id: Date.now(), from: senderId || chatId, item: String(item).trim(), status: 'new', at: now.toISOString() };
     s.orders.push(order); writeState(s);
     await notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${String(order.from).split('@')[0]}\nItem: ${order.item}`);
-    await sock.sendMessage(chatId, plain(`✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!`), { quoted: message });
+    await sock.sendMessage(chatId, plain(`✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!${s.payment ? `\n\n💳 Payment: ${s.payment}` : ''}`), { quoted: message });
     return true;
 }
 
@@ -156,6 +158,123 @@ async function placeBooking(sock, chatId, message, s, senderId, detail, now) {
     await notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${String(appt.from).split('@')[0]}\n${appt.detail}`);
     await sock.sendMessage(chatId, plain(`📅 Appointment request received: *${appt.detail}*\nWe will confirm your slot shortly.`), { quoted: message });
     return true;
+}
+
+
+/* ---- Business import: draft -> owner selector approve/edit -> save ---- */
+function draftText(d, source) {
+    return [
+        '📥 *Business import draft* — nothing saved yet',
+        source ? `Source: ${source}` : '',
+        `\n🏷️ Name: ${d.name || '(not found — edit me)'}`,
+        d.about ? `ℹ️ About: ${d.about}` : 'ℹ️ About: (not found)',
+        d.location ? `📍 Location: ${d.location}` : '📍 Location: (not found)',
+        d.contact ? `📞 Contact: ${d.contact}` : '📞 Contact: (not found)',
+        `\n🛍️ Catalogue (${d.catalogue.length}):` +
+            (d.catalogue.length ? '\n' + d.catalogue.slice(0, 10).map((i, n) => `${n + 1}. ${i.name}${i.price ? ` — ${i.price}` : ''}`).join('\n') : ' none found'),
+        `\n❓ FAQ (${d.faq.length}):` +
+            (d.faq.length ? '\n' + d.faq.map((f, n) => `${n + 1}. ${f.q}`).join('\n') : ' none'),
+        '\nTap an option below 👇'
+    ].filter(Boolean).join('\n');
+}
+
+async function sendImportSelector(sock, chatId, message, s, deps = {}) {
+    const d = s.pendingImport?.draft;
+    if (!d) return sock.sendMessage(chatId, plain('📥 No import draft waiting. Use .business import <website or Facebook Page link>'), { quoted: message });
+    return sendOptionMenu(sock, chatId, {
+        text: draftText(d, s.pendingImport.source),
+        options: [
+            { id: 'bizimport:approve', title: '✅ Approve & save', description: 'Use this profile/catalogue/FAQ' },
+            { id: 'bizimport:edit', title: '✏️ Edit draft', description: 'Change a field first' },
+            { id: 'bizimport:cancel', title: '🗑️ Cancel import', description: 'Discard the draft' }
+        ],
+        quoted: message || null, buttonText: 'Choose an option',
+        rawBody: true, hideOptionsList: true, plainText: true
+    }, deps);
+}
+
+async function sendImportEditSelector(sock, chatId, message, deps = {}) {
+    return sendOptionMenu(sock, chatId, {
+        text: '✏️ *Edit import draft*\nTap the field to change, then type the new value.',
+        options: [
+            { id: 'bizimport:edit:name', title: '🏷️ Name', description: 'Business name' },
+            { id: 'bizimport:edit:about', title: 'ℹ️ About', description: 'Short description' },
+            { id: 'bizimport:edit:location', title: '📍 Location', description: 'Where you are' },
+            { id: 'bizimport:edit:contact', title: '📞 Contact', description: 'Phone / email' },
+            { id: 'bizimport:edit:catalogue', title: '🛍️ Catalogue item', description: 'Add: name | price | desc' },
+            { id: 'bizimport:edit:faq', title: '❓ FAQ', description: 'Add: question | answer' },
+            { id: 'bizimport:back', title: '↩️ Back to draft', description: 'Approve / cancel' }
+        ],
+        quoted: message || null, buttonText: 'Choose a field',
+        rawBody: true, hideOptionsList: true, plainText: true
+    }, deps);
+}
+
+/* Owner taps on the import selector. Returns true if handled. */
+async function handleBusinessImportSelection(sock, chatId, message, text, senderId, isOwner = false, deps = {}) {
+    const low = String(text || '').trim().toLowerCase();
+    const s = readState();
+    const send = (body) => sock.sendMessage(chatId, plain(body), { quoted: message });
+
+    // Typed answer to an edit prompt (owner, plain message).
+    if (s.pendingImport?.editField && isOwner && !low.startsWith('bizimport:') && !low.startsWith('.')) {
+        const field = s.pendingImport.editField;
+        const d = s.pendingImport.draft;
+        const value = String(text).trim();
+        if (field === 'catalogue') {
+            const [name, price = '', desc = ''] = value.split('|').map(x => (x || '').trim());
+            if (name) d.catalogue.push({ name, price, desc });
+        } else if (field === 'faq') {
+            const [q, a] = value.split('|').map(x => (x || '').trim());
+            if (q && a) d.faq.push({ q, a });
+        } else {
+            d[field] = value;
+        }
+        s.pendingImport.editField = null;
+        writeState(s);
+        await send(`✅ Draft ${field} updated.`);
+        await sendImportSelector(sock, chatId, message, s, deps);
+        return true;
+    }
+
+    if (!low.startsWith('bizimport:')) return false;
+    if (!isOwner) { await send('💼 Business import is owner-only.'); return true; }
+    if (!s.pendingImport) { await send('📥 No import draft waiting. Use .business import <link>'); return true; }
+
+    if (low === 'bizimport:approve') {
+        const d = s.pendingImport.draft;
+        if (!d.name) { await send('⚠️ The draft has no business name yet. Tap Edit draft and set the name first.'); await sendImportSelector(sock, chatId, message, s, deps); return true; }
+        s.name = d.name; s.about = d.about || s.about;
+        s.location = d.location || s.location; s.contact = d.contact || s.contact;
+        if (d.catalogue.length) s.catalogue = d.catalogue;
+        if (d.faq.length) s.faq = d.faq;
+        s.pendingImport = null;
+        writeState(s);
+        await send(`✅ *${s.name}* saved — profile, ${s.catalogue.length} catalogue item(s) and ${s.faq.length} FAQ(s) are live for the assistant.\nTurn it on with .business on if it is not already.`);
+        return true;
+    }
+    if (low === 'bizimport:cancel') {
+        s.pendingImport = null; writeState(s);
+        await send('🗑️ Import draft discarded. Nothing was changed.');
+        return true;
+    }
+    if (low === 'bizimport:edit') { await sendImportEditSelector(sock, chatId, message, deps); return true; }
+    if (low === 'bizimport:back') { await sendImportSelector(sock, chatId, message, s, deps); return true; }
+    const editM = low.match(/^bizimport:edit:(name|about|location|contact|catalogue|faq)$/);
+    if (editM) {
+        s.pendingImport.editField = editM[1]; writeState(s);
+        const prompts = {
+            name: '🏷️ Type the business name and send it.',
+            about: 'ℹ️ Type the about/description and send it.',
+            location: '📍 Type the location and send it.',
+            contact: '📞 Type the contact (phone/email) and send it.',
+            catalogue: '🛍️ Type the item as: name | price | description',
+            faq: '❓ Type the FAQ as: question | answer'
+        };
+        await send(prompts[editM[1]]);
+        return true;
+    }
+    return false;
 }
 
 
@@ -276,11 +395,14 @@ const HELP = (p) => `💼 *Business Mode*\n\n` +
     `${p}business ai on/off — AI assistant replies\n${p}business calls on/off — auto-reject calls + assistant message\n` +
     `${p}business faq add <question> | <answer>\n${p}business faq list / del <n>\n` +
     `${p}business catalogue add <name> | <price> | <desc>\n${p}business catalogue list / del <n>\n` +
-    `${p}business orders | appointments | leads\n${p}business order done <n>\n\n` +
+    `${p}business orders | appointments | leads\n${p}business order done <n> | invoice <n>\n` +
+    `${p}business import <website/Facebook link> — draft profile/catalogue/FAQ, approve before save\n` +
+    `${p}business draft | profile | link — import draft, customer preview, wa.me order link\n` +
+    `${p}business set payment <details> — shown on order confirmations/invoices\n\n` +
     `Customers tap the assistant menu: Catalogue / Place an order / Book appointment / FAQ (typed catalogue/order/book/faq still work as fallback)\n` +
     `📞 Note: WhatsApp bots cannot answer voice-call audio — calls are rejected and the caller instantly gets the assistant message.`;
 
-async function businessCommand(sock, chatId, message, argsText, isOwner, prefix = '.') {
+async function businessCommand(sock, chatId, message, argsText, isOwner, prefix = '.', deps = {}) {
     const send = (text) => sock.sendMessage(chatId, plain(text), { quoted: message });
     const s = readState();
     const args = String(argsText || '').trim();
@@ -301,8 +423,8 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
         `Catalogue: ${s.catalogue.length} | FAQ: ${s.faq.length} | Orders: ${s.orders.filter(o => o.status === 'new').length} new | Appointments: ${s.appointments.filter(a => a.status === 'new').length} new | Leads: ${s.leads.length}`);
     if (low === 'set') {
         const [field = '', ...val] = rest; const value = val.join(' ').trim();
-        const map = { name: 'name', about: 'about', location: 'location', contact: 'contact', greeting: 'greeting', awaymsg: 'awayMessage' };
-        if (!map[field.toLowerCase()] || !value) return send(`Usage: ${prefix}business set name/about/location/contact/greeting/awaymsg <text>`);
+        const map = { name: 'name', about: 'about', location: 'location', contact: 'contact', greeting: 'greeting', awaymsg: 'awayMessage', payment: 'payment' };
+        if (!map[field.toLowerCase()] || !value) return send(`Usage: ${prefix}business set name/about/location/contact/greeting/awaymsg/payment <text>`);
         s[map[field.toLowerCase()]] = value; return save(`✅ Business ${field} set.`);
     }
     if (low === 'hours') {
@@ -344,7 +466,50 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     }
     if (low === 'appointments') return send(s.appointments.length ? '📅 *Appointments*\n\n' + s.appointments.slice(-15).map((a, i) => `${i + 1}. [${a.status}] ${a.detail} — ${String(a.from).split('@')[0]}`).join('\n') : '📅 No appointments yet.');
     if (low === 'leads') return send(s.leads.length ? '🎯 *Leads*\n\n' + s.leads.slice(-15).map(l => `• ${String(l.from).split('@')[0]}: "${l.text}"`).join('\n') : '🎯 No leads yet.');
+
+    if (low === 'import') {
+        const url = restText.match(/https?:\/\/\S+/)?.[0] || (restText ? `https://${restText}` : '');
+        if (!url) return send(`📥 Usage: ${prefix}business import <website or Facebook Page link>\nExample: ${prefix}business import https://facebook.com/YourPage`);
+        await send('📥 Fetching public info from that link…');
+        try {
+            const { draft, source, isFacebook, loginWall } = await importBusinessFromUrl(url, deps.importOpts || {});
+            s.pendingImport = { draft, source, at: new Date().toISOString(), editField: null };
+            writeState(s);
+            if (loginWall) await send('⚠️ Facebook showed a login wall, so only public tags (if any) were found. Edit the draft to fill the gaps, or import your website instead.');
+            else if (isFacebook) await send('ℹ️ Imported from the public Facebook Page info available without login.');
+            await sendImportSelector(sock, chatId, message, s, deps);
+            return true;
+        } catch (err) {
+            return send(`❌ Import failed: ${err.message || err}\nCheck the link is public, or set fields manually with ${prefix}business set …`);
+        }
+    }
+    if (low === 'draft') { await sendImportSelector(sock, chatId, message, s, deps); return true; }
+    if (low === 'invoice') {
+        const list = s.orders.slice(-15); const o = list[parseInt(restText, 10) - 1];
+        if (!o) return send(`Usage: ${prefix}business invoice <order number from ${prefix}business orders>`);
+        const item = s.catalogue.find(i => o.item.toLowerCase().includes(i.name.toLowerCase()));
+        return send([
+            `🧾 *INVOICE — ${bizName(s)}*`,
+            s.location ? `📍 ${s.location}` : '', s.contact ? `📞 ${s.contact}` : '',
+            `\nCustomer: ${String(o.from).split('@')[0]}`,
+            `Item: ${o.item}`,
+            item?.price ? `Amount: *${item.price}*` : 'Amount: to be confirmed',
+            `Status: ${o.status}`,
+            s.payment ? `\n💳 Payment: ${s.payment}` : '',
+            '\nThank you for your business!'
+        ].filter(Boolean).join('\n'));
+    }
+    if (low === 'link') {
+        const num = String(settings?.ownerNumber || '').replace(/\D/g, '');
+        if (!num) return send('❌ Owner number is not set in settings.');
+        return send(`🔗 *${bizName(s)} order link*\nhttps://wa.me/${num}?text=${encodeURIComponent(`Hello ${bizName(s)}, I would like to order`)} \nShare it on your Page/status — customers tap and chat with the assistant.`);
+    }
+    if (low === 'profile') {
+        await send(menuText(s));
+        await sendBusinessMenu(sock, chatId, message, s, '👆 That is what customers see. Tap to preview an option:', deps);
+        return true;
+    }
     return send(HELP(prefix));
 }
 
-module.exports = { plain, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS };
+module.exports = { plain, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText };
