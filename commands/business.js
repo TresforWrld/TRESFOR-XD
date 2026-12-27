@@ -11,6 +11,12 @@ const settings = require('../settings');
 const DATA_PATH = process.env.BUSINESS_DATA_PATH || path.join(__dirname, '../data/business.json');
 const AI_ENDPOINT = 'https://zellapi.autos/ai/chatbot';
 const replyCooldown = new Map();
+// Tappable selector state: after tapping Place an order / Book, the
+// customer's next plain message is the item / appointment detail.
+// menuSentAt lets a typed number work only right after a text-fallback menu.
+const pendingPrompt = new Map(); // chatId -> { action: 'order'|'book', at }
+const menuSentAt = new Map(); // chatId -> timestamp
+const { sendOptionMenu } = require('../lib/downloadOptions');
 // Business messages are normal plain text: no Unicode box/frame and no
 // channel/newsletter context (owner instruction 2026-12-27). The
 // plainText flag is internal — send wrappers strip it before sending.
@@ -61,14 +67,14 @@ function menuText(s) {
         `\n🕐 Hours: ${s.hours.open}–${s.hours.close}`,
         s.location ? `📍 ${s.location}` : '',
         s.contact ? `📞 ${s.contact}` : '',
-        `\nReply with:\n• *catalogue* — see products/services\n• *order <item>* — place an order\n• *book <date time service>* — appointment\n• *faq* — common questions`
+        `\nTap *Choose an option* below 👇`
     ].filter(Boolean).join('\n');
 }
 function catalogueText(s) {
     if (!s.catalogue.length) return `🛍️ *${bizName(s)} catalogue*\nNothing listed yet. Ask us what you need!`;
     return `🛍️ *${bizName(s)} catalogue*\n\n` + s.catalogue.map((i, n) =>
         `${n + 1}. *${i.name}*${i.price ? ` — ${i.price}` : ''}${i.desc ? `\n${i.desc}` : ''}`).join('\n\n') +
-        `\n\nReply *order <item>* to order.`;
+        `\n\nTap an item below to order it 👇`;
 }
 function faqText(s) {
     if (!s.faq.length) return '❓ No FAQs set yet. Ask your question and we will reply.';
@@ -81,6 +87,77 @@ function matchFaq(s, text) {
         return words.length && words.filter(w => t.includes(w)).length >= Math.ceil(words.length / 2);
     });
 }
+
+/* Tappable assistant menu (owner instruction 2026-12-27): customers
+ * SELECT from a WhatsApp list, they do not reply with commands.
+ * 4 options -> single-select list via sendOptionMenu; ids come back as
+ * the message text on tap. If interactive messages fail/unsupported,
+ * sendOptionMenu falls back to a numbered plain-text menu. */
+const BUSINESS_OPTIONS = [
+    { id: 'biz:catalogue', title: '🛍️ Catalogue', description: 'See products/services' },
+    { id: 'biz:order', title: '🛒 Place an order', description: 'Order an item' },
+    { id: 'biz:book', title: '📅 Book appointment', description: 'Book a date & time' },
+    { id: 'biz:faq', title: '❓ FAQ', description: 'Common questions' }
+];
+
+async function sendBusinessMenu(sock, chatId, message, s, introText = null, deps = {}) {
+    menuSentAt.set(chatId, Date.now());
+    return sendOptionMenu(sock, chatId, {
+        text: introText || menuText(s),
+        options: BUSINESS_OPTIONS,
+        quoted: message || null,
+        buttonText: 'Choose an option',
+        rawBody: true, hideOptionsList: true, plainText: true
+    }, deps);
+}
+
+async function sendCatalogueSelector(sock, chatId, message, s, deps = {}) {
+    if (!s.catalogue.length) {
+        await sock.sendMessage(chatId, plain(catalogueText(s)), { quoted: message });
+        return sendBusinessMenu(sock, chatId, message, s, 'Anything else I can help with? Tap an option 👇', deps);
+    }
+    return sendOptionMenu(sock, chatId, {
+        text: catalogueText(s),
+        options: s.catalogue.slice(0, 30).map((i, n) => ({
+            id: `biz:item:${n}`, title: `🛒 ${i.name}`,
+            description: [i.price, i.desc].filter(Boolean).join(' — ') || 'Tap to order'
+        })),
+        quoted: message || null, buttonText: 'Order an item',
+        rawBody: true, hideOptionsList: true, plainText: true
+    }, deps);
+}
+
+async function sendFaqSelector(sock, chatId, message, s, deps = {}) {
+    if (!s.faq.length) {
+        await sock.sendMessage(chatId, plain(faqText(s)), { quoted: message });
+        return sendBusinessMenu(sock, chatId, message, s, 'Anything else I can help with? Tap an option 👇', deps);
+    }
+    return sendOptionMenu(sock, chatId, {
+        text: '❓ *Frequently asked questions*\nTap a question below 👇',
+        options: s.faq.slice(0, 30).map((f, n) => ({
+            id: `biz:faqitem:${n}`, title: f.q, description: 'Tap for the answer'
+        })),
+        quoted: message || null, buttonText: 'Choose a question',
+        rawBody: true, hideOptionsList: true, plainText: true
+    }, deps);
+}
+
+async function placeOrder(sock, chatId, message, s, senderId, item, now) {
+    const order = { id: Date.now(), from: senderId || chatId, item: String(item).trim(), status: 'new', at: now.toISOString() };
+    s.orders.push(order); writeState(s);
+    await notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${String(order.from).split('@')[0]}\nItem: ${order.item}`);
+    await sock.sendMessage(chatId, plain(`✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!`), { quoted: message });
+    return true;
+}
+
+async function placeBooking(sock, chatId, message, s, senderId, detail, now) {
+    const appt = { id: Date.now(), from: senderId || chatId, detail: String(detail).trim(), status: 'new', at: now.toISOString() };
+    s.appointments.push(appt); writeState(s);
+    await notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${String(appt.from).split('@')[0]}\n${appt.detail}`);
+    await sock.sendMessage(chatId, plain(`📅 Appointment request received: *${appt.detail}*\nWe will confirm your slot shortly.`), { quoted: message });
+    return true;
+}
+
 
 async function notifyOwner(sock, text) {
     const jid = ownerJid();
@@ -105,22 +182,54 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     const t = text.trim(), low = t.toLowerCase();
     const send = async (body) => { await sock.sendMessage(chatId, plain(body), { quoted: message }); return true; };
 
-    if (/^(catalogue|catalog|products|services|price list)$/.test(low)) return send(catalogueText(s));
-    if (/^(faq|faqs|questions)$/.test(low)) return send(faqText(s));
+    // Tappable selector choices come back as biz:* ids.
+    if (low === 'biz:catalogue') { await sendCatalogueSelector(sock, chatId, message, s, opts.deps); return true; }
+    if (low === 'biz:faq') { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
+    if (low === 'biz:order') {
+        pendingPrompt.set(chatId, { action: 'order', at: Date.now() });
+        return send('🛒 *Place an order*\nWhat would you like to order? Type the item name and send it here.');
+    }
+    if (low === 'biz:book') {
+        pendingPrompt.set(chatId, { action: 'book', at: Date.now() });
+        return send('📅 *Book an appointment*\nSend the date, time and service — for example: *Tomorrow 10:00 haircut*');
+    }
+    const itemM = low.match(/^biz:item:(\d+)$/);
+    if (itemM) {
+        const item = s.catalogue[Number(itemM[1])];
+        if (!item) { await sendBusinessMenu(sock, chatId, message, s, 'That item is no longer listed. Tap an option 👇', opts.deps); return true; }
+        return placeOrder(sock, chatId, message, s, senderId, item.price ? `${item.name} (${item.price})` : item.name, now);
+    }
+    const faqItemM = low.match(/^biz:faqitem:(\d+)$/);
+    if (faqItemM) {
+        const f = s.faq[Number(faqItemM[1])];
+        if (!f) { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
+        await send(`❓ *${f.q}*\n${f.a}`);
+        await sendBusinessMenu(sock, chatId, message, s, 'Anything else I can help with? Tap an option 👇', opts.deps);
+        return true;
+    }
+
+    // Answer to the order/book prompt: next plain message is the detail.
+    const pending = pendingPrompt.get(chatId);
+    if (pending && Date.now() - pending.at < 15 * 60 * 1000) {
+        pendingPrompt.delete(chatId);
+        return pending.action === 'order'
+            ? placeOrder(sock, chatId, message, s, senderId, t, now)
+            : placeBooking(sock, chatId, message, s, senderId, t, now);
+    }
+    if (pending) pendingPrompt.delete(chatId);
+
+    // Numbered reply only as text-fallback right after a menu was sent.
+    if (/^[1-4]$/.test(low) && Date.now() - (menuSentAt.get(chatId) || 0) < 15 * 60 * 1000) {
+        return handleBusinessMessage(sock, chatId, message, BUSINESS_OPTIONS[Number(low) - 1].id, senderId, now, opts);
+    }
+
+    // Typed words still work (fallback / habit), but the menu is the selector.
+    if (/^(catalogue|catalog|products|services|price list)$/.test(low)) { await sendCatalogueSelector(sock, chatId, message, s, opts.deps); return true; }
+    if (/^(faq|faqs|questions)$/.test(low)) { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
     const orderM = low.match(/^order\s+(.+)/) || low.match(/^i (?:want|need) to (?:buy|order)\s+(.+)/);
-    if (orderM) {
-        const order = { id: Date.now(), from: senderId || chatId, item: orderM[1].trim(), status: 'new', at: now.toISOString() };
-        s.orders.push(order); writeState(s);
-        await notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${String(order.from).split('@')[0]}\nItem: ${order.item}`);
-        return send(`✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!`);
-    }
+    if (orderM) return placeOrder(sock, chatId, message, s, senderId, orderM[1], now);
     const bookM = low.match(/^(?:book|appointment)\s+(.+)/);
-    if (bookM) {
-        const appt = { id: Date.now(), from: senderId || chatId, detail: bookM[1].trim(), status: 'new', at: now.toISOString() };
-        s.appointments.push(appt); writeState(s);
-        await notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${String(appt.from).split('@')[0]}\n${appt.detail}`);
-        return send(`📅 Appointment request received: *${appt.detail}*\nWe will confirm your slot shortly.`);
-    }
+    if (bookM) return placeBooking(sock, chatId, message, s, senderId, bookM[1], now);
     const faq = matchFaq(s, t);
     if (faq) return send(`❓ *${faq.q}*\n${faq.a}`);
 
@@ -132,7 +241,8 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     if (Date.now() - last < 60000) return false;
     replyCooldown.set(chatId, Date.now());
     if (s.ai) { const ai = await aiReply(s, t); if (ai) return send(ai); }
-    return send(menuText(s));
+    await sendBusinessMenu(sock, chatId, message, s, null, opts.deps);
+    return true;
 }
 
 /* Incoming calls: reject + instant assistant message. Returns true if handled. */
@@ -150,7 +260,9 @@ async function handleBusinessCall(sock, calls) {
             await sock.sendMessage(caller, plain(
                 `📞 Hello, this is the assistant for *${bizName(s)}*. Sorry, we can't take your call right now.\n\n` +
                 `🎙️ Please leave a *voice note* here (like voicemail) or type your message, and we will get back to you.\n\n` +
-                `You can also reply *catalogue*, *order <item>* or *book <date time>* and I'll help you right away.`));
+                `Or tap an option below and I'll help you right away 👇`));
+            await sendBusinessMenu(sock, caller, null, s,
+                `👋 I'm the assistant for *${bizName(s)}*. Tap *Choose an option* below 👇`);
         } catch (_) {}
         await notifyOwner(sock, `📞 *Missed call handled* — ${bizName(s)}\nCaller: ${String(caller).split('@')[0]} (assistant messaged them)`);
     }
@@ -165,7 +277,7 @@ const HELP = (p) => `💼 *Business Mode*\n\n` +
     `${p}business faq add <question> | <answer>\n${p}business faq list / del <n>\n` +
     `${p}business catalogue add <name> | <price> | <desc>\n${p}business catalogue list / del <n>\n` +
     `${p}business orders | appointments | leads\n${p}business order done <n>\n\n` +
-    `Customers use: catalogue, order <item>, book <date time>, faq\n` +
+    `Customers tap the assistant menu: Catalogue / Place an order / Book appointment / FAQ (typed catalogue/order/book/faq still work as fallback)\n` +
     `📞 Note: WhatsApp bots cannot answer voice-call audio — calls are rejected and the caller instantly gets the assistant message.`;
 
 async function businessCommand(sock, chatId, message, argsText, isOwner, prefix = '.') {
@@ -176,7 +288,7 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     const restText = rest.join(' ').trim();
     const low = sub.toLowerCase();
 
-    if (!isOwner) return send('💼 Business settings are owner-only. Customers: reply *catalogue*, *order <item>*, *book <date time>* or *faq*.');
+    if (!isOwner) return send('💼 Business settings are owner-only. Customers tap the assistant menu options.');
     const save = (msg) => { writeState(s); return send(msg); };
 
     if (!low || low === 'help') return send(HELP(prefix));
@@ -235,4 +347,4 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     return send(HELP(prefix));
 }
 
-module.exports = { plain, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText };
+module.exports = { plain, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS };
