@@ -19,6 +19,7 @@ const handledCalls = new Map(); // call id/caller -> timestamp (dedupe duplicate
 // menuSentAt lets a typed number work only right after a text-fallback menu.
 const pendingPrompt = new Map(); // chatId -> { action: 'order'|'book', at }
 const menuSentAt = new Map(); // chatId -> timestamp
+const lastMenuOptions = new Map(); // chatId -> option ids (numbered fallback)
 const { sendOptionMenu } = require('../lib/downloadOptions');
 const { importBusinessFromUrl } = require('../lib/businessImport');
 const { resolveMention } = require('../lib/mentionTarget');
@@ -269,9 +270,11 @@ const BUSINESS_OPTIONS = [
 
 async function sendBusinessMenu(sock, chatId, message, s, introText = null, deps = {}) {
     menuSentAt.set(chatId, Date.now());
+    const options = businessLinks(s).length ? BUSINESS_OPTIONS : BUSINESS_OPTIONS.filter(o => o.id !== 'biz:links');
+    lastMenuOptions.set(chatId, options.map(o => o.id));
     return sendOptionMenu(sock, chatId, {
         text: introText || menuText(s),
-        options: businessLinks(s).length ? BUSINESS_OPTIONS : BUSINESS_OPTIONS.filter(o => o.id !== 'biz:links'),
+        options,
         quoted: message || null,
         buttonText: 'Choose an option',
         rawBody: true, hideOptionsList: true, plainText: true
@@ -279,51 +282,70 @@ async function sendBusinessMenu(sock, chatId, message, s, introText = null, deps
 }
 
 async function sendCatalogueSelector(sock, chatId, message, s, deps = {}) {
+    // ONE response only: catalogue content + selector attached.
+    // Never send the catalogue first and an "anything else" menu second.
     if (!s.catalogue.length) {
-        await sock.sendMessage(chatId, plain(catalogueText(s)), { quoted: message });
-        return sendBusinessMenu(sock, chatId, message, s, 'Anything else I can help with? Tap an option 👇', deps);
+        return sendBusinessMenu(sock, chatId, message, s,
+            `${catalogueText(s)}\n\nAnything else I can help with? Tap an option 👇`, deps);
     }
-    return sendOptionMenu(sock, chatId, {
-        text: catalogueText(s),
-        options: s.catalogue.slice(0, 30).map((i, n) => ({
+    const nav = businessLinks(s).length ? BUSINESS_OPTIONS : BUSINESS_OPTIONS.filter(o => o.id !== 'biz:links');
+    const options = [
+        ...s.catalogue.slice(0, 30 - nav.length).map((i, n) => ({
             id: `biz:item:${n}`, title: `🛒 ${i.name}`,
             description: [i.price, i.desc].filter(Boolean).join(' — ') || 'Tap to order'
         })),
-        quoted: message || null, buttonText: 'Order an item',
+        ...nav
+    ];
+    menuSentAt.set(chatId, Date.now());
+    lastMenuOptions.set(chatId, options.map(o => o.id));
+    return sendOptionMenu(sock, chatId, {
+        text: catalogueText(s),
+        options,
+        quoted: message || null, buttonText: 'Choose an option',
         rawBody: true, hideOptionsList: true, plainText: true
     }, deps);
 }
 
 async function sendFaqSelector(sock, chatId, message, s, deps = {}) {
+    // ONE response only: FAQ content + selector attached.
     if (!s.faq.length) {
-        await sock.sendMessage(chatId, plain(faqText(s)), { quoted: message });
-        return sendBusinessMenu(sock, chatId, message, s, 'Anything else I can help with? Tap an option 👇', deps);
+        return sendBusinessMenu(sock, chatId, message, s,
+            `${faqText(s)}\n\nAnything else I can help with? Tap an option 👇`, deps);
     }
-    return sendOptionMenu(sock, chatId, {
-        text: '❓ *Frequently asked questions*\nTap a question below 👇',
-        options: s.faq.slice(0, 30).map((f, n) => ({
+    const nav = businessLinks(s).length ? BUSINESS_OPTIONS : BUSINESS_OPTIONS.filter(o => o.id !== 'biz:links');
+    const options = [
+        ...s.faq.slice(0, 30 - nav.length).map((f, n) => ({
             id: `biz:faqitem:${n}`, title: f.q, description: 'Tap for the answer'
         })),
-        quoted: message || null, buttonText: 'Choose a question',
+        ...nav
+    ];
+    menuSentAt.set(chatId, Date.now());
+    lastMenuOptions.set(chatId, options.map(o => o.id));
+    return sendOptionMenu(sock, chatId, {
+        text: '❓ *Frequently asked questions*\nTap a question below 👇',
+        options,
+        quoted: message || null, buttonText: 'Choose an option',
         rawBody: true, hideOptionsList: true, plainText: true
     }, deps);
 }
 
-async function placeOrder(sock, chatId, message, s, senderId, item, now) {
+async function placeOrder(sock, chatId, message, s, senderId, item, now, deps = {}) {
     const who = await customerIdentity(sock, { senderId, chatId, message });
     const order = { id: Date.now(), from: who.from, item: String(item).trim(), status: 'new', at: now.toISOString() };
     s.orders.push(order); writeState(s);
     await notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\nItem: ${order.item}`, who.mentions);
-    await sock.sendMessage(chatId, plain(`✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!${s.payment ? `\n\n💳 Payment: ${s.payment}` : ''}`), { quoted: message });
+    await sendBusinessMenu(sock, chatId, message, s,
+        `✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!${s.payment ? `\n\n💳 Payment: ${s.payment}` : ''}\n\nAnything else I can help with? Tap an option 👇`, deps);
     return true;
 }
 
-async function placeBooking(sock, chatId, message, s, senderId, detail, now) {
+async function placeBooking(sock, chatId, message, s, senderId, detail, now, deps = {}) {
     const who = await customerIdentity(sock, { senderId, chatId, message });
     const appt = { id: Date.now(), from: who.from, detail: String(detail).trim(), status: 'new', at: now.toISOString() };
     s.appointments.push(appt); writeState(s);
     await notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n${appt.detail}`, who.mentions);
-    await sock.sendMessage(chatId, plain(`📅 Appointment request received: *${appt.detail}*\nWe will confirm your slot shortly.`), { quoted: message });
+    await sendBusinessMenu(sock, chatId, message, s,
+        `📅 Appointment request received: *${appt.detail}*\nWe will confirm your slot shortly.\n\nAnything else I can help with? Tap an option 👇`, deps);
     return true;
 }
 
@@ -345,11 +367,11 @@ function draftText(d, source) {
     ].filter(Boolean).join('\n');
 }
 
-async function sendImportSelector(sock, chatId, message, s, deps = {}) {
+async function sendImportSelector(sock, chatId, message, s, deps = {}, intro = '') {
     const d = s.pendingImport?.draft;
     if (!d) return sock.sendMessage(chatId, plain('📥 No import draft waiting. Use .business import <website or Facebook Page link>'), { quoted: message });
     return sendOptionMenu(sock, chatId, {
-        text: draftText(d, s.pendingImport.source),
+        text: intro ? `${intro}\n\n${draftText(d, s.pendingImport.source)}` : draftText(d, s.pendingImport.source),
         options: [
             { id: 'bizimport:approve', title: '✅ Approve & save', description: 'Use this profile/catalogue/FAQ' },
             { id: 'bizimport:edit', title: '✏️ Edit draft', description: 'Change a field first' },
@@ -399,8 +421,7 @@ async function handleBusinessImportSelection(sock, chatId, message, text, sender
         }
         s.pendingImport.editField = null;
         writeState(s);
-        await send(`✅ Draft ${field} updated.`);
-        await sendImportSelector(sock, chatId, message, s, deps);
+        await sendImportSelector(sock, chatId, message, s, deps, `✅ Draft ${field} updated.`);
         return true;
     }
 
@@ -410,7 +431,7 @@ async function handleBusinessImportSelection(sock, chatId, message, text, sender
 
     if (low === 'bizimport:approve') {
         const d = s.pendingImport.draft;
-        if (!d.name) { await send('⚠️ The draft has no business name yet. Tap Edit draft and set the name first.'); await sendImportSelector(sock, chatId, message, s, deps); return true; }
+        if (!d.name) { await sendImportSelector(sock, chatId, message, s, deps, '⚠️ The draft has no business name yet. Tap Edit draft and set the name first.'); return true; }
         s.name = d.name; s.about = d.about || s.about;
         s.location = d.location || s.location; s.contact = d.contact || s.contact;
         if (d.catalogue.length) s.catalogue = d.catalogue;
@@ -463,9 +484,9 @@ function setupProgress(s) {
     ];
     return done.map(([label, ok]) => `${ok ? '✅' : '⬜'} ${label}`).join('\n');
 }
-async function sendSetupMenu(sock, chatId, message, s, deps = {}) {
+async function sendSetupMenu(sock, chatId, message, s, deps = {}, intro = '') {
     return sendOptionMenu(sock, chatId, {
-        text: `💼 *Business setup*\nLet's set up your assistant step by step.\n\n${setupProgress(s)}\n\nMode: ${s.enabled ? 'ON' : 'OFF'} — ${bizName(s)}\n\nTap how you want to start 👇`,
+        text: `${intro ? `${intro}\n\n` : ''}💼 *Business setup*\nLet's set up your assistant step by step.\n\n${setupProgress(s)}\n\nMode: ${s.enabled ? 'ON' : 'OFF'} — ${bizName(s)}\n\nTap how you want to start 👇`,
         options: [
             { id: 'bizsetup:import', title: '📥 Import website / Facebook', description: 'Paste a link, bot drafts everything' },
             { id: 'bizsetup:manual', title: '✏️ Manual setup', description: 'Name, about, hours, catalogue…' },
@@ -493,8 +514,8 @@ async function sendSetupStep(sock, chatId, message, s, deps = {}) {
 }
 async function finishSetup(sock, chatId, message, s, deps = {}) {
     s.pendingSetup = null; writeState(s);
-    await sock.sendMessage(chatId, plain(`🎉 *Setup complete!*\n\n${setupProgress(s)}\n\nNext: tap Test assistant to preview, then Turn business mode ON.`), { quoted: message });
-    return sendSetupMenu(sock, chatId, message, s, deps);
+    return sendSetupMenu(sock, chatId, message, s, deps,
+        '🎉 *Setup complete!* Next: tap Test assistant to preview, then Turn business mode ON.');
 }
 async function handleBusinessSetupSelection(sock, chatId, message, text, senderId, isOwner = false, deps = {}) {
     const raw = String(text || '').trim();
@@ -574,13 +595,12 @@ async function handleSetupImportLink(sock, chatId, message, text, isOwner, deps 
     const url = raw.match(/https?:\/\/\S+/)?.[0] || (/^[^\s]+\.[a-z]{2,}/i.test(raw) ? `https://${raw}` : '');
     const send = (body) => sock.sendMessage(chatId, plain(body), { quoted: message });
     if (!url) { await send('⚠️ Send a valid website or Facebook Page link, or run .business setup and choose Manual.'); return true; }
-    await send('📥 Fetching public info from that link…');
     try {
         const { draft, source, loginWall } = await importBusinessFromUrl(url, deps.importOpts || {});
         s.pendingImport = { draft, source, at: new Date().toISOString(), editField: null };
         s.pendingSetup = null; writeState(s);
-        if (loginWall) await send('⚠️ Facebook showed a login wall, so only public tags (if any) were found. Edit the draft to fill the gaps, or import your website instead.');
-        await sendImportSelector(sock, chatId, message, s, deps);
+        await sendImportSelector(sock, chatId, message, s, deps,
+            loginWall ? '⚠️ Facebook showed a login wall, so only public tags (if any) were found. Edit the draft to fill the gaps, or import your website instead.' : '');
     } catch (err) {
         await send(`❌ Import failed: ${err.message || err}\nTry another link, or run .business setup for manual setup.`);
     }
@@ -641,8 +661,7 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     // after .business on' bug. Normal customer flow still skips fromMe.
     if (message?.key?.fromMe && !opts.allowFromMe) return false;
     const t = text.trim(), low = t.toLowerCase();
-    const send = async (body) => { await sock.sendMessage(chatId, plain(body), { quoted: message }); return true; };
-
+    // Every customer response is ONE message with the selector attached.
     // Tappable selector choices come back as biz:* ids.
     if (low === 'biz:catalogue') { await sendCatalogueSelector(sock, chatId, message, s, opts.deps); return true; }
     if (low === 'biz:faq') { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
@@ -653,24 +672,28 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     }
     if (low === 'biz:order') {
         pendingPrompt.set(chatId, { action: 'order', at: Date.now() });
-        return send('🛒 *Place an order*\nWhat would you like to order? Type the item name and send it here.');
+        await sendBusinessMenu(sock, chatId, message, s,
+            '🛒 *Place an order*\nWhat would you like to order? Type the item name and send it here — or tap another option 👇', opts.deps);
+        return true;
     }
     if (low === 'biz:book') {
         pendingPrompt.set(chatId, { action: 'book', at: Date.now() });
-        return send('📅 *Book an appointment*\nSend the date, time and service — for example: *Tomorrow 10:00 haircut*');
+        await sendBusinessMenu(sock, chatId, message, s,
+            '📅 *Book an appointment*\nSend the date, time and service — for example: *Tomorrow 10:00 haircut* — or tap another option 👇', opts.deps);
+        return true;
     }
     const itemM = low.match(/^biz:item:(\d+)$/);
     if (itemM) {
         const item = s.catalogue[Number(itemM[1])];
         if (!item) { await sendBusinessMenu(sock, chatId, message, s, 'That item is no longer listed. Tap an option 👇', opts.deps); return true; }
-        return placeOrder(sock, chatId, message, s, senderId, item.price ? `${item.name} (${item.price})` : item.name, now);
+        return placeOrder(sock, chatId, message, s, senderId, item.price ? `${item.name} (${item.price})` : item.name, now, opts.deps);
     }
     const faqItemM = low.match(/^biz:faqitem:(\d+)$/);
     if (faqItemM) {
         const f = s.faq[Number(faqItemM[1])];
         if (!f) { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
-        await send(`❓ *${f.q}*\n${f.a}`);
-        await sendBusinessMenu(sock, chatId, message, s, 'Anything else I can help with? Tap an option 👇', opts.deps);
+        await sendBusinessMenu(sock, chatId, message, s,
+            `❓ *${f.q}*\n${f.a}\n\nAnything else I can help with? Tap an option 👇`, opts.deps);
         return true;
     }
 
@@ -679,14 +702,16 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     if (pending && Date.now() - pending.at < 15 * 60 * 1000) {
         pendingPrompt.delete(chatId);
         return pending.action === 'order'
-            ? placeOrder(sock, chatId, message, s, senderId, t, now)
-            : placeBooking(sock, chatId, message, s, senderId, t, now);
+            ? placeOrder(sock, chatId, message, s, senderId, t, now, opts.deps)
+            : placeBooking(sock, chatId, message, s, senderId, t, now, opts.deps);
     }
     if (pending) pendingPrompt.delete(chatId);
 
     // Numbered reply only as text-fallback right after a menu was sent.
-    if (/^[1-5]$/.test(low) && Date.now() - (menuSentAt.get(chatId) || 0) < 15 * 60 * 1000) {
-        return handleBusinessMessage(sock, chatId, message, BUSINESS_OPTIONS[Number(low) - 1].id, senderId, now, opts);
+    if (/^\d{1,2}$/.test(low) && Date.now() - (menuSentAt.get(chatId) || 0) < 15 * 60 * 1000) {
+        const ids = lastMenuOptions.get(chatId) || BUSINESS_OPTIONS.map(o => o.id);
+        const id = ids[Number(low) - 1];
+        if (id) return handleBusinessMessage(sock, chatId, message, id, senderId, now, opts);
     }
 
     // Typed words still work (fallback / habit), but the menu is the selector.
@@ -694,11 +719,15 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     if (/^(website|socials|social|channel|links)$/.test(low)) return handleBusinessMessage(sock, chatId, message, 'biz:links', senderId, now, opts);
     if (/^(faq|faqs|questions)$/.test(low)) { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
     const orderM = low.match(/^order\s+(.+)/) || low.match(/^i (?:want|need) to (?:buy|order)\s+(.+)/);
-    if (orderM) return placeOrder(sock, chatId, message, s, senderId, orderM[1], now);
+    if (orderM) return placeOrder(sock, chatId, message, s, senderId, orderM[1], now, opts.deps);
     const bookM = low.match(/^(?:book|appointment)\s+(.+)/);
-    if (bookM) return placeBooking(sock, chatId, message, s, senderId, bookM[1], now);
+    if (bookM) return placeBooking(sock, chatId, message, s, senderId, bookM[1], now, opts.deps);
     const faq = matchFaq(s, t);
-    if (faq) return send(`❓ *${faq.q}*\n${faq.a}`);
+    if (faq) {
+        await sendBusinessMenu(sock, chatId, message, s,
+            `❓ *${faq.q}*\n${faq.a}\n\nAnything else I can help with? Tap an option 👇`, opts.deps);
+        return true;
+    }
 
     if (/\b(price|how much|buy|interested|available|in stock)\b/.test(low)) {
         const who = await customerIdentity(sock, { senderId, chatId, message });
@@ -719,23 +748,19 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     const direct = directAnswer(s, t, now);
     if (direct) {
         rememberTurn(chatId, 'Assistant', direct);
-        if (needsGreeting) {
-            greetedChats.set(chatId, Date.now());
-            await sendBusinessMenu(sock, chatId, message, s, `${greetingText(s, now)}\n\n${direct}`, opts.deps);
-            return true;
-        }
-        return send(direct);
+        greetedChats.set(chatId, Date.now());
+        await sendBusinessMenu(sock, chatId, message, s,
+            `${needsGreeting ? `${greetingText(s, now)}\n\n` : ''}${direct}\n\nTap an option below, or just keep chatting 👇`, opts.deps);
+        return true;
     }
     if (s.ai) {
         const ai = await aiReply(s, t, chatId, opts, now);
         if (ai) {
             rememberTurn(chatId, 'Assistant', ai);
-            if (needsGreeting) {
-                greetedChats.set(chatId, Date.now());
-                await sendBusinessMenu(sock, chatId, message, s, `${greetingText(s, now)}\n\n${ai}\n\nYou can also tap an option below 👇`, opts.deps);
-                return true;
-            }
-            return send(ai);
+            greetedChats.set(chatId, Date.now());
+            await sendBusinessMenu(sock, chatId, message, s,
+                `${needsGreeting ? `${greetingText(s, now)}\n\n` : ''}${ai}\n\nTap an option below, or just keep chatting 👇`, opts.deps);
+            return true;
         }
     }
     if (needsGreeting) {
@@ -752,7 +777,8 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
         await notifyOwner(sock, `✉️ *Message for you* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n"${t.slice(0, 300)}"`, who.mentions);
         const noted = `Thanks 😊 I've passed that to *${bizName(s)}* and they'll get back to you. Is there anything else I can help you with in the meantime?`;
         rememberTurn(chatId, 'Assistant', noted);
-        return send(noted);
+        await sendBusinessMenu(sock, chatId, message, s, `${noted}\n\nTap an option below 👇`, opts.deps);
+        return true;
     }
     const fallback = `I don't have that detail here yet 😊 I can help with our hours, catalogue, prices, orders and bookings — tap *Choose an option* below, or tell me a bit more about what you need.`;
     rememberTurn(chatId, 'Assistant', fallback);
@@ -917,14 +943,13 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     if (low === 'import') {
         const url = restText.match(/https?:\/\/\S+/)?.[0] || (restText ? `https://${restText}` : '');
         if (!url) return send(`📥 Usage: ${prefix}business import <website or Facebook Page link>\nExample: ${prefix}business import https://facebook.com/YourPage`);
-        await send('📥 Fetching public info from that link…');
         try {
             const { draft, source, isFacebook, loginWall } = await importBusinessFromUrl(url, deps.importOpts || {});
             s.pendingImport = { draft, source, at: new Date().toISOString(), editField: null };
             writeState(s);
-            if (loginWall) await send('⚠️ Facebook showed a login wall, so only public tags (if any) were found. Edit the draft to fill the gaps, or import your website instead.');
-            else if (isFacebook) await send('ℹ️ Imported from the public Facebook Page info available without login.');
-            await sendImportSelector(sock, chatId, message, s, deps);
+            await sendImportSelector(sock, chatId, message, s, deps,
+                loginWall ? '⚠️ Facebook showed a login wall, so only public tags (if any) were found. Edit the draft to fill the gaps, or import your website instead.'
+                    : isFacebook ? 'ℹ️ Imported from the public Facebook Page info available without login.' : '');
             return true;
         } catch (err) {
             return send(`❌ Import failed: ${err.message || err}\nCheck the link is public, or set fields manually with ${prefix}business set …`);
