@@ -207,6 +207,18 @@ function getRawMenuSections(prefix) {
             ]
         },
         {
+            title: '💼 BUSINESS MODE',
+            commands: [
+                { cmd: `${prefix}business <on/off/status>`, addedAt: '2026-12-27T00:00:00Z' },
+                { cmd: `${prefix}business away <on/off>`, addedAt: '2026-12-27T00:00:00Z' },
+                { cmd: `${prefix}business settings`, addedAt: '2026-12-27T00:00:00Z' },
+                { cmd: `${prefix}catalogue`, addedAt: '2026-12-27T00:00:00Z' },
+                { cmd: `${prefix}order <item>`, addedAt: '2026-12-27T00:00:00Z' },
+                { cmd: `${prefix}book <date time>`, addedAt: '2026-12-27T00:00:00Z' },
+                { cmd: `${prefix}faq`, addedAt: '2026-12-27T00:00:00Z' }
+            ]
+        },
+        {
             title: '🤖 MINI BOT',
             commands: [
                 { cmd: `${prefix}minibot pair <number>`, addedAt: '2026-12-09T19:28:00Z' },

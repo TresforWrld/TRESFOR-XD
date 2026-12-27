@@ -796,6 +796,7 @@ const removebgCommand = require('./commands/removebg');
 const { reminiCommand } = require('./commands/remini');
 const { igsCommand } = require('./commands/igs');
 const { anticallCommand, readState: readAnticallState } = require('./commands/anticall');
+const { businessCommand, handleBusinessMessage } = require('./commands/business');
 const { pmblockerCommand, readState: readPmBlockerState } = require('./commands/pmblocker');
 const settingsCommand = require('./commands/settings');
 const soraCommand = require('./commands/sora');
@@ -1949,6 +1950,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 if ((isPublic || isOwnerOrSudoCheck) && !isReplyToBotMessage(sock, message)) {
                     try { await handleChatbotResponse(sock, chatId, message, userMessage, senderId); } catch (_) {}
                 }
+            } else if (!message.key.fromMe) {
+                try { await handleBusinessMessage(sock, chatId, message, userMessage, senderId); } catch (_) {}
             }
             return;
         }
@@ -2789,6 +2792,25 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                         text: formatError('MODE ERROR', 'Failed to update bot access mode.', { info: TRESFOR_BOT_INFO }),
                         ...channelInfo
                     });
+                }
+                commandExecuted = true;
+                break;
+            }
+            case /^\.(business|catalogue|catalog|order|book|faq)(\s|$)/.test(userMessage): {
+                const parts = userMessage.split(' ');
+                const cmd = parts[0].slice(1).toLowerCase();
+                const rest = parts.slice(1).join(' ');
+                if (cmd === 'business') {
+                    await businessCommand(sock, chatId, message, rest, Boolean(message.key.fromMe || senderIsOwnerOrSudo || senderIsSudo));
+                } else if (cmd === 'catalogue' || cmd === 'catalog') {
+                    await handleBusinessMessage(sock, chatId, message, 'catalogue', senderId, new Date(), { force: true }) ||
+                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.' }, { quoted: message });
+                } else if (cmd === 'faq') {
+                    await handleBusinessMessage(sock, chatId, message, 'faq', senderId, new Date(), { force: true }) ||
+                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.' }, { quoted: message });
+                } else {
+                    await handleBusinessMessage(sock, chatId, message, `${cmd} ${rest}`, senderId, new Date(), { force: true }) ||
+                        await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.' }, { quoted: message });
                 }
                 commandExecuted = true;
                 break;

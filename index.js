@@ -907,6 +907,8 @@ async function startXeonBotInc() {
         const antiCallNotified = new Set();
         sock.ev.on('call', async (calls) => {
             try {
+                const { handleBusinessCall } = require('./commands/business');
+                if (await handleBusinessCall(sock, calls)) return;
                 const { readState: readAnticallState } = require('./commands/anticall');
                 const state = readAnticallState();
                 if (!state.enabled || !Array.isArray(calls)) return;
