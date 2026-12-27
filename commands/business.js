@@ -94,16 +94,76 @@ async function storedIdentity(sock, from) {
     return customerIdentity(sock, { senderId: from });
 }
 
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+/* Business clock in the owner's timezone (settings.timezone,
+ * Africa/Lusaka) regardless of the server's timezone, so hours and
+ * "when will he be available" answers use the right local time. */
+function zonedNow(now = new Date()) {
+    try {
+        const parts = new Intl.DateTimeFormat('en-GB', {
+            timeZone: settings?.timezone || 'Africa/Lusaka',
+            weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        }).formatToParts(now);
+        const get = (type) => parts.find(p => p.type === type)?.value || '';
+        const day = Math.max(0, DAY_SHORT.indexOf(get('weekday')));
+        const hour = Number(get('hour')) % 24, minute = Number(get('minute')) || 0;
+        return { day, minutes: hour * 60 + minute, time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, dayName: DAY_NAMES[day] };
+    } catch (_) {
+        return { day: now.getDay(), minutes: now.getHours() * 60 + now.getMinutes(), time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`, dayName: DAY_NAMES[now.getDay()] };
+    }
+}
+const toMinutes = (hhmm) => { const [h, m] = String(hhmm || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
 function isOpenNow(s, now = new Date()) {
-    if (!s.hours.days.includes(now.getDay())) return false;
-    const cur = now.getHours() * 60 + now.getMinutes();
-    const [oh, om] = s.hours.open.split(':').map(Number);
-    const [ch, cm] = s.hours.close.split(':').map(Number);
-    const open = oh * 60 + om, close = ch * 60 + cm;
-    return close > open ? (cur >= open && cur < close) : (cur >= open || cur < close);
+    const z = zonedNow(now);
+    if (!s.hours.days.includes(z.day)) return false;
+    const open = toMinutes(s.hours.open), close = toMinutes(s.hours.close);
+    return close > open ? (z.minutes >= open && z.minutes < close) : (z.minutes >= open || z.minutes < close);
 }
 const assistantActive = (s, now) => s.enabled && s.replyMode !== 'off' &&
     (s.replyMode === 'always' || s.away || !isOpenNow(s, now));
+function hoursDaysText(s) {
+    const days = [...(s.hours.days || [])].sort((a, b) => a - b);
+    if (!days.length) return '';
+    // Compact consecutive runs, e.g. Mon–Sat.
+    const runs = [];
+    let start = days[0], prev = days[0];
+    for (const d of days.slice(1)) {
+        if (d === prev + 1) { prev = d; continue; }
+        runs.push(start === prev ? DAY_SHORT[start] : `${DAY_SHORT[start]}–${DAY_SHORT[prev]}`);
+        start = prev = d;
+    }
+    runs.push(start === prev ? DAY_SHORT[start] : `${DAY_SHORT[start]}–${DAY_SHORT[prev]}`);
+    return runs.join(', ');
+}
+function nextOpening(s, now = new Date()) {
+    const z = zonedNow(now), open = toMinutes(s.hours.open);
+    for (let offset = 0; offset <= 7; offset++) {
+        const day = (z.day + offset) % 7;
+        if (!s.hours.days.includes(day)) continue;
+        if (offset === 0 && z.minutes >= open) continue;
+        const when = offset === 0 ? 'today' : offset === 1 ? 'tomorrow' : DAY_NAMES[day];
+        return { offset, day, when, time: s.hours.open };
+    }
+    return null;
+}
+/* Factual availability answer from hours + away status + current
+ * local time. Never invents an exact return time when away mode is
+ * on — it says so honestly and offers help / message-taking. */
+function availabilityText(s, now = new Date()) {
+    const z = zonedNow(now);
+    const hours = `${s.hours.open}–${s.hours.close}${hoursDaysText(s) ? ` (${hoursDaysText(s)})` : ''}`;
+    const name = bizName(s);
+    if (isOpenNow(s, now) && !s.away) {
+        return `🕐 We're open right now — it's ${z.time} and business hours today are ${hours}, so *${name}* is available until ${s.hours.close}. I can help you right away here, or take a message for them. What do you need? 😊`;
+    }
+    if (s.away && isOpenNow(s, now)) {
+        return `🕐 *${name}* is away right now, so I can't promise an exact time they'll be back. Business hours are ${hours} and it's currently ${z.time}. I can help you right away here, or take your message and make sure they get it. What can I do for you? 😊`;
+    }
+    const next = nextOpening(s, now);
+    const nextText = next ? ` We next open ${next.when}${next.offset > 1 ? '' : ` (${DAY_NAMES[next.day]})`} at ${next.time}.` : '';
+    return `🕐 We're currently closed — it's ${z.time} on ${z.dayName} and business hours are ${hours}.${nextText} I can still help you here right away, or take your message for *${name}*. What can I do for you? 😊`;
+}
 
 function businessLinks(s) {
     const links = [];
@@ -131,7 +191,7 @@ function menuText(s, now = new Date()) {
         greetingText(s, now),
         isUnavailable(s, now) && s.awayMessage ? `\n${s.awayMessage}` : '',
         s.about ? `\n${s.about}` : '',
-        `\n🕐 Hours: ${s.hours.open}–${s.hours.close}`,
+        `\n🕐 Hours: ${s.hours.open}–${s.hours.close}${hoursDaysText(s) ? ` (${hoursDaysText(s)})` : ''}`,
         s.location ? `📍 ${s.location}` : '',
         s.contact ? `📞 ${s.contact}` : '',
         linksText(s) ? `\n${linksText(s)}` : '',
@@ -155,6 +215,44 @@ function matchFaq(s, text) {
         return words.length && words.filter(w => t.includes(w)).length >= Math.ceil(words.length / 2);
     });
 }
+
+/* Deterministic answers for questions the business info already
+ * covers (owner instruction 2026-12-27): "when will he be available"
+ * must be answered from hours/away/current time, not with a generic
+ * "I've noted that". Runs before AI so it works even if AI is down. */
+function directAnswer(s, text, now = new Date()) {
+    const low = String(text || '').toLowerCase();
+    const name = bizName(s);
+    if (/\b(when|what time)\b[^?.!]*\b(available|open|opens|opening|back|return|returns|come|online|free|around|close|closes|closing)\b/.test(low) ||
+        /\b(opening hours|business hours|working hours|hours of operation)\b/.test(low) ||
+        /\b(are you|is he|is she|is the shop|is the business)\b[^?.!]*\b(open|available|around|there|online)\b/.test(low) ||
+        /\bwhen can i\b[^?.!]*\b(talk|speak|call|reach|chat)\b/.test(low) ||
+        /^(hours|open|available)\??$/.test(low.trim())) {
+        return availabilityText(s, now);
+    }
+    if (/\b(where|location|address|located|directions)\b/.test(low) && s.location) {
+        return `📍 We're located at ${s.location}. Anything else I can help with? 😊`;
+    }
+    if (/\b(phone number|contact number|how can i contact|contact details|call you|reach you)\b/.test(low) && s.contact) {
+        return `📞 You can reach *${name}* on ${s.contact}. You can also just message here and I'll assist you right away 😊`;
+    }
+    if (/\b(price|how much|cost)\b/.test(low) && s.catalogue.length) {
+        const item = s.catalogue.find(i => i.name && low.includes(i.name.toLowerCase()));
+        if (item) return `🛍️ *${item.name}*${item.price ? ` is ${item.price}` : ''}${item.desc ? ` — ${item.desc}` : ''}. Would you like to order it? Tap *Choose an option* or just tell me 😊`;
+    }
+    if (/\b(website|facebook|instagram|tiktok|channel|socials?|links?)\b/.test(low) && linksText(s)) {
+        return `🌐 *${name} online*\n${linksText(s)}\n\nAnything else I can help with? 😊`;
+    }
+    if (/\b(payment|pay|mobile money|airtel money|mtn money|bank transfer)\b/.test(low) && s.payment) {
+        return `💳 Payment details: ${s.payment}\n\nAnything else I can help with? 😊`;
+    }
+    if (/\b(what do you do|services|what do you offer|what do you sell|about (the )?business|who are you)\b/.test(low) && (s.about || s.catalogue.length)) {
+        const services = s.catalogue.slice(0, 6).map(i => `• ${i.name}${i.price ? ` — ${i.price}` : ''}`).join('\n');
+        return [`💼 *${name}*`, s.about || '', services ? `\n${services}` : '', `\nTap *Choose an option* below to see the full catalogue, order or book 👇`].filter(Boolean).join('\n');
+    }
+    return null;
+}
+const isMessageTaking = (text) => /\b(tell (him|her|them)|leave a message|pass (this|it|that) (on|to)|let (him|her|them) know|message for (him|her|them)|please inform)\b/i.test(String(text || ''));
 
 /* Tappable assistant menu (owner instruction 2026-12-27): customers
  * SELECT from a WhatsApp list, they do not reply with commands.
@@ -495,16 +593,20 @@ async function notifyOwner(sock, text, mentions) {
     if (jid && sock?.sendMessage) { try { await sock.sendMessage(jid, plain(text, mentions)); } catch (_) {} }
 }
 
-async function aiReply(s, text, chatId = '', opts = {}) {
+async function aiReply(s, text, chatId = '', opts = {}, now = new Date()) {
     try {
         const history = (conversationHistory.get(chatId) || []).slice(-8)
             .map(h => `${h.role}: ${h.text}`).join('\n');
+        const z = zonedNow(now);
         const prompt = [
             `You are the friendly human-like WhatsApp assistant for ${bizName(s)}. Chat naturally like a helpful person, not a robot or command menu.`,
             `Do NOT introduce yourself again and do not say "I'm the assistant" in this reply. Answer the customer's actual message directly, briefly and warmly.`,
-            `If you do not know something, say you will pass it to ${bizName(s)} and ask if there is anything else you can help with. Never invent prices, stock, times or policies.`,
+            `Answer questions about availability, hours, location, contact, links, catalogue, prices and FAQ DIRECTLY from the facts below. Never reply "I've noted that" or "they'll get back to you" to a question the facts below can answer. Only offer to pass a message to ${bizName(s)} when the customer asks to leave a message, or asks something only the owner can decide. Never invent prices, stock, times or policies.`,
+            `Current local time: ${z.dayName} ${z.time} (${settings?.timezone || 'Africa/Lusaka'}). Business is currently ${isOpenNow(s, now) ? 'OPEN' : 'CLOSED'}${s.away ? ' and the owner is AWAY right now (no exact return time is set — do not promise one)' : ''}.`,
+            `Availability fact: ${availabilityText(s, now).replace(/\*/g, '')}`,
             s.about ? `About: ${s.about}` : '',
-            `Hours: ${s.hours.open}-${s.hours.close}.`,
+            `Hours: ${s.hours.open}-${s.hours.close}${hoursDaysText(s) ? ` (${hoursDaysText(s)})` : ''}.`,
+            s.payment ? `Payment: ${s.payment}.` : '',
             s.location ? `Location: ${s.location}.` : '',
             s.contact ? `Contact: ${s.contact}.` : '',
             linksText(s) ? `Links:\n${linksText(s)}` : '',
@@ -611,8 +713,21 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     rememberTurn(chatId, 'Customer', t);
     const greetedAt = greetedChats.get(chatId) || 0;
     const needsGreeting = Date.now() - greetedAt > 12 * 60 * 60 * 1000;
+    // Questions the business info covers are answered directly from
+    // hours/away/location/etc. — never a generic "I've noted that",
+    // and they work even when the AI endpoint is down.
+    const direct = directAnswer(s, t, now);
+    if (direct) {
+        rememberTurn(chatId, 'Assistant', direct);
+        if (needsGreeting) {
+            greetedChats.set(chatId, Date.now());
+            await sendBusinessMenu(sock, chatId, message, s, `${greetingText(s, now)}\n\n${direct}`, opts.deps);
+            return true;
+        }
+        return send(direct);
+    }
     if (s.ai) {
-        const ai = await aiReply(s, t, chatId, opts);
+        const ai = await aiReply(s, t, chatId, opts, now);
         if (ai) {
             rememberTurn(chatId, 'Assistant', ai);
             if (needsGreeting) {
@@ -628,9 +743,21 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
         await sendBusinessMenu(sock, chatId, message, s, null, opts.deps);
         return true;
     }
-    const fallback = `Thanks for your message 😊 I've noted that for *${bizName(s)}* and they'll get back to you. Is there anything else I can help you with in the meantime?`;
+    // "Noted" is only for actual message-taking — and then the message
+    // really is stored and the owner notified. Other unknown questions
+    // get an honest answer plus the selector, not a fake note.
+    if (isMessageTaking(t)) {
+        const who = await customerIdentity(sock, { senderId, chatId, message });
+        s.leads.push({ from: who.from, text: t.slice(0, 300), at: now.toISOString() }); writeState(s);
+        await notifyOwner(sock, `✉️ *Message for you* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n"${t.slice(0, 300)}"`, who.mentions);
+        const noted = `Thanks 😊 I've passed that to *${bizName(s)}* and they'll get back to you. Is there anything else I can help you with in the meantime?`;
+        rememberTurn(chatId, 'Assistant', noted);
+        return send(noted);
+    }
+    const fallback = `I don't have that detail here yet 😊 I can help with our hours, catalogue, prices, orders and bookings — tap *Choose an option* below, or tell me a bit more about what you need.`;
     rememberTurn(chatId, 'Assistant', fallback);
-    return send(fallback);
+    await sendBusinessMenu(sock, chatId, message, s, fallback, opts.deps);
+    return true;
 }
 
 /* Incoming calls: reject + ONE assistant message with selector attached. */
@@ -832,4 +959,4 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     return send(HELP(prefix));
 }
 
-module.exports = { plain, handleBusinessSetupSelection, handleSetupImportLink, sendSetupMenu, setupProgress, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText };
+module.exports = { plain, handleBusinessSetupSelection, handleSetupImportLink, sendSetupMenu, setupProgress, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText, availabilityText, directAnswer, nextOpening, zonedNow };
