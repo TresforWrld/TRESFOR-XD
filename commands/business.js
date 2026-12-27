@@ -36,6 +36,7 @@ const DEFAULTS = {
     enabled: false, away: false, replyMode: 'always', // always | away | off (always is the default when business mode is on)
     ai: true, calls: true,
     name: '', about: '', location: '', contact: '', payment: '', website: '', channel: '', socials: [],
+    mobileMoney: { airtel: { name: '', number: '' }, mtn: { name: '', number: '' }, zamtel: { name: '', number: '' } },
     pendingImport: null, // draft awaiting owner approve/edit — never live until approved
     pendingSetup: null, // setup wizard progress { step }
     greeting: '', awayMessage: '', callMessage: '',
@@ -51,6 +52,8 @@ function readState() {
         const raw = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8') || '{}');
         const merged = { ...structuredClone(DEFAULTS), ...raw, hours: { ...DEFAULTS.hours, ...(raw.hours || {}) } };
         if (!Array.isArray(merged.socials)) merged.socials = [];
+        merged.mobileMoney = { ...structuredClone(DEFAULTS.mobileMoney), ...(raw.mobileMoney || {}) };
+        for (const k of Object.keys(DEFAULTS.mobileMoney)) merged.mobileMoney[k] = { ...DEFAULTS.mobileMoney[k], ...(raw.mobileMoney?.[k] || {}) };
         stateCache = merged; stateCacheMtime = mtime;
         return merged;
     } catch (_) { return stateCache || structuredClone(DEFAULTS); }
@@ -67,6 +70,35 @@ const ownerJid = () => {
     const n = String(settings?.ownerNumber || '').replace(/\D/g, '');
     return n ? `${n}@s.whatsapp.net` : null;
 };
+
+/* Mobile-money checkout: each shop owner saves their OWN account
+ * name + number per network. Nothing is hardcoded or shared. */
+const PAYMENT_NETWORKS = {
+    airtel: { label: 'Airtel Money', emoji: '🔴' },
+    mtn: { label: 'MTN MoMo', emoji: '🟡' },
+    zamtel: { label: 'Zamtel Money', emoji: '🟢' }
+};
+const paymentAccount = (s, network) => {
+    const a = s.mobileMoney?.[network] || {};
+    return a.name && a.number ? a : null;
+};
+const configuredNetworks = (s) => Object.keys(PAYMENT_NETWORKS).filter(n => paymentAccount(s, n));
+function paymentInstructions(s, network, order) {
+    const a = paymentAccount(s, network); if (!a) return '';
+    const meta = PAYMENT_NETWORKS[network];
+    return `${meta.emoji} *Pay with ${meta.label}*
+Send payment to:
+Name: *${a.name}*
+Number: *${a.number}*${order ? `
+Order: *${order.item}*` : ''}
+
+After sending, tap *I've paid* below or reply with your transaction reference. We will confirm payment before your order is ready for dispatch.`;
+}
+function paymentOptionsText(s) {
+    const nets = configuredNetworks(s);
+    if (!nets.length) return s.payment ? `💳 Payment details: ${s.payment}` : '';
+    return '💳 *Mobile money payment*\n' + nets.map(n => `${PAYMENT_NETWORKS[n].emoji} ${PAYMENT_NETWORKS[n].label}: ${s.mobileMoney[n].name} — ${s.mobileMoney[n].number}`).join('\n');
+}
 
 /* Customer identity for owner notifications (owner instruction
  * 2026-12-27): always mention the user / show their phone number,
@@ -263,8 +295,8 @@ function directAnswer(s, text, now = new Date()) {
     if (/\b(website|facebook|instagram|tiktok|channel|socials?|links?)\b/.test(low) && linksText(s)) {
         return `🌐 *${name} online*\n${linksText(s)}\n\nAnything else I can help with? 😊`;
     }
-    if (/\b(payment|pay|mobile money|airtel money|mtn money|bank transfer)\b/.test(low) && s.payment) {
-        return `💳 Payment details: ${s.payment}\n\nAnything else I can help with? 😊`;
+    if (/\b(payment|pay|mobile money|airtel money|mtn money|mtn momo|zamtel money|bank transfer)\b/.test(low) && (configuredNetworks(s).length || s.payment)) {
+        return `${paymentOptionsText(s)}\n\nPlace an order and you can choose your network. Anything else I can help with? 😊`;
     }
     if (/\b(what do you do|services|what do you offer|what do you sell|about (the )?business|who are you)\b/.test(low) && (s.about || s.catalogue.length)) {
         const services = s.catalogue.slice(0, 6).map(i => `• ${i.name}${i.price ? ` — ${i.price}` : ''}`).join('\n');
@@ -348,14 +380,68 @@ async function sendFaqSelector(sock, chatId, message, s, deps = {}) {
     }, deps);
 }
 
+async function sendPaymentSelector(sock, chatId, message, s, order, deps = {}) {
+    const nets = configuredNetworks(s);
+    const options = [
+        ...nets.map(n => ({ id: `bizpay:${n}`, title: `${PAYMENT_NETWORKS[n].emoji} ${PAYMENT_NETWORKS[n].label}`, description: `${s.mobileMoney[n].name} — ${s.mobileMoney[n].number}` })),
+        { id: 'biz:catalogue', title: '🛍️ Catalogue', description: 'See products/services' },
+        { id: 'biz:faq', title: '❓ FAQ', description: 'Common questions' }
+    ];
+    menuSentAt.set(chatId, Date.now());
+    lastMenuOptions.set(chatId, options.map(o => o.id));
+    return sendOptionMenu(sock, chatId, {
+        text: `✅ Order received: *${order.item}*\n\n💳 *Choose how to pay*\nTap Airtel Money, MTN MoMo or Zamtel Money below and I will show you this shop's payment details. Your order stays unconfirmed until payment is confirmed.`,
+        options, quoted: message || null, buttonText: 'Choose payment',
+        rawBody: true, hideOptionsList: true, plainText: true
+    }, deps);
+}
+
 async function placeOrder(sock, chatId, message, s, senderId, item, now, deps = {}) {
     const who = await customerIdentity(sock, { senderId, chatId, message });
-    const order = { id: Date.now(), from: who.from, item: String(item).trim(), status: 'new', at: now.toISOString() };
+    const order = { id: Date.now(), from: who.from, chatId, item: String(item).trim(), status: 'awaiting-payment', paymentStatus: 'unconfirmed', paymentNetwork: '', dispatchReady: false, at: now.toISOString() };
     s.orders.push(order); writeState(s);
-    const notifyP = notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\nItem: ${order.item}`, who.mentions);
-    await sendBusinessMenu(sock, chatId, message, s,
-        `✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!${s.payment ? `\n\n💳 Payment: ${s.payment}` : ''}\n\nAnything else I can help with? Tap an option 👇`, deps);
+    const notifyP = notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\nItem: ${order.item}\nPayment: unconfirmed — confirm with .business order confirm ${s.orders.slice(-15).length} after payment arrives.`, who.mentions);
+    if (configuredNetworks(s).length) {
+        await sendPaymentSelector(sock, chatId, message, s, order, deps);
+    } else {
+        await sendBusinessMenu(sock, chatId, message, s,
+            `✅ Order received: *${order.item}*\nWe will confirm payment details shortly. Your order stays unconfirmed until payment is confirmed.${s.payment ? `\n\n💳 Payment: ${s.payment}` : ''}\n\nAnything else I can help with? Tap an option 👇`, deps);
+    }
     notifyP.catch(() => {});
+    return true;
+}
+
+async function handlePaymentSelection(sock, chatId, message, s, senderId, network, deps = {}) {
+    const who = await customerIdentity(sock, { senderId, chatId, message });
+    const order = [...s.orders].reverse().find(o => (o.chatId === chatId || o.from === who.from) && o.paymentStatus !== 'confirmed' && o.status !== 'dispatched');
+    if (!order) {
+        await sendBusinessMenu(sock, chatId, message, s, 'I could not find an unpaid order for you yet. Place an order first, then choose how to pay 👇', deps);
+        return true;
+    }
+    if (network === 'paid') {
+        order.paymentStatus = 'claimed'; order.status = 'awaiting-payment-confirmation'; writeState(s);
+        const idx = s.orders.slice(-15).indexOf(order) + 1;
+        notifyOwner(sock, `💳 *Payment claimed* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\nOrder: ${order.item}\nNetwork: ${PAYMENT_NETWORKS[order.paymentNetwork]?.label || 'not chosen'}\nCheck your account, then confirm: .business order confirm ${idx}`, who.mentions).catch(() => {});
+        await sendBusinessMenu(sock, chatId, message, s,
+            `✅ Thank you! We have told *${bizName(s)}* you have paid for *${order.item}*. Your order will be marked ready for dispatch once they confirm the payment.\n\nAnything else I can help with? Tap an option 👇`, deps);
+        return true;
+    }
+    if (!paymentAccount(s, network)) {
+        await sendPaymentSelector(sock, chatId, message, s, order, deps);
+        return true;
+    }
+    order.paymentNetwork = network; order.status = 'awaiting-payment-confirmation'; writeState(s);
+    const options = [
+        { id: 'bizpay:paid', title: "✅ I've paid", description: 'Tell the shop payment is sent' },
+        ...configuredNetworks(s).filter(n => n !== network).map(n => ({ id: `bizpay:${n}`, title: `${PAYMENT_NETWORKS[n].emoji} ${PAYMENT_NETWORKS[n].label}`, description: 'Use this network instead' })),
+        { id: 'biz:catalogue', title: '🛍️ Catalogue', description: 'See products/services' }
+    ];
+    menuSentAt.set(chatId, Date.now()); lastMenuOptions.set(chatId, options.map(o => o.id));
+    await sendOptionMenu(sock, chatId, {
+        text: paymentInstructions(s, network, order), options,
+        quoted: message || null, buttonText: 'Choose an option',
+        rawBody: true, hideOptionsList: true, plainText: true
+    }, deps);
     return true;
 }
 
@@ -501,7 +587,8 @@ function setupProgress(s) {
         ['Hours', Boolean(s.hours?.open)],
         ['Catalogue item', s.catalogue.length > 0],
         ['Website/socials', businessLinks(s).length > 0],
-        ['Custom messages', Boolean(s.greeting || s.awayMessage || s.callMessage)]
+        ['Custom messages', Boolean(s.greeting || s.awayMessage || s.callMessage)],
+        ['Mobile money', configuredNetworks(s).length > 0]
     ];
     return done.map(([label, ok]) => `${ok ? '✅' : '⬜'} ${label}`).join('\n');
 }
@@ -647,7 +734,7 @@ async function aiReply(s, text, chatId = '', opts = {}, now = new Date()) {
             `Availability fact: ${availabilityText(s, now).replace(/\*/g, '')}`,
             s.about ? `About: ${s.about}` : '',
             `Hours: ${s.hours.open}-${s.hours.close}${hoursDaysText(s) ? ` (${hoursDaysText(s)})` : ''}.`,
-            s.payment ? `Payment: ${s.payment}.` : '',
+            paymentOptionsText(s) ? `Payment: ${paymentOptionsText(s).replace(/\n/g, '; ')}. Payment is sent by the customer to that number outside WhatsApp; never claim WhatsApp Pay or in-chat payment processing.` : (s.payment ? `Payment: ${s.payment}.` : ''),
             s.location ? `Location: ${s.location}.` : '',
             s.contact ? `Contact: ${s.contact}.` : '',
             linksText(s) ? `Links:\n${linksText(s)}` : '',
@@ -694,6 +781,8 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     typing(sock, chatId);
     // Every customer response is ONE message with the selector attached.
     // Tappable selector choices come back as biz:* ids.
+    const payM = low.match(/^bizpay:(airtel|mtn|zamtel|paid)$/);
+    if (payM) return handlePaymentSelection(sock, chatId, message, s, senderId, payM[1], opts.deps);
     if (low === 'biz:catalogue') { await sendCatalogueSelector(sock, chatId, message, s, opts.deps); return true; }
     if (low === 'biz:faq') { await sendFaqSelector(sock, chatId, message, s, opts.deps); return true; }
     if (low === 'biz:links') {
@@ -858,10 +947,12 @@ const HELP = (p) => `💼 *Business Mode*\n\n` +
     `${p}business ai on/off — AI assistant replies\n${p}business calls on/off — auto-reject calls + assistant message\n` +
     `${p}business faq add <question> | <answer>\n${p}business faq list / del <n>\n` +
     `${p}business catalogue add <name> | <price> | <desc>\n${p}business catalogue list / del <n>\n` +
-    `${p}business orders | appointments | leads\n${p}business order done <n> | invoice <n>\n` +
+    `${p}business pay airtel/mtn/zamtel <account name> | <number> — your own mobile-money details\n` +
+    `${p}business pay list | pay clear airtel/mtn/zamtel\n` +
+    `${p}business orders | appointments | leads\n${p}business order confirm <n> | order dispatch <n> | invoice <n>\n` +
     `${p}business import <website/Facebook link> — draft profile/catalogue/FAQ, approve before save\n` +
     `${p}business draft | profile | link — import draft, customer preview, wa.me order link\n` +
-    `${p}business set payment <details> — shown on order confirmations/invoices\n\n` +
+    `${p}business set payment <details> — extra payment note (mobile money above is the checkout)\n\n` +
     `Customers tap the assistant menu: Catalogue / Place an order / Book appointment / FAQ / Website & socials (typed catalogue/order/book/faq still work as fallback)\n` +
     `📞 Note: WhatsApp bots cannot answer voice-call audio — calls are rejected and the caller instantly gets the assistant message.`;
 
@@ -888,12 +979,27 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
         `Name: ${bizName(s)}\nHours: ${s.hours.open}–${s.hours.close}\nReply mode: ${s.replyMode} | AI: ${s.ai ? 'on' : 'off'} | Calls: ${s.calls ? 'on' : 'off'}\n` +
         `Website: ${s.website || 'not set'} | Channel: ${s.channel || 'not set'} | Socials: ${(s.socials || []).length}\n` +
         `Custom messages: greeting ${s.greeting ? 'yes' : 'default'}, away ${s.awayMessage ? 'yes' : 'default'}, call ${s.callMessage ? 'yes' : 'default'}\n` +
+        `Mobile money: ${configuredNetworks(s).map(n => PAYMENT_NETWORKS[n].label).join(', ') || 'not set — .business pay airtel/mtn/zamtel Name | Number'}\n` +
         `Catalogue: ${s.catalogue.length} | FAQ: ${s.faq.length} | Orders: ${s.orders.filter(o => o.status === 'new').length} new | Appointments: ${s.appointments.filter(a => a.status === 'new').length} new | Leads: ${s.leads.length}`);
     if (low === 'set') {
         const [field = '', ...val] = rest; const value = val.join(' ').trim();
         const map = { name: 'name', about: 'about', location: 'location', contact: 'contact', greeting: 'greeting', awaymsg: 'awayMessage', away: 'awayMessage', callmsg: 'callMessage', call: 'callMessage', payment: 'payment', website: 'website', channel: 'channel' };
         if (!map[field.toLowerCase()] || !value) return send(`Usage: ${prefix}business set name/about/location/contact/payment/website/channel/greeting/awaymsg/callmsg <text>`);
         const key = map[field.toLowerCase()]; s[key] = ['website', 'channel'].includes(key) && !/^https?:\/\//i.test(value) ? `https://${value}` : value; return save(`✅ Business ${field} set.`);
+    }
+    if (low === 'pay') {
+        const action = (rest[0] || 'list').toLowerCase();
+        if (action === 'list') return send(paymentOptionsText(s) || `💳 No mobile money set yet.\nAdd yours: ${prefix}business pay airtel Your Name | 097xxxxxxx\nSame for mtn and zamtel.`);
+        if (action === 'clear') {
+            const n = (rest[1] || '').toLowerCase();
+            if (!PAYMENT_NETWORKS[n]) return send(`Usage: ${prefix}business pay clear airtel/mtn/zamtel`);
+            s.mobileMoney[n] = { name: '', number: '' }; return save(`🗑️ ${PAYMENT_NETWORKS[n].label} details removed.`);
+        }
+        if (!PAYMENT_NETWORKS[action]) return send(`Usage: ${prefix}business pay airtel/mtn/zamtel <account name> | <number>`);
+        const [name, number] = rest.slice(1).join(' ').split('|').map(x => (x || '').trim());
+        if (!name || !number) return send(`Usage: ${prefix}business pay ${action} <account name> | <number>\nExample: ${prefix}business pay ${action} ${bizName(s)} | 097xxxxxxx`);
+        s.mobileMoney[action] = { name, number };
+        return save(`✅ ${PAYMENT_NETWORKS[action].label} saved: ${name} — ${number}\nCustomers ordering will see these details when they choose ${PAYMENT_NETWORKS[action].label}.`);
     }
     if (low === 'social' || low === 'socials') {
         const action = (rest[0] || 'list').toLowerCase();
@@ -952,12 +1058,26 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     if (low === 'orders') {
         if (!s.orders.length) return send('🛒 No orders yet.');
         const rows = [], mentions = [];
-        for (const [i, o] of s.orders.slice(-15).entries()) { const who = await storedIdentity(sock, o.from); mentions.push(...who.mentions); rows.push(`${i + 1}. [${o.status}] ${o.item} — ${who.label}`); }
-        return send('🛒 *Orders*\n\n' + rows.join('\n'), [...new Set(mentions)]);
+        for (const [i, o] of s.orders.slice(-15).entries()) { const who = await storedIdentity(sock, o.from); mentions.push(...who.mentions); rows.push(`${i + 1}. [${o.status}] ${o.item} — ${who.label}\n   Payment: ${o.paymentStatus || 'unconfirmed'}${o.paymentNetwork ? ` via ${PAYMENT_NETWORKS[o.paymentNetwork]?.label || o.paymentNetwork}` : ''}${o.dispatchReady ? ' — ready to dispatch' : ''}`); }
+        return send(`🛒 *Orders*\nConfirm payment first: ${prefix}business order confirm <n>, then ${prefix}business order dispatch <n>\n\n` + rows.join('\n'), [...new Set(mentions)]);
     }
-    if (low === 'order' && (rest[0] || '').toLowerCase() === 'done') {
+    if (low === 'order' && ['confirm', 'dispatch', 'done'].includes((rest[0] || '').toLowerCase())) {
+        const action = rest[0].toLowerCase();
         const list = s.orders.slice(-15); const o = list[parseInt(rest[1], 10) - 1];
-        if (!o) return send('❌ No such order.'); o.status = 'done'; return save(`✅ Order done: ${o.item}`);
+        if (!o) return send('❌ No such order.');
+        if (action === 'confirm') {
+            if (o.paymentStatus === 'confirmed') return send(`✅ Payment already confirmed: ${o.item} is ready to dispatch.`);
+            o.paymentStatus = 'confirmed'; o.status = 'ready-to-dispatch'; o.dispatchReady = true; o.paymentConfirmedAt = new Date().toISOString();
+            writeState(s);
+            if (o.chatId) sock.sendMessage(o.chatId, plain(`✅ Payment confirmed for *${o.item}*. Your order is now ready for dispatch. Thank you!`)).catch(() => {});
+            return send(`✅ Payment confirmed: ${o.item}\nOrder is now *ready to dispatch*. Mark it sent with ${prefix}business order dispatch ${rest[1]}.`);
+        }
+        if (o.paymentStatus !== 'confirmed' || !o.dispatchReady) {
+            return send(`⛔ Cannot dispatch yet: payment for *${o.item}* is ${o.paymentStatus || 'unconfirmed'}. Confirm payment first with ${prefix}business order confirm ${rest[1]}.`);
+        }
+        o.status = 'dispatched'; o.dispatchedAt = new Date().toISOString();
+        if (o.chatId) sock.sendMessage(o.chatId, plain(`🚚 Your order *${o.item}* has been dispatched. Thank you for shopping with *${bizName(s)}*!`)).catch(() => {});
+        return save(`🚚 Order dispatched: ${o.item}`);
     }
     if (low === 'appointments') {
         if (!s.appointments.length) return send('📅 No appointments yet.');
@@ -1000,7 +1120,8 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
             `Item: ${o.item}`,
             item?.price ? `Amount: *${item.price}*` : 'Amount: to be confirmed',
             `Status: ${o.status}`,
-            s.payment ? `\n💳 Payment: ${s.payment}` : '',
+            o.paymentNetwork && paymentAccount(s, o.paymentNetwork) ? `\n${paymentInstructions(s, o.paymentNetwork, o)}` : (paymentOptionsText(s) ? `\n${paymentOptionsText(s)}` : (s.payment ? `\n💳 Payment: ${s.payment}` : '')),
+            `Payment status: ${o.paymentStatus || 'unconfirmed'}`,
             '\nThank you for your business!'
         ].filter(Boolean).join('\n'), who.mentions);
     }
@@ -1016,4 +1137,4 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     return send(HELP(prefix));
 }
 
-module.exports = { plain, handleBusinessSetupSelection, handleSetupImportLink, sendSetupMenu, setupProgress, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText, availabilityText, directAnswer, nextOpening, zonedNow };
+module.exports = { plain, handleBusinessSetupSelection, handleSetupImportLink, sendSetupMenu, setupProgress, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText, availabilityText, directAnswer, nextOpening, zonedNow, PAYMENT_NETWORKS, configuredNetworks, paymentInstructions, paymentOptionsText, handlePaymentSelection, sendPaymentSelector };
