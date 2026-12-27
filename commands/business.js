@@ -27,6 +27,10 @@ const { resolveMention } = require('../lib/mentionTarget');
 // channel/newsletter context (owner instruction 2026-12-27). The
 // plainText flag is internal — send wrappers strip it before sending.
 const plain = (text, mentions) => ({ text, plainText: true, ...(mentions?.length ? { mentions } : {}) });
+/* Instant typing presence so customers see activity immediately,
+ * fire-and-forget — never blocks the reply. */
+const typing = (sock, chatId) => { try { sock?.sendPresenceUpdate?.('composing', chatId)?.catch?.(() => {}); } catch (_) {} };
+const aiAnswerCache = new Map(); // normalised question -> { at, text } (5 min)
 
 const DEFAULTS = {
     enabled: false, away: false, replyMode: 'always', // always | away | off (always is the default when business mode is on)
@@ -39,17 +43,23 @@ const DEFAULTS = {
     faq: [], catalogue: [], orders: [], appointments: [], leads: []
 };
 
+let stateCache = null, stateCacheMtime = 0;
 function readState() {
     try {
+        const mtime = fs.statSync(DATA_PATH).mtimeMs;
+        if (stateCache && mtime === stateCacheMtime) return stateCache;
         const raw = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8') || '{}');
         const merged = { ...structuredClone(DEFAULTS), ...raw, hours: { ...DEFAULTS.hours, ...(raw.hours || {}) } };
         if (!Array.isArray(merged.socials)) merged.socials = [];
+        stateCache = merged; stateCacheMtime = mtime;
         return merged;
-    } catch (_) { return structuredClone(DEFAULTS); }
+    } catch (_) { return stateCache || structuredClone(DEFAULTS); }
 }
 function writeState(state) {
     fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
     fs.writeFileSync(DATA_PATH, JSON.stringify(state, null, 2), 'utf8');
+    stateCache = state;
+    try { stateCacheMtime = fs.statSync(DATA_PATH).mtimeMs; } catch (_) {}
     return state;
 }
 const bizName = (s) => s.name || settings?.botOwner || 'the business';
@@ -222,8 +232,17 @@ function matchFaq(s, text) {
  * must be answered from hours/away/current time, not with a generic
  * "I've noted that". Runs before AI so it works even if AI is down. */
 function directAnswer(s, text, now = new Date()) {
-    const low = String(text || '').toLowerCase();
+    const low = String(text || '').toLowerCase().trim();
     const name = bizName(s);
+    if (/^(hi|hello|hey|hie|good (morning|afternoon|evening)|morning|afternoon|evening|yo|sup)[!. ]*$/.test(low)) {
+        return greetingText(s, now);
+    }
+    if (/^(thanks|thank you|thx|okay|ok|alright|noted|great|perfect|cool)[!. ]*$/.test(low)) {
+        return `You're welcome 😊 Anything else I can help you with?`;
+    }
+    if (/^(bye|goodbye|see you|later)[!. ]*$/.test(low)) {
+        return `Goodbye 👋 Thanks for messaging *${name}*. We're here whenever you need us 😊`;
+    }
     if (/\b(when|what time)\b[^?.!]*\b(available|open|opens|opening|back|return|returns|come|online|free|around|close|closes|closing)\b/.test(low) ||
         /\b(opening hours|business hours|working hours|hours of operation)\b/.test(low) ||
         /\b(are you|is he|is she|is the shop|is the business)\b[^?.!]*\b(open|available|around|there|online)\b/.test(low) ||
@@ -333,9 +352,10 @@ async function placeOrder(sock, chatId, message, s, senderId, item, now, deps = 
     const who = await customerIdentity(sock, { senderId, chatId, message });
     const order = { id: Date.now(), from: who.from, item: String(item).trim(), status: 'new', at: now.toISOString() };
     s.orders.push(order); writeState(s);
-    await notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\nItem: ${order.item}`, who.mentions);
+    const notifyP = notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\nItem: ${order.item}`, who.mentions);
     await sendBusinessMenu(sock, chatId, message, s,
         `✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!${s.payment ? `\n\n💳 Payment: ${s.payment}` : ''}\n\nAnything else I can help with? Tap an option 👇`, deps);
+    notifyP.catch(() => {});
     return true;
 }
 
@@ -343,9 +363,10 @@ async function placeBooking(sock, chatId, message, s, senderId, detail, now, dep
     const who = await customerIdentity(sock, { senderId, chatId, message });
     const appt = { id: Date.now(), from: who.from, detail: String(detail).trim(), status: 'new', at: now.toISOString() };
     s.appointments.push(appt); writeState(s);
-    await notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n${appt.detail}`, who.mentions);
+    const notifyP = notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n${appt.detail}`, who.mentions);
     await sendBusinessMenu(sock, chatId, message, s,
         `📅 Appointment request received: *${appt.detail}*\nWe will confirm your slot shortly.\n\nAnything else I can help with? Tap an option 👇`, deps);
+    notifyP.catch(() => {});
     return true;
 }
 
@@ -615,7 +636,7 @@ async function notifyOwner(sock, text, mentions) {
 
 async function aiReply(s, text, chatId = '', opts = {}, now = new Date()) {
     try {
-        const history = (conversationHistory.get(chatId) || []).slice(-8)
+        const history = (conversationHistory.get(chatId) || []).slice(-4)
             .map(h => `${h.role}: ${h.text}`).join('\n');
         const z = zonedNow(now);
         const prompt = [
@@ -639,10 +660,19 @@ async function aiReply(s, text, chatId = '', opts = {}, now = new Date()) {
             const out = await opts.aiFetch(prompt);
             return typeof out === 'string' && out.trim() ? out.trim().slice(0, 900) : null;
         }
-        const res = await fetch(`${AI_ENDPOINT}?text=${encodeURIComponent(prompt)}`, { signal: AbortSignal.timeout(12000) });
+        const cacheKey = `${bizName(s)}|${String(text).toLowerCase().trim()}`;
+        const hit = aiAnswerCache.get(cacheKey);
+        if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.text;
+        const res = await fetch(`${AI_ENDPOINT}?text=${encodeURIComponent(prompt)}`, { signal: AbortSignal.timeout(6000) });
         const data = await res.json().catch(() => null);
         const out = data?.result || data?.response || data?.message;
-        return typeof out === 'string' && out.trim() ? out.trim().slice(0, 900) : null;
+        if (typeof out === 'string' && out.trim()) {
+            const clean = out.trim().slice(0, 900);
+            aiAnswerCache.set(cacheKey, { at: Date.now(), text: clean });
+            if (aiAnswerCache.size > 200) aiAnswerCache.delete(aiAnswerCache.keys().next().value);
+            return clean;
+        }
+        return null;
     } catch (_) { return null; }
 }
 function rememberTurn(chatId, role, text) {
@@ -661,6 +691,7 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     // after .business on' bug. Normal customer flow still skips fromMe.
     if (message?.key?.fromMe && !opts.allowFromMe) return false;
     const t = text.trim(), low = t.toLowerCase();
+    typing(sock, chatId);
     // Every customer response is ONE message with the selector attached.
     // Tappable selector choices come back as biz:* ids.
     if (low === 'biz:catalogue') { await sendCatalogueSelector(sock, chatId, message, s, opts.deps); return true; }
@@ -732,12 +763,12 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     if (/\b(price|how much|buy|interested|available|in stock)\b/.test(low)) {
         const who = await customerIdentity(sock, { senderId, chatId, message });
         s.leads.push({ from: who.from, text: t.slice(0, 200), at: now.toISOString() }); writeState(s);
-        await notifyOwner(sock, `🎯 *New lead* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n"${t.slice(0, 200)}"`, who.mentions);
+        notifyOwner(sock, `🎯 *New lead* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n"${t.slice(0, 200)}"`, who.mentions).catch(() => {});
     }
     // Respond to every customer message like a person. Only a tiny
     // anti-loop guard for duplicate events arriving in the same second.
     const last = replyCooldown.get(chatId) || 0;
-    if (Date.now() - last < 1000 && opts.dedupe !== false) return false;
+    if (Date.now() - last < 300 && opts.dedupe !== false) return false;
     replyCooldown.set(chatId, Date.now());
     rememberTurn(chatId, 'Customer', t);
     const greetedAt = greetedChats.get(chatId) || 0;
@@ -750,7 +781,7 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
         rememberTurn(chatId, 'Assistant', direct);
         greetedChats.set(chatId, Date.now());
         await sendBusinessMenu(sock, chatId, message, s,
-            `${needsGreeting ? `${greetingText(s, now)}\n\n` : ''}${direct}\n\nTap an option below, or just keep chatting 👇`, opts.deps);
+            `${needsGreeting && direct !== greetingText(s, now) ? `${greetingText(s, now)}\n\n` : ''}${direct}\n\nTap an option below, or just keep chatting 👇`, opts.deps);
         return true;
     }
     if (s.ai) {
@@ -799,6 +830,7 @@ async function handleBusinessCall(sock, calls, deps = {}) {
         if (Date.now() - (handledCalls.get(dedupeKey) || 0) < 60000) { handled = true; continue; }
         handledCalls.set(dedupeKey, Date.now());
         handled = true;
+        typing(sock, caller);
         try { if (call.id && sock.rejectCall) await sock.rejectCall(call.id, caller); } catch (_) {}
         const callText = s.callMessage || [
             `📞 Hello 👋 I'm the assistant for *${bizName(s)}*. They're currently unavailable to take your call, but I can assist you while they're away.`,
