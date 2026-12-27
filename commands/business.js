@@ -21,10 +21,11 @@ const pendingPrompt = new Map(); // chatId -> { action: 'order'|'book', at }
 const menuSentAt = new Map(); // chatId -> timestamp
 const { sendOptionMenu } = require('../lib/downloadOptions');
 const { importBusinessFromUrl } = require('../lib/businessImport');
+const { resolveMention } = require('../lib/mentionTarget');
 // Business messages are normal plain text: no Unicode box/frame and no
 // channel/newsletter context (owner instruction 2026-12-27). The
 // plainText flag is internal — send wrappers strip it before sending.
-const plain = (text) => ({ text, plainText: true });
+const plain = (text, mentions) => ({ text, plainText: true, ...(mentions?.length ? { mentions } : {}) });
 
 const DEFAULTS = {
     enabled: false, away: false, replyMode: 'always', // always | away | off (always is the default when business mode is on)
@@ -54,6 +55,43 @@ const ownerJid = () => {
     const n = String(settings?.ownerNumber || '').replace(/\D/g, '');
     return n ? `${n}@s.whatsapp.net` : null;
 };
+
+/* Customer identity for owner notifications (owner instruction
+ * 2026-12-27): always mention the user / show their phone number,
+ * never a raw @lid privacy UID. Candidates include the message-key
+ * alt/PN fields WhatsApp sends alongside an @lid; resolveMention
+ * then falls back to the Baileys LID->phone mapping. Only if WhatsApp
+ * gives neither number nor name do we show a generic label — the raw
+ * LID digits are never printed. */
+async function customerIdentity(sock, { senderId = '', chatId = '', message = null, call = null } = {}) {
+    const k = message?.key || {};
+    const candidates = [
+        senderId, k.participantPn, k.senderPn, k.participantAlt, k.remoteJidAlt,
+        k.participant, message?.participant,
+        call?.fromPn, call?.peerPn, call?.fromAlt, call?.peerAlt, call?.from, call?.peerJid, call?.chatId,
+        chatId
+    ].map(v => String(v || '').trim()).filter(Boolean);
+    const name = String(message?.pushName || call?.pushName || '').trim();
+    // Prefer an explicit phone JID candidate; else resolve the @lid.
+    const phoneCand = candidates.find(c => c.endsWith('@s.whatsapp.net'));
+    const source = phoneCand || candidates.find(c => c.endsWith('@lid')) || candidates[0] || '';
+    const resolved = source ? await resolveMention(sock, name ? { id: source, pushName: name } : source) : null;
+    if (resolved && !resolved.isLid) {
+        const digits = resolved.jid.split('@')[0];
+        return { from: resolved.jid, label: `@${digits}`, phone: `+${digits}`, mentions: [resolved.jid], name: resolved.name || name };
+    }
+    const displayName = resolved?.name || name;
+    return {
+        from: source || chatId,
+        label: displayName || 'a customer (number hidden by WhatsApp privacy)',
+        phone: '', mentions: resolved?.jid ? [resolved.jid] : [], name: displayName
+    };
+}
+/* Display label for a stored from-field (orders/appointments/leads/
+ * invoice), resolving old @lid entries through the mapping too. */
+async function storedIdentity(sock, from) {
+    return customerIdentity(sock, { senderId: from });
+}
 
 function isOpenNow(s, now = new Date()) {
     if (!s.hours.days.includes(now.getDay())) return false;
@@ -173,17 +211,19 @@ async function sendFaqSelector(sock, chatId, message, s, deps = {}) {
 }
 
 async function placeOrder(sock, chatId, message, s, senderId, item, now) {
-    const order = { id: Date.now(), from: senderId || chatId, item: String(item).trim(), status: 'new', at: now.toISOString() };
+    const who = await customerIdentity(sock, { senderId, chatId, message });
+    const order = { id: Date.now(), from: who.from, item: String(item).trim(), status: 'new', at: now.toISOString() };
     s.orders.push(order); writeState(s);
-    await notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${String(order.from).split('@')[0]}\nItem: ${order.item}`);
+    await notifyOwner(sock, `🛒 *New order* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\nItem: ${order.item}`, who.mentions);
     await sock.sendMessage(chatId, plain(`✅ Order received: *${order.item}*\nWe will confirm shortly. Thank you!${s.payment ? `\n\n💳 Payment: ${s.payment}` : ''}`), { quoted: message });
     return true;
 }
 
 async function placeBooking(sock, chatId, message, s, senderId, detail, now) {
-    const appt = { id: Date.now(), from: senderId || chatId, detail: String(detail).trim(), status: 'new', at: now.toISOString() };
+    const who = await customerIdentity(sock, { senderId, chatId, message });
+    const appt = { id: Date.now(), from: who.from, detail: String(detail).trim(), status: 'new', at: now.toISOString() };
     s.appointments.push(appt); writeState(s);
-    await notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${String(appt.from).split('@')[0]}\n${appt.detail}`);
+    await notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n${appt.detail}`, who.mentions);
     await sock.sendMessage(chatId, plain(`📅 Appointment request received: *${appt.detail}*\nWe will confirm your slot shortly.`), { quoted: message });
     return true;
 }
@@ -309,9 +349,9 @@ async function handleBusinessImportSelection(sock, chatId, message, text, sender
 }
 
 
-async function notifyOwner(sock, text) {
+async function notifyOwner(sock, text, mentions) {
     const jid = ownerJid();
-    if (jid && sock?.sendMessage) { try { await sock.sendMessage(jid, plain(text)); } catch (_) {} }
+    if (jid && sock?.sendMessage) { try { await sock.sendMessage(jid, plain(text, mentions)); } catch (_) {} }
 }
 
 async function aiReply(s, text, chatId = '', opts = {}) {
@@ -414,8 +454,9 @@ async function handleBusinessMessage(sock, chatId, message, text, senderId, now 
     if (faq) return send(`❓ *${faq.q}*\n${faq.a}`);
 
     if (/\b(price|how much|buy|interested|available|in stock)\b/.test(low)) {
-        s.leads.push({ from: senderId || chatId, text: t.slice(0, 200), at: now.toISOString() }); writeState(s);
-        await notifyOwner(sock, `🎯 *New lead* — ${bizName(s)}\nFrom: ${String(senderId || chatId).split('@')[0]}\n"${t.slice(0, 200)}"`);
+        const who = await customerIdentity(sock, { senderId, chatId, message });
+        s.leads.push({ from: who.from, text: t.slice(0, 200), at: now.toISOString() }); writeState(s);
+        await notifyOwner(sock, `🎯 *New lead* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n"${t.slice(0, 200)}"`, who.mentions);
     }
     // Respond to every customer message like a person. Only a tiny
     // anti-loop guard for duplicate events arriving in the same second.
@@ -471,7 +512,8 @@ async function handleBusinessCall(sock, calls, deps = {}) {
             greetedChats.set(caller, Date.now());
             await sendBusinessMenu(sock, caller, null, s, callText, deps);
         } catch (_) {}
-        await notifyOwner(sock, `📞 *Missed call handled* — ${bizName(s)}\nCaller: ${String(caller).split('@')[0]} (assistant messaged them)`);
+        const who = await customerIdentity(sock, { senderId: caller, chatId: caller, call });
+        await notifyOwner(sock, `📞 *Missed call handled* — ${bizName(s)}\nCaller: ${who.label}${who.phone ? ` (${who.phone})` : ''} (assistant messaged them)`, who.mentions);
     }
     return handled;
 }
@@ -493,7 +535,7 @@ const HELP = (p) => `💼 *Business Mode*\n\n` +
     `📞 Note: WhatsApp bots cannot answer voice-call audio — calls are rejected and the caller instantly gets the assistant message.`;
 
 async function businessCommand(sock, chatId, message, argsText, isOwner, prefix = '.', deps = {}) {
-    const send = (text) => sock.sendMessage(chatId, plain(text), { quoted: message });
+    const send = (text, mentions) => sock.sendMessage(chatId, plain(text, mentions), { quoted: message });
     const s = readState();
     const args = String(argsText || '').trim();
     const [sub = '', ...rest] = args.split(/\s+/);
@@ -573,13 +615,28 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
         if (action === 'del') { const n = parseInt(rest[1], 10) - 1; if (!s.catalogue[n]) return send('❌ No such item.'); s.catalogue.splice(n, 1); return save('🗑️ Catalogue item removed.'); }
         return send(catalogueText(s));
     }
-    if (low === 'orders') return send(s.orders.length ? '🛒 *Orders*\n\n' + s.orders.slice(-15).map((o, i) => `${i + 1}. [${o.status}] ${o.item} — ${String(o.from).split('@')[0]}`).join('\n') : '🛒 No orders yet.');
+    if (low === 'orders') {
+        if (!s.orders.length) return send('🛒 No orders yet.');
+        const rows = [], mentions = [];
+        for (const [i, o] of s.orders.slice(-15).entries()) { const who = await storedIdentity(sock, o.from); mentions.push(...who.mentions); rows.push(`${i + 1}. [${o.status}] ${o.item} — ${who.label}`); }
+        return send('🛒 *Orders*\n\n' + rows.join('\n'), [...new Set(mentions)]);
+    }
     if (low === 'order' && (rest[0] || '').toLowerCase() === 'done') {
         const list = s.orders.slice(-15); const o = list[parseInt(rest[1], 10) - 1];
         if (!o) return send('❌ No such order.'); o.status = 'done'; return save(`✅ Order done: ${o.item}`);
     }
-    if (low === 'appointments') return send(s.appointments.length ? '📅 *Appointments*\n\n' + s.appointments.slice(-15).map((a, i) => `${i + 1}. [${a.status}] ${a.detail} — ${String(a.from).split('@')[0]}`).join('\n') : '📅 No appointments yet.');
-    if (low === 'leads') return send(s.leads.length ? '🎯 *Leads*\n\n' + s.leads.slice(-15).map(l => `• ${String(l.from).split('@')[0]}: "${l.text}"`).join('\n') : '🎯 No leads yet.');
+    if (low === 'appointments') {
+        if (!s.appointments.length) return send('📅 No appointments yet.');
+        const rows = [], mentions = [];
+        for (const [i, a] of s.appointments.slice(-15).entries()) { const who = await storedIdentity(sock, a.from); mentions.push(...who.mentions); rows.push(`${i + 1}. [${a.status}] ${a.detail} — ${who.label}`); }
+        return send('📅 *Appointments*\n\n' + rows.join('\n'), [...new Set(mentions)]);
+    }
+    if (low === 'leads') {
+        if (!s.leads.length) return send('🎯 No leads yet.');
+        const rows = [], mentions = [];
+        for (const l of s.leads.slice(-15)) { const who = await storedIdentity(sock, l.from); mentions.push(...who.mentions); rows.push(`• ${who.label}: "${l.text}"`); }
+        return send('🎯 *Leads*\n\n' + rows.join('\n'), [...new Set(mentions)]);
+    }
 
     if (low === 'import') {
         const url = restText.match(/https?:\/\/\S+/)?.[0] || (restText ? `https://${restText}` : '');
@@ -602,16 +659,17 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
         const list = s.orders.slice(-15); const o = list[parseInt(restText, 10) - 1];
         if (!o) return send(`Usage: ${prefix}business invoice <order number from ${prefix}business orders>`);
         const item = s.catalogue.find(i => o.item.toLowerCase().includes(i.name.toLowerCase()));
+        const who = await storedIdentity(sock, o.from);
         return send([
             `🧾 *INVOICE — ${bizName(s)}*`,
             s.location ? `📍 ${s.location}` : '', s.contact ? `📞 ${s.contact}` : '',
-            `\nCustomer: ${String(o.from).split('@')[0]}`,
+            `\nCustomer: ${who.label}${who.phone ? ` (${who.phone})` : ''}`,
             `Item: ${o.item}`,
             item?.price ? `Amount: *${item.price}*` : 'Amount: to be confirmed',
             `Status: ${o.status}`,
             s.payment ? `\n💳 Payment: ${s.payment}` : '',
             '\nThank you for your business!'
-        ].filter(Boolean).join('\n'));
+        ].filter(Boolean).join('\n'), who.mentions);
     }
     if (low === 'link') {
         const num = String(settings?.ownerNumber || '').replace(/\D/g, '');
@@ -625,4 +683,4 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     return send(HELP(prefix));
 }
 
-module.exports = { plain, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText };
+module.exports = { plain, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText };
