@@ -226,12 +226,10 @@ async function yvideoCommand(sock, chatId, message, queryText = '') {
 
         fs.writeFileSync(tempPath, videoBuffer);
 
-        const brand = settings?.botName || '𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃';
         const caption = [
             `🎬 *${resolvedTitle}*`,
             authorName ? `👤 Channel: ${authorName}` : '',
             durationText ? `⏱️ Duration: ${durationText}` : '',
-            `⚡ Powered by ${brand}`
         ].filter(Boolean).join('\n');
 
         await sock.sendMessage(
