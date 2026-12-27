@@ -209,6 +209,7 @@ function getRawMenuSections(prefix) {
         {
             title: '💼 BUSINESS MODE',
             commands: [
+                { cmd: `${prefix}business setup`, addedAt: '2026-12-27T00:00:00Z' },
                 { cmd: `${prefix}business <on/off/status>`, addedAt: '2026-12-27T00:00:00Z' },
                 { cmd: `${prefix}business away <on/off>`, addedAt: '2026-12-27T00:00:00Z' },
                 { cmd: `${prefix}business settings`, addedAt: '2026-12-27T00:00:00Z' },

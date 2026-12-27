@@ -812,7 +812,7 @@ const removebgCommand = require('./commands/removebg');
 const { reminiCommand } = require('./commands/remini');
 const { igsCommand } = require('./commands/igs');
 const { anticallCommand, readState: readAnticallState } = require('./commands/anticall');
-const { businessCommand, handleBusinessMessage, handleBusinessImportSelection } = require('./commands/business');
+const { businessCommand, handleBusinessMessage, handleBusinessImportSelection, handleBusinessSetupSelection, handleSetupImportLink } = require('./commands/business');
 const { pmblockerCommand, readState: readPmBlockerState } = require('./commands/pmblocker');
 const settingsCommand = require('./commands/settings');
 const soraCommand = require('./commands/sora');
@@ -1787,9 +1787,11 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
         try {
             // Business import selector taps / edit answers come from the
             // owner (fromMe), so route them before customer DM handling.
-            if (!isGroup && (userMessage.startsWith('bizimport:') || message.key.fromMe)) {
-                if (await handleBusinessImportSelection(sock, chatId, message, rawText || userMessage, senderId,
-                    Boolean(message.key.fromMe || senderIsOwnerOrSudo || senderIsSudo))) return;
+            if (!isGroup && (userMessage.startsWith('bizimport:') || userMessage.startsWith('bizsetup:') || message.key.fromMe)) {
+                const bizOwner = Boolean(message.key.fromMe || senderIsOwnerOrSudo || senderIsSudo);
+                if (await handleBusinessSetupSelection(sock, chatId, message, rawText || userMessage, senderId, bizOwner)) return;
+                if (await handleSetupImportLink(sock, chatId, message, rawText || userMessage, bizOwner)) return;
+                if (await handleBusinessImportSelection(sock, chatId, message, rawText || userMessage, senderId, bizOwner)) return;
             }
 
         if (!userMessage.startsWith('.')) {
@@ -2826,13 +2828,13 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 if (cmd === 'business') {
                     await businessCommand(sock, chatId, message, rest, Boolean(message.key.fromMe || senderIsOwnerOrSudo || senderIsSudo));
                 } else if (cmd === 'catalogue' || cmd === 'catalog') {
-                    await handleBusinessMessage(sock, chatId, message, 'catalogue', senderId, new Date(), { force: true }) ||
+                    await handleBusinessMessage(sock, chatId, message, 'catalogue', senderId, new Date(), { force: true, allowFromMe: true }) ||
                         await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.', plainText: true }, { quoted: message });
                 } else if (cmd === 'faq') {
-                    await handleBusinessMessage(sock, chatId, message, 'faq', senderId, new Date(), { force: true }) ||
+                    await handleBusinessMessage(sock, chatId, message, 'faq', senderId, new Date(), { force: true, allowFromMe: true }) ||
                         await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.', plainText: true }, { quoted: message });
                 } else {
-                    await handleBusinessMessage(sock, chatId, message, `${cmd} ${rest}`, senderId, new Date(), { force: true }) ||
+                    await handleBusinessMessage(sock, chatId, message, `${cmd} ${rest}`, senderId, new Date(), { force: true, allowFromMe: true }) ||
                         await sock.sendMessage(chatId, { text: '💼 Business mode is off right now.', plainText: true }, { quoted: message });
                 }
                 commandExecuted = true;

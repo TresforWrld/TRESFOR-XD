@@ -32,6 +32,7 @@ const DEFAULTS = {
     ai: true, calls: true,
     name: '', about: '', location: '', contact: '', payment: '', website: '', channel: '', socials: [],
     pendingImport: null, // draft awaiting owner approve/edit — never live until approved
+    pendingSetup: null, // setup wizard progress { step }
     greeting: '', awayMessage: '', callMessage: '',
     hours: { open: '08:00', close: '17:00', days: [1, 2, 3, 4, 5, 6] }, // 0=Sun
     faq: [], catalogue: [], orders: [], appointments: [], leads: []
@@ -349,6 +350,146 @@ async function handleBusinessImportSelection(sock, chatId, message, text, sender
 }
 
 
+/* ---- Easy setup wizard: .business setup ----
+ * Selector-driven, step by step: import OR manual
+ * name -> about -> hours -> catalogue -> socials -> messages -> test.
+ * Type "skip" at optional steps. Owner only. */
+function setupProgress(s) {
+    const done = [
+        ['Business name', Boolean(s.name)],
+        ['About', Boolean(s.about)],
+        ['Hours', Boolean(s.hours?.open)],
+        ['Catalogue item', s.catalogue.length > 0],
+        ['Website/socials', businessLinks(s).length > 0],
+        ['Custom messages', Boolean(s.greeting || s.awayMessage || s.callMessage)]
+    ];
+    return done.map(([label, ok]) => `${ok ? '✅' : '⬜'} ${label}`).join('\n');
+}
+async function sendSetupMenu(sock, chatId, message, s, deps = {}) {
+    return sendOptionMenu(sock, chatId, {
+        text: `💼 *Business setup*\nLet's set up your assistant step by step.\n\n${setupProgress(s)}\n\nMode: ${s.enabled ? 'ON' : 'OFF'} — ${bizName(s)}\n\nTap how you want to start 👇`,
+        options: [
+            { id: 'bizsetup:import', title: '📥 Import website / Facebook', description: 'Paste a link, bot drafts everything' },
+            { id: 'bizsetup:manual', title: '✏️ Manual setup', description: 'Name, about, hours, catalogue…' },
+            { id: 'bizsetup:test', title: '🧪 Test assistant', description: 'See what customers see' },
+            { id: 'bizsetup:turnon', title: '✅ Turn business mode ON', description: 'Assistant replies to every customer' },
+            { id: 'bizsetup:cancel', title: '🗑️ Cancel setup', description: 'Stop the wizard' }
+        ],
+        quoted: message || null, buttonText: 'Choose an option',
+        rawBody: true, hideOptionsList: true, plainText: true
+    }, deps);
+}
+const SETUP_STEPS = [
+    { step: 'name', prompt: (s) => `*Step 1/6 — Business name* 🏷️\nType your business name and send it.${s.name ? `\nCurrent: ${s.name} (send "skip" to keep)` : ''}` },
+    { step: 'about', prompt: () => `*Step 2/6 — About* ℹ️\nType a short description of what your business does, or send "skip".` },
+    { step: 'hours', prompt: (s) => `*Step 3/6 — Opening hours* 🕐\nType hours like *08:00-17:00*, or send "skip" to keep ${s.hours.open}–${s.hours.close}.` },
+    { step: 'catalogue', prompt: () => `*Step 4/6 — Catalogue* 🛍️\nAdd an item like: *Website design | K1,500 | Business website*\nSend one item per message, then send "done". Or "skip".` },
+    { step: 'socials', prompt: () => `*Step 5/6 — Website & socials* 🌐\nSend a link (website, Facebook, WhatsApp channel…), one per message, then "done". Or "skip".` },
+    { step: 'messages', prompt: () => `*Step 6/6 — Messages* 💬\nType your greeting message for customers, or "skip" for the warm default.\n(You can customise away/call messages later: .business set awaymsg / callmsg)` }
+];
+async function sendSetupStep(sock, chatId, message, s, deps = {}) {
+    const idx = SETUP_STEPS.findIndex(x => x.step === s.pendingSetup?.step);
+    if (idx < 0) { s.pendingSetup = null; writeState(s); return sendSetupMenu(sock, chatId, message, s, deps); }
+    await sock.sendMessage(chatId, plain(SETUP_STEPS[idx].prompt(s)), { quoted: message });
+    return true;
+}
+async function finishSetup(sock, chatId, message, s, deps = {}) {
+    s.pendingSetup = null; writeState(s);
+    await sock.sendMessage(chatId, plain(`🎉 *Setup complete!*\n\n${setupProgress(s)}\n\nNext: tap Test assistant to preview, then Turn business mode ON.`), { quoted: message });
+    return sendSetupMenu(sock, chatId, message, s, deps);
+}
+async function handleBusinessSetupSelection(sock, chatId, message, text, senderId, isOwner = false, deps = {}) {
+    const raw = String(text || '').trim();
+    const low = raw.toLowerCase();
+    const s = readState();
+    const send = (body) => sock.sendMessage(chatId, plain(body), { quoted: message });
+
+    // Typed answer inside the manual wizard.
+    if (s.pendingSetup?.step && isOwner && !low.startsWith('bizsetup:') && !low.startsWith('.')) {
+        const step = s.pendingSetup.step;
+        const skip = low === 'skip';
+        if (step === 'name' && !skip) s.name = raw;
+        if (step === 'about' && !skip) s.about = raw;
+        if (step === 'hours' && !skip) {
+            const m = raw.match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
+            if (!m) { await send('⚠️ Hours must look like *08:00-17:00* — try again, or send "skip".'); return true; }
+            s.hours.open = m[1].padStart(5, '0'); s.hours.close = m[2].padStart(5, '0');
+        }
+        if (step === 'catalogue') {
+            if (low !== 'done' && !skip) {
+                const [name, price = '', desc = ''] = raw.split('|').map(x => (x || '').trim());
+                if (name) { s.catalogue.push({ name, price, desc }); writeState(s); await send(`✅ Added *${name}* (${s.catalogue.length} item(s)). Add another, or send "done".`); return true; }
+            }
+        }
+        if (step === 'socials') {
+            if (low !== 'done' && !skip) {
+                const urlMatch = raw.match(/https?:\/\/\S+/) || raw.match(/(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?/i);
+                if (!urlMatch) { await send('⚠️ That does not look like a link. Send a website/Facebook/channel link, "done", or "skip".'); return true; }
+                const url = /^https?:\/\//i.test(urlMatch[0]) ? urlMatch[0] : `https://${urlMatch[0]}`;
+                if (/facebook\.com/i.test(url)) { if (!s.socials.some(x => x.url === url)) s.socials.push({ label: 'Facebook', url }); }
+                else if (/whatsapp\.com\/channel/i.test(url)) s.channel = url;
+                else if (!s.website) s.website = url;
+                else if (!s.socials.some(x => x.url === url)) s.socials.push({ label: 'Social', url });
+                writeState(s); await send(`✅ Link saved: ${url}\nAdd another, or send "done".`); return true;
+            }
+        }
+        if (step === 'messages' && !skip) s.greeting = raw;
+        const idx = SETUP_STEPS.findIndex(x => x.step === step);
+        const next = SETUP_STEPS[idx + 1];
+        if (!next) return finishSetup(sock, chatId, message, s, deps);
+        s.pendingSetup = { step: next.step };
+        writeState(s);
+        await sendSetupStep(sock, chatId, message, s, deps);
+        return true;
+    }
+
+    if (!low.startsWith('bizsetup:')) return false;
+    if (!isOwner) { await send('💼 Business setup is owner-only.'); return true; }
+    if (low === 'bizsetup:cancel') { s.pendingSetup = null; writeState(s); await send('🗑️ Setup cancelled. Run .business setup anytime to continue.'); return true; }
+    if (low === 'bizsetup:import') {
+        s.pendingSetup = { step: 'import-link' }; writeState(s);
+        await send('📥 *Import setup*\nSend your website or Facebook Page link and I will draft your profile, catalogue and FAQ for you to approve.\nExample: https://anicadetech.xyz');
+        return true;
+    }
+    if (low === 'bizsetup:manual') {
+        s.pendingSetup = { step: 'name' }; writeState(s);
+        await sendSetupStep(sock, chatId, message, s, deps);
+        return true;
+    }
+    if (low === 'bizsetup:test') {
+        await sendBusinessMenu(sock, chatId, message, s, `${menuText(s)}\n\n👆 That is exactly what customers see. Tap Catalogue to test it.`, deps);
+        return true;
+    }
+    if (low === 'bizsetup:turnon') {
+        s.enabled = true; s.replyMode = 'always'; s.ai = true; s.pendingSetup = null; writeState(s);
+        await send(`💼 Business mode *ON* for ${bizName(s)} ✅\nAssistant replies to every customer message, calls get one assistant message with options.\nTest it: .catalog — or message this number from another phone.`);
+        return true;
+    }
+    return false;
+}
+/* Import-link answer inside setup: reuse the import draft flow. */
+async function handleSetupImportLink(sock, chatId, message, text, isOwner, deps = {}) {
+    const s = readState();
+    if (s.pendingSetup?.step !== 'import-link' || !isOwner) return false;
+    const raw = String(text || '').trim();
+    if (raw.startsWith('.') || raw.toLowerCase().startsWith('bizsetup:')) return false;
+    const url = raw.match(/https?:\/\/\S+/)?.[0] || (/^[^\s]+\.[a-z]{2,}/i.test(raw) ? `https://${raw}` : '');
+    const send = (body) => sock.sendMessage(chatId, plain(body), { quoted: message });
+    if (!url) { await send('⚠️ Send a valid website or Facebook Page link, or run .business setup and choose Manual.'); return true; }
+    await send('📥 Fetching public info from that link…');
+    try {
+        const { draft, source, loginWall } = await importBusinessFromUrl(url, deps.importOpts || {});
+        s.pendingImport = { draft, source, at: new Date().toISOString(), editField: null };
+        s.pendingSetup = null; writeState(s);
+        if (loginWall) await send('⚠️ Facebook showed a login wall, so only public tags (if any) were found. Edit the draft to fill the gaps, or import your website instead.');
+        await sendImportSelector(sock, chatId, message, s, deps);
+    } catch (err) {
+        await send(`❌ Import failed: ${err.message || err}\nTry another link, or run .business setup for manual setup.`);
+    }
+    return true;
+}
+
+
 async function notifyOwner(sock, text, mentions) {
     const jid = ownerJid();
     if (jid && sock?.sendMessage) { try { await sock.sendMessage(jid, plain(text, mentions)); } catch (_) {} }
@@ -392,7 +533,11 @@ function rememberTurn(chatId, role, text) {
 async function handleBusinessMessage(sock, chatId, message, text, senderId, now = new Date(), opts = {}) {
     const s = readState();
     if (!(opts.force ? s.enabled : assistantActive(s, now)) || !text || text.startsWith('.')) return false;
-    if (chatId.endsWith('@g.us') || message?.key?.fromMe) return false;
+    if (chatId.endsWith('@g.us')) return false;
+    // Owner testing from their own number (fromMe) must still work for
+    // explicit previews like .catalog — that was the '.catalog says off
+    // after .business on' bug. Normal customer flow still skips fromMe.
+    if (message?.key?.fromMe && !opts.allowFromMe) return false;
     const t = text.trim(), low = t.toLowerCase();
     const send = async (body) => { await sock.sendMessage(chatId, plain(body), { quoted: message }); return true; };
 
@@ -519,6 +664,7 @@ async function handleBusinessCall(sock, calls, deps = {}) {
 }
 
 const HELP = (p) => `💼 *Business Mode*\n\n` +
+    `🚀 *Easiest start:* ${p}business setup — step-by-step wizard (import link or manual)\n\n` +
     `${p}business on/off — toggle\n${p}business away on/off — assistant replies while away\n` +
     `${p}business status | settings\n${p}business set name/about/location/contact/payment <text>\n` +
     `${p}business set website/channel <link> | social add <label> | <link> | social list/del <n>\n` +
@@ -545,8 +691,11 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     if (!isOwner) return send('💼 Business settings are owner-only. Customers tap the assistant menu options.');
     const save = (msg) => { writeState(s); return send(msg); };
 
-    if (!low || low === 'help') return send(HELP(prefix));
-    if (low === 'on') { s.enabled = true; s.replyMode = 'always'; s.ai = true; return save(`💼 Business mode *ON* for ${bizName(s)}. Assistant will reply to every customer message like a person. Change anytime: ${prefix}business reply away/off or ${prefix}business ai off. Calls: ${s.calls ? 'auto-reject + one assistant message with options' : 'off'}.`); }
+    if (!low || low === 'help' || low === 'setup' || low === 'start') {
+        if (low === 'setup' || low === 'start' || !low) { await sendSetupMenu(sock, chatId, message, s, deps); return true; }
+        return send(HELP(prefix));
+    }
+    if (low === 'on') { s.enabled = true; s.replyMode = 'always'; s.ai = true; return save(`💼 Business mode *ON* for ${bizName(s)}. Assistant will reply to every customer message like a person. Change anytime: ${prefix}business reply away/off or ${prefix}business ai off. Calls: ${s.calls ? 'auto-reject + one assistant message with options' : 'off'}. Test: ${prefix}catalog | Setup wizard: ${prefix}business setup`); }
     if (low === 'off') { s.enabled = false; return save('💼 Business mode *OFF*.'); }
     if (low === 'away') { s.away = restText.toLowerCase() !== 'off'; return save(`💼 Away mode *${s.away ? 'ON — assistant is replying for you' : 'OFF'}*.`); }
     if (low === 'status' || low === 'settings') return send(
@@ -683,4 +832,4 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     return send(HELP(prefix));
 }
 
-module.exports = { plain, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText };
+module.exports = { plain, handleBusinessSetupSelection, handleSetupImportLink, sendSetupMenu, setupProgress, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText };
