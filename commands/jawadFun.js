@@ -15,12 +15,15 @@
 
 let settings = {};
 try { settings = require('../settings') || {}; } catch (_) { settings = {}; }
+const { resolveMention } = require('../lib/mentionTarget');
 
 /* ------------------------------- helpers ------------------------------- */
 
 async function reply(sock, chatId, message, text, mentions) {
     const payload = { text: String(text) };
-    const list = [...new Set((mentions || []).filter(Boolean))];
+    const list = [...new Set((mentions || []).filter(Boolean)
+        .map((m) => (typeof m === 'string' ? m : (m.phoneNumber || m.jid || m.id || m.lid || '')))
+        .filter(Boolean))];
     if (list.length) payload.mentions = list;
     await sock.sendMessage(chatId, payload, message ? { quoted: message } : undefined);
 }
@@ -53,7 +56,10 @@ function targetJid(message, arg) {
 }
 
 function tag(jid) {
-    return '@' + String(jid || '').split('@')[0].split(':')[0];
+    const raw = (jid && typeof jid === 'object')
+        ? (jid.phoneNumber || jid.jid || jid.id || jid.lid || '')
+        : jid;
+    return '@' + String(raw || '').split('@')[0].split(':')[0];
 }
 
 function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
@@ -78,10 +84,12 @@ async function randomMember(sock, chatId, exclude) {
     try {
         if (!String(chatId).endsWith('@g.us') || !sock.groupMetadata) return null;
         const meta = await sock.groupMetadata(chatId);
-        let ids = [...new Set(((meta && meta.participants) || []).map((p) => p && p.id).filter(Boolean))];
-        const filtered = ids.filter((id) => id !== exclude);
-        if (filtered.length) ids = filtered;
-        return ids.length ? pick(ids) : null;
+        const participants = ((meta && meta.participants) || []).filter((p) => p && (p.id || p.lid || p.phoneNumber));
+        const excludeBare = String(exclude || '').split('@')[0].split(':')[0];
+        const filtered = participants.filter((p) => ![p.id, p.lid, p.phoneNumber]
+            .some((v) => v && String(v).split('@')[0].split(':')[0] === excludeBare));
+        const pool = filtered.length ? filtered : participants;
+        return pool.length ? pick(pool) : null;
     } catch (_) { return null; }
 }
 
@@ -535,26 +543,31 @@ async function handle(sock, chatId, message, cmd, arg, ctx) {
             }
             case 'shipname': {
                 const mentions = mentionedJids(message);
-                let a, b, mentionList = [];
                 const words = text.replace(/@\d+/g, '').split(/\s+/).filter(Boolean);
-                if (mentions.length >= 2) {
-                    a = tag(mentions[0]).slice(1); b = tag(mentions[1]).slice(1);
-                    mentionList = mentions.slice(0, 2);
-                } else if (words.length >= 2) {
-                    a = words[0]; b = words[1];
-                } else if (mentions.length === 1) {
-                    a = tag(sender).slice(1); b = tag(mentions[0]).slice(1);
-                    mentionList = [sender, mentions[0]];
-                } else {
-                    const other = (await randomMember(sock, chatId, sender)) || target;
-                    a = tag(sender).slice(1); b = tag(other).slice(1);
-                    mentionList = [sender, other];
+                let pair = null;
+                if (mentions.length >= 2) pair = [mentions[0], mentions[1]];
+                else if (words.length < 2 && mentions.length === 1) pair = [sender, mentions[0]];
+                else if (words.length < 2) pair = [sender, (await randomMember(sock, chatId, sender)) || target];
+
+                if (!pair) {
+                    const [a, b] = [words[0], words[1]];
+                    const ship = a.slice(0, Math.ceil(a.length / 2)) + b.slice(Math.floor(b.length / 2));
+                    const pretty = ship.charAt(0).toUpperCase() + ship.slice(1).toLowerCase();
+                    await reply(sock, chatId, message,
+                        '💞 *Ship Name*\n✩ ' + a + ' + ' + b + '\n✩ = *' + pretty + '* ✨\n✩ Compatibility:\n✩ ' + pct(50, 100) + '%');
+                    return true;
                 }
-                const ship = a.slice(0, Math.ceil(a.length / 2)) + b.slice(Math.floor(b.length / 2));
-                const pretty = ship.charAt(0).toUpperCase() + ship.slice(1).toLowerCase();
-                await reply(sock, chatId, message,
-                    '💞 *Ship Name*\n' + a + ' + ' + b + ' = *' + pretty + '* ✨\nCompatibility: ' + pct(50, 100) + '%',
-                    mentionList);
+                const [first, second] = await Promise.all(pair.map((src) => resolveMention(sock, src, { chatId })));
+                const nameOf = (r) => (r && r.name ? r.name.split(/\s+/)[0] : '');
+                const [a, b] = [nameOf(first), nameOf(second)];
+                const lines = ['💞 *Ship Name*', '✩ ' + (first ? first.text : tag(pair[0])), '✩ ❤️', '✩ ' + (second ? second.text : tag(pair[1]))];
+                if (a && b) {
+                    const ship = a.slice(0, Math.ceil(a.length / 2)) + b.slice(Math.floor(b.length / 2));
+                    lines.push('✩ = *' + ship.charAt(0).toUpperCase() + ship.slice(1).toLowerCase() + '* ✨');
+                }
+                lines.push('✩ Compatibility:', '✩ ' + pct(50, 100) + '%');
+                await reply(sock, chatId, message, lines.join('\n'),
+                    [first && first.jid, second && second.jid].filter(Boolean));
                 return true;
             }
             case 'chad': {
@@ -585,10 +598,11 @@ async function handle(sock, chatId, message, cmd, arg, ctx) {
             }
             case 'marige': {
                 const spouse = (await randomMember(sock, chatId, target)) || sender;
+                const [first, second] = await Promise.all([target, spouse].map((src) => resolveMention(sock, src, { chatId })));
                 await reply(sock, chatId, message,
-                    '💍 *Marige Announcement* (yes, that spelling! 😄)\n' + tag(target) + ' 💞 ' + tag(spouse) + '\n'
-                    + 'The group has spoken — you two are officially marige-d in this chat! 🎉\nHappiness forecast: ' + pct(70, 100) + '%',
-                    [target, spouse]);
+                    '💍 *Marige Announcement*\n✩ ' + (first ? first.text : tag(target)) + '\n✩ 💞\n✩ ' + (second ? second.text : tag(spouse)) + '\n'
+                    + '✩ Officially marige-d\n✩ in this chat! 🎉\n✩ Happiness forecast:\n✩ ' + pct(70, 100) + '%',
+                    [first && first.jid, second && second.jid].filter(Boolean));
                 return true;
             }
             case 'repeat': {

@@ -451,12 +451,12 @@ async function handleExtraCommand(sock, chatId, message, userMessage, rawText, c
     // Fun percentages / roles / reactions
     if (FUN_PERCENT[cmd]) {
         const target = targetJid(message, arg);
-        await reply(sock, chatId, message, `${FUN_PERCENT[cmd]} for ${tag(target)}: ${pct(cmd + target)}%`, [target]);
+        await reply(sock, chatId, message, `${FUN_PERCENT[cmd]}\n✩ ${tag(target)}\n✩ ${pct(cmd + target)}%`, [target]);
         return true;
     }
     if (FUN_ROLE.includes(cmd)) {
         const target = targetJid(message, arg);
-        await reply(sock, chatId, message, `${tag(senderJid(message))}'s ${cmd} is ${tag(target)}`, [senderJid(message), target]);
+        await reply(sock, chatId, message, `💞 *${cmd.charAt(0).toUpperCase() + cmd.slice(1)}*\n✩ ${tag(senderJid(message))}\n✩ ${cmd}:\n✩ ${tag(target)}`, [senderJid(message), target]);
         return true;
     }
     if (REACTIONS.includes(cmd)) {

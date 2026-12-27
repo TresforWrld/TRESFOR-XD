@@ -195,6 +195,7 @@ const { reactToCommand, reactCommandDone } = require('./lib/commandReact');
 const { formatCard, formatError } = require('./lib/uiFormat');
 const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
 const { cacheGroupMessage, autoShareGroupHistoryOnJoin } = require('./lib/groupHistoryShare');
+const { normalizeMentionsInContent } = require('./lib/mentionTarget');
 const {
     UNIVERSAL_NEWSLETTER_JID,
     UNIVERSAL_NEWSLETTER_NAME,
@@ -492,7 +493,9 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
             delete activeMeta.senderTag;
             delete activeMeta.userDisplay;
 
-            let updated = { ...content };
+            // Every command: @lid UIDs become phone mentions WhatsApp
+            // renders as member names (see lib/mentionTarget.js).
+            let updated = await normalizeMentionsInContent(sock, jid, { ...content });
 
             // Full image, no cropped/blurred sides: tell WhatsApp the
             // real aspect ratio of every image buffer we send.
@@ -3511,8 +3514,8 @@ async function handleGroupParticipantUpdate(sock, update) {
         if (action === 'add') {
             try { await groupGuard.onParticipantsUpdate?.(sock, update); } catch (_) {}
             try { await handleJoinEvent(sock, id, participants); } catch (_) {}
-            // Recent history is posted INSIDE the group only.
-            // The bot must never DM users (no DM history, no native bundle).
+            // WhatsApp native message history bundle to the new
+            // members only — no text history posted in the group.
             try { await sendSilentJoinHistory(sock, id, participants); } catch (_) {}
         }
 

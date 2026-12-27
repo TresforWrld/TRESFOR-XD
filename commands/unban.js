@@ -53,13 +53,13 @@ async function unbanCommand(sock, chatId, message) {
             fs.writeFileSync('./data/banned.json', JSON.stringify(bannedUsers, null, 2));
             
             await sock.sendMessage(chatId, { 
-                text: `Successfully unbanned ${userToUnban.split('@')[0]}!`,
+                text: `Successfully unbanned @${userToUnban.split('@')[0].split(':')[0]}!`,
                 mentions: [userToUnban],
                 ...channelInfo 
             });
         } else {
             await sock.sendMessage(chatId, { 
-                text: `${userToUnban.split('@')[0]} is not banned!`,
+                text: `@${userToUnban.split('@')[0].split(':')[0]} is not banned!`,
                 mentions: [userToUnban],
                 ...channelInfo 
             });
