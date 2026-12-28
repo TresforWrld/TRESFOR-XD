@@ -195,6 +195,27 @@ function extractAioMediaUrl(payload) {
     return null;
 }
 
+// Collect every distinct candidate (HD first, then SD) so a dead HD link
+// falls through to SD instead of failing the whole download.
+function extractCandidateUrls(payload) {
+    const urls = [];
+    const seen = new Set();
+    const push = (u) => {
+        const found = extractDownloadUrl(u);
+        if (found && !seen.has(found)) { seen.add(found); urls.push(found); }
+    };
+    const boxes = [payload?.result, payload?.data, payload].filter((x) => x && typeof x === "object");
+    for (const box of boxes) {
+        for (const key of ["hd", "video_hd", "sd", "video_sd", "downloadUrl", "download_url", "video_url", "videoUrl"]) {
+            if (box[key] != null) push(box[key]);
+        }
+        const lists = [box.medias, box.formats, box.links, box.videos].filter(Array.isArray);
+        for (const list of lists) for (const item of list) push(item);
+    }
+    if (!urls.length) push(extractAioMediaUrl(payload));
+    return urls;
+}
+
 function buildRequestEndpoints(facebookUrl) {
     const encUrl = encodeURIComponent(facebookUrl);
     const apiKey = getServiceApiKey();
@@ -216,13 +237,17 @@ async function requestFacebookMedia(facebookUrl) {
     const endpoints = buildRequestEndpoints(facebookUrl);
     let lastError = null;
 
-    for (const requestUrl of endpoints) {
-        const maxAttempts = 2;
+    for (let epIndex = 0; epIndex < endpoints.length; epIndex++) {
+        const requestUrl = endpoints[epIndex];
+        // Primary Emmy endpoints get the full timeout; later fallbacks
+        // (several were down/slow when checked 2026-12-28) fail faster.
+        const epTimeout = epIndex < 2 ? API_TIMEOUT_MS : 12000;
+        const maxAttempts = epIndex < 2 ? 2 : 1;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
                 const response = await axios.get(requestUrl, {
                     responseType: "arraybuffer",
-                    timeout: API_TIMEOUT_MS,
+                    timeout: epTimeout,
                     maxContentLength: MAX_VIDEO_BYTES,
                     maxBodyLength: MAX_VIDEO_BYTES,
                     headers: {
@@ -264,11 +289,10 @@ async function requestFacebookMedia(facebookUrl) {
                     throw new Error(parsed?.message || "Could not retrieve this video.");
                 }
 
-                const resultPayload = parsed?.result ?? parsed?.data ?? parsed;
-                const extractedUrl = extractAioMediaUrl(parsed) || extractDownloadUrl(resultPayload);
+                const candidates = extractCandidateUrls(parsed);
 
-                if (extractedUrl) {
-                    return { directBuffer: null, downloadUrl: extractedUrl };
+                if (candidates.length) {
+                    return { directBuffer: null, downloadUrl: candidates[0], downloadUrls: candidates };
                 }
 
                 throw new Error("No downloadable video found.");
@@ -400,7 +424,19 @@ async function facebookCommand(sock, chatId, message) {
         let videoBuffer = mediaOutcome.directBuffer;
 
         if (!videoBuffer) {
-            videoBuffer = await downloadVideoToBuffer(mediaOutcome.downloadUrl);
+            const candidates = mediaOutcome.downloadUrls?.length
+                ? mediaOutcome.downloadUrls
+                : [mediaOutcome.downloadUrl].filter(Boolean);
+            let lastErr = null;
+            for (const candidate of candidates) {
+                try {
+                    videoBuffer = await downloadVideoToBuffer(candidate);
+                    break;
+                } catch (err) {
+                    lastErr = err;
+                }
+            }
+            if (!videoBuffer) throw lastErr || new Error("Failed to download video.");
         }
 
         if (!isValidVideoBuffer(videoBuffer)) {

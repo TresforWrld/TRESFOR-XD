@@ -145,6 +145,27 @@ function extractFromTiklyDown(data) {
     };
 }
 
+function extractFromEmmyAio(data) {
+    const result = data?.result || data?.data || null;
+    const medias = Array.isArray(result?.medias) ? result.medias : [];
+    if (!medias.length) return null;
+
+    const isAudio = (m) => /audio|mp3|m4a/i.test(String(m?.type || m?.ext || m?.extension || m?.mimeType || ""));
+    const video = medias
+        .filter((m) => m?.url && !isAudio(m))
+        .sort((a, b) => (b.data_size || 0) - (a.data_size || 0))[0];
+    if (!video?.url) return null;
+    const audio = medias.find((m) => m?.url && isAudio(m));
+
+    return {
+        videoUrl: video.url,
+        audioUrl: audio?.url || null,
+        coverUrl: result.thumbnail || result.cover || null,
+        title: result.title || "TikTok Video",
+        source: "𝐄𝐦𝐦𝐲𝐀𝐈𝐎"
+    };
+}
+
 async function resolveTikTokMedia(url) {
     // 1. TikWM API
     try {
@@ -165,7 +186,19 @@ async function resolveTikTokMedia(url) {
         console.error(`[TIKTOK] TikWM failed: ${err.message}`);
     }
 
-    // 2. Siputzx API
+    // 2. Emmy AIO API (verified working 2026-12-28; Siputzx/TiklyDown were down)
+    try {
+        const res = await axios.get(
+            `https://apis.emmyhenztech.name.ng/api/aio-rapidapi?url=${encodeURIComponent(url)}`,
+            AXIOS_DEFAULTS
+        );
+        const parsed = extractFromEmmyAio(res.data);
+        if (parsed?.videoUrl) return parsed;
+    } catch (err) {
+        console.error(`[TIKTOK] EmmyAIO failed: ${err.message}`);
+    }
+
+    // 3. Siputzx API
     try {
         const res = await axios.get(
             `https://api.siputzx.my.id/api/d/tiktok?url=${encodeURIComponent(url)}`,
