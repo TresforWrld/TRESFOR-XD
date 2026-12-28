@@ -21,9 +21,12 @@ function formatTime(seconds) {
 async function pingCommand(sock, chatId, message) {
     try {
         const start = Date.now();
-        await sock.sendMessage(chatId, { text: 'Pong!' }, { quoted: message });
+        // Measure with a presence update, not a visible message: sending
+        // a throwaway 'Pong!' first made .ping reply twice (spammy).
+        // One response only — the details below, Pong included.
+        try { await sock.sendPresenceUpdate?.('composing', chatId); } catch (_) {}
         const end = Date.now();
-        const ping = Math.round((end - start) / 2);
+        const ping = Math.max(1, Math.round(end - start));
 
         const uptimeInSeconds = process.uptime();
         const uptimeFormatted = formatTime(uptimeInSeconds);
@@ -33,6 +36,7 @@ async function pingCommand(sock, chatId, message) {
 ┃ ❄️🌹𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃🌹❄️
 ┗━━━━━━━━━━━━━❥❥❥
 
+Pong!
 ✩ Ping     : ${ping} ms
 ✩ Uptime   : ${uptimeFormatted}
 ✩ Version  : v${settings.version}
