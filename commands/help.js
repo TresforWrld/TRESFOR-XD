@@ -192,7 +192,6 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}antivv <on/off>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}antiviewonce <on/off>`, addedAt: TODAY_ADDED_AT },
                 { cmd: `${prefix}anticall <on/off>` },
-                { cmd: `${prefix}snowfx <on/off>` },
                 { cmd: `${prefix}setpp` },
                 { cmd: `${prefix}autoreact <on/off>` },
                 { cmd: `${prefix}autostatus <on/off>` },
