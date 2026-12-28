@@ -192,6 +192,7 @@ const { autotypingCommand, isAutotypingEnabled, handleAutotypingForMessage, hand
 const { autoreadCommand, isAutoreadEnabled, handleAutoread } = require('./commands/autoread');
 const { sendTresforLinkedNotice, attachTresforLinking } = require('./lib/tresforLink');
 const { reactToCommand, reactCommandDone } = require('./lib/commandReact');
+const { sendWithSnowfx } = require('./lib/snowfx');
 const { formatCard, formatError } = require('./lib/uiFormat');
 const { setMessageHandler, attachMiniBotRouter } = require('./lib/miniBotManager');
 const { cacheGroupMessage, autoShareGroupHistoryOnJoin } = require('./lib/groupHistoryShare');
@@ -500,7 +501,11 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
                 rest.contextInfo = ctx;
             }
             const normalized = await normalizeMentionsInContent(sock, jid, rest);
-            return await origSendMessage(jid, normalized, options);
+            // Snowfx covers private DMs too: Business-Mode replies are
+            // plainText, so they must go through the same snowfall path
+            // as group responses (text edits the snowflake into the
+            // reply, leaving one plain message, no frame/context).
+            return await sendWithSnowfx(origSendMessage, jid, normalized, options);
         }
 
         if (content && typeof content === 'object' && !content.react && !content.delete && !content.edit && !content.poll && !content.buttons && !content.sections) {
@@ -575,7 +580,10 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
 
             content = updated;
         }
-        return await origSendMessage(jid, content, options);
+        // Snowfall on bot responses, groups and private DMs alike
+        // (rate-limited; text responses edit the snowflake into the
+        // reply so no emoji bubble is left behind).
+        return await sendWithSnowfx(origSendMessage, jid, content, options);
     };
 }
 
@@ -661,6 +669,7 @@ const { dareCommand } = require('./commands/dare');
 const { truthCommand } = require('./commands/truth');
 const { clearCommand } = require('./commands/clear');
 const pingCommand = require('./commands/ping');
+const { snowfxCommand } = require('./commands/snowfx');
 const aliveCommand = require('./commands/alive');
 const blurCommand = require('./commands/img-blur');
 const { welcomeCommand, handleJoinEvent } = require('./commands/welcome');
@@ -3411,6 +3420,19 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 await textmakerCommand(sock, chatId, message, userMessage, 'ice');
                 commandExecuted = true;
                 break;
+            case userMessage.startsWith('.snowfx'): {
+                if (!message.key.fromMe && !senderIsOwnerOrSudo && !senderIsSudo) {
+                    await sock.sendMessage(chatId, {
+                        text: formatError('OWNER ONLY', 'Only owner/sudo can use snowfx.', { info: TRESFOR_BOT_INFO }),
+                        ...channelInfo
+                    }, { quoted: message });
+                    commandExecuted = true;
+                    break;
+                }
+                await snowfxCommand(sock, chatId, message, userMessage.split(' ').slice(1).join(' '));
+                commandExecuted = true;
+                break;
+            }
             case userMessage.startsWith('.snow'):
                 await textmakerCommand(sock, chatId, message, userMessage, 'snow');
                 commandExecuted = true;

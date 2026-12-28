@@ -194,6 +194,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}anticall <on/off>` },
                 { cmd: `${prefix}setpp` },
                 { cmd: `${prefix}autoreact <on/off>` },
+                { cmd: `${prefix}snowfx <on/off>` },
                 { cmd: `${prefix}autostatus <on/off>` },
                 { cmd: `${prefix}autostatus react <on/off>` },
                 { cmd: `${prefix}autotyping <on/off>` },
