@@ -202,7 +202,10 @@ function extractCandidateUrls(payload) {
     const seen = new Set();
     const push = (u) => {
         const found = extractDownloadUrl(u);
-        if (found && !seen.has(found)) { seen.add(found); urls.push(found); }
+        if (!found || seen.has(found)) return;
+        // Skip thumbnails / audio-only tracks some resolvers mix into medias[]
+        if (/\.(?:jpe?g|png|webp|gif|mp3|m4a|aac)(?:\?|$)/i.test(found)) return;
+        seen.add(found); urls.push(found);
     };
     const boxes = [payload?.result, payload?.data, payload].filter((x) => x && typeof x === "object");
     for (const box of boxes) {
@@ -221,93 +224,116 @@ function buildRequestEndpoints(facebookUrl) {
     const apiKey = getServiceApiKey();
     const keyParam = apiKey ? `apikey=${encodeURIComponent(apiKey)}&` : "";
 
-    return [
+    const endpoints = [
         `https://apis.emmyhenztech.name.ng/api/fbdown?url=${encUrl}`,
         `${EMMY_AIO_API_URL}?url=${encUrl}`,
-        `${SERVICE_BASE_URL}/api/download/facebook?${keyParam}url=${encUrl}`,
-        `${SERVICE_BASE_URL}/api/download?${keyParam}type=mp4&url=${encUrl}`,
+        `https://api.giftedtech.my.id/api/download/fbdl?apikey=gifted&url=${encUrl}`,
         `https://api.siputzx.my.id/api/d/fbdl?url=${encUrl}`,
-        `https://api.ryzendesu.vip/api/downloader/fbdl?url=${encUrl}`,
-        `https://api.giftedtech.my.id/api/download/fbdl?apikey=gifted&url=${encUrl}`
+        `https://api.ryzendesu.vip/api/downloader/fbdl?url=${encUrl}`
     ];
+    // KnightBot returns 401 without a key; only try it when one is configured
+    if (apiKey) {
+        endpoints.splice(2, 0, `${SERVICE_BASE_URL}/api/download/facebook?${keyParam}url=${encUrl}`);
+    }
+    return endpoints;
 }
 
-// --- Request Facebook Media Across Primary & Fallback Endpoints ---
-async function requestFacebookMedia(facebookUrl) {
-    const endpoints = buildRequestEndpoints(facebookUrl);
+// --- Resolve share / fb.watch links to their canonical video URL ---
+async function resolveFacebookVariants(facebookUrl) {
+    const variants = [facebookUrl];
+    try {
+        const res = await axios.get(facebookUrl, {
+            timeout: 15000,
+            maxRedirects: 5,
+            validateStatus: () => true,
+            responseType: "text",
+            headers: { "User-Agent": "facebookexternalhit/1.1" }
+        });
+        const finalUrl = res?.request?.res?.responseUrl || res?.request?.responseURL;
+        if (finalUrl && isLikelyFacebookPageUrl(finalUrl)) {
+            const clean = new URL(finalUrl);
+            for (const k of ["rdid", "share_url", "idorvanity", "mibextid"]) clean.searchParams.delete(k);
+            if (!variants.includes(clean.toString())) variants.push(clean.toString());
+            const idMatch = clean.pathname.match(/\/(?:videos|reel|watch)\/(\d+)/) || clean.searchParams.get("v");
+            const vid = Array.isArray(idMatch) ? idMatch[1] : idMatch;
+            if (vid) {
+                const watch = `https://www.facebook.com/watch/?v=${vid}`;
+                if (!variants.includes(watch)) variants.push(watch);
+            }
+        }
+    } catch (_) {}
+    return variants;
+}
+
+async function fetchResolverCandidates(requestUrl, epTimeout) {
+    const response = await axios.get(requestUrl, {
+        responseType: "arraybuffer",
+        timeout: epTimeout,
+        maxContentLength: MAX_VIDEO_BYTES,
+        maxBodyLength: MAX_VIDEO_BYTES,
+        headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*"
+        }
+    });
+    if (!response || response.data == null) throw new Error("Empty response payload.");
+    const rawBuffer = Buffer.isBuffer(response.data) ? response.data : Buffer.from(response.data);
+    if (!rawBuffer.length) throw new Error("Empty response received.");
+    const contentType = String(response.headers?.["content-type"] || "").toLowerCase();
+    if ((contentType.startsWith("video/") || contentType.includes("application/octet-stream")) && isValidVideoBuffer(rawBuffer)) {
+        return { directBuffer: rawBuffer, candidates: [] };
+    }
+    const textBody = rawBuffer.toString("utf8").trim();
+    let parsed = null;
+    try { parsed = JSON.parse(textBody); } catch (_) {
+        const plainUrl = extractDownloadUrl(textBody);
+        if (plainUrl) return { directBuffer: null, candidates: [plainUrl] };
+        throw new Error("Invalid response format.");
+    }
+    if (parsed?.success === false || parsed?.status === false) {
+        throw new Error(parsed?.message || "Could not retrieve this video.");
+    }
+    const candidates = extractCandidateUrls(parsed);
+    if (!candidates.length) throw new Error("No downloadable video found.");
+    return { directBuffer: null, candidates };
+}
+
+// --- Try every URL variant x every resolver until a candidate actually
+// downloads as a valid video. Previously the first resolver's candidates
+// were the only ones tried, so one dead HD link failed the whole command
+// even when the next resolver had a working link. ---
+async function downloadFacebookVideo(facebookUrl) {
+    const variants = await resolveFacebookVariants(facebookUrl);
     let lastError = null;
-
-    for (let epIndex = 0; epIndex < endpoints.length; epIndex++) {
-        const requestUrl = endpoints[epIndex];
-        // Primary Emmy endpoints get the full timeout; later fallbacks
-        // (several were down/slow when checked 2026-12-28) fail faster.
-        const epTimeout = epIndex < 2 ? API_TIMEOUT_MS : 12000;
-        const maxAttempts = epIndex < 2 ? 2 : 1;
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-            try {
-                const response = await axios.get(requestUrl, {
-                    responseType: "arraybuffer",
-                    timeout: epTimeout,
-                    maxContentLength: MAX_VIDEO_BYTES,
-                    maxBodyLength: MAX_VIDEO_BYTES,
-                    headers: {
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                        "Accept": "application/json, text/plain, */*"
-                    }
-                });
-
-                if (!response || response.data == null) {
-                    throw new Error("Empty response payload.");
-                }
-
-                const rawBuffer = Buffer.isBuffer(response.data) ? response.data : Buffer.from(response.data);
-                if (!rawBuffer.length) {
-                    throw new Error("Empty response received.");
-                }
-
-                const contentType = String(response.headers?.["content-type"] || "").toLowerCase();
-                if (
-                    (contentType.startsWith("video/") || contentType.includes("application/octet-stream")) &&
-                    isValidVideoBuffer(rawBuffer)
-                ) {
-                    return { directBuffer: rawBuffer, downloadUrl: null };
-                }
-
-                const textBody = rawBuffer.toString("utf8").trim();
-                let parsed = null;
+    const triedCandidates = new Set();
+    for (const variant of variants) {
+        const endpoints = buildRequestEndpoints(variant);
+        for (let epIndex = 0; epIndex < endpoints.length; epIndex++) {
+            const epTimeout = epIndex < 2 ? API_TIMEOUT_MS : 12000;
+            const maxAttempts = epIndex < 2 ? 2 : 1;
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
                 try {
-                    parsed = JSON.parse(textBody);
-                } catch (_) {
-                    const plainUrl = extractDownloadUrl(textBody);
-                    if (plainUrl) {
-                        return { directBuffer: null, downloadUrl: plainUrl };
+                    const { directBuffer, candidates } = await fetchResolverCandidates(endpoints[epIndex], epTimeout);
+                    if (directBuffer) return directBuffer;
+                    for (const candidate of candidates) {
+                        if (triedCandidates.has(candidate)) continue;
+                        triedCandidates.add(candidate);
+                        try {
+                            return await downloadVideoToBuffer(candidate);
+                        } catch (dlErr) {
+                            lastError = dlErr;
+                        }
                     }
-                    throw new Error("Invalid response format.");
+                    throw lastError || new Error("No downloadable video found.");
+                } catch (err) {
+                    lastError = err;
+                    const status = err?.response?.status;
+                    if (status >= 500 && attempt < maxAttempts) { await sleep(RETRY_5XX_DELAY_MS); continue; }
+                    break;
                 }
-
-                if (parsed?.success === false || parsed?.status === false) {
-                    throw new Error(parsed?.message || "Could not retrieve this video.");
-                }
-
-                const candidates = extractCandidateUrls(parsed);
-
-                if (candidates.length) {
-                    return { directBuffer: null, downloadUrl: candidates[0], downloadUrls: candidates };
-                }
-
-                throw new Error("No downloadable video found.");
-            } catch (err) {
-                lastError = err;
-                const status = err?.response?.status;
-                if (status >= 500 && attempt < maxAttempts) {
-                    await sleep(RETRY_5XX_DELAY_MS);
-                    continue;
-                }
-                break;
             }
         }
     }
-
     throw lastError || new Error("Failed to fetch video.");
 }
 
@@ -420,24 +446,7 @@ async function facebookCommand(sock, chatId, message) {
 
         try { await sock.sendMessage(chatId, { react: { text: '⏳', key: message.key } }); } catch (_) {}
 
-        const mediaOutcome = await requestFacebookMedia(facebookUrl);
-        let videoBuffer = mediaOutcome.directBuffer;
-
-        if (!videoBuffer) {
-            const candidates = mediaOutcome.downloadUrls?.length
-                ? mediaOutcome.downloadUrls
-                : [mediaOutcome.downloadUrl].filter(Boolean);
-            let lastErr = null;
-            for (const candidate of candidates) {
-                try {
-                    videoBuffer = await downloadVideoToBuffer(candidate);
-                    break;
-                } catch (err) {
-                    lastErr = err;
-                }
-            }
-            if (!videoBuffer) throw lastErr || new Error("Failed to download video.");
-        }
+        const videoBuffer = await downloadFacebookVideo(facebookUrl);
 
         if (!isValidVideoBuffer(videoBuffer)) {
             throw new Error("Received invalid or corrupted video buffer.");
