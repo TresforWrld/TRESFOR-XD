@@ -14,6 +14,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { maybeSendSnowfx } = require('./lib/snowfx');
 
 // Redirect temp storage away from system /tmp
 const customTemp = path.join(process.cwd(), 'temp');
@@ -484,6 +485,9 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
 
     sock.sendMessage = async (jid, content, options = {}) => {
         enforceBotIdentity();
+        // Snowfx: standalone snowflake first so WhatsApp plays the
+        // full-screen snowfall, then the real response (rate-limited).
+        await maybeSendSnowfx(origSendMessage, jid, content);
         const isNewsletterTarget = typeof jid === 'string' && jid.endsWith('@newsletter');
         const isPrivateChat = typeof jid === 'string' && !jid.endsWith('@g.us') && !jid.endsWith('@newsletter');
 
@@ -812,6 +816,7 @@ const removebgCommand = require('./commands/removebg');
 const { reminiCommand } = require('./commands/remini');
 const { igsCommand } = require('./commands/igs');
 const { anticallCommand, readState: readAnticallState } = require('./commands/anticall');
+const { snowfxCommand } = require('./commands/snowfx');
 const { businessCommand, handleBusinessMessage, handleBusinessImportSelection, handleBusinessSetupSelection, handleSetupImportLink } = require('./commands/business');
 const { pmblockerCommand, readState: readPmBlockerState } = require('./commands/pmblocker');
 const settingsCommand = require('./commands/settings');
@@ -2850,6 +2855,18 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 }
                 const args = userMessage.split(' ').slice(1).join(' ');
                 await anticallCommand(sock, chatId, message, args);
+                commandExecuted = true;
+                break;
+            }
+            case userMessage.startsWith('.snowfx'): {
+                if (!message.key.fromMe && !senderIsOwnerOrSudo) {
+                    await sock.sendMessage(chatId, {
+                        text: formatError('OWNER ONLY', 'Only owner/sudo can use snowfx.', { info: TRESFOR_BOT_INFO }),
+                        ...channelInfo
+                    }, { quoted: message });
+                    break;
+                }
+                await snowfxCommand(sock, chatId, message, userMessage.split(' ').slice(1).join(' '));
                 commandExecuted = true;
                 break;
             }
