@@ -12,14 +12,68 @@ const fs = require('fs');
 const path = require('path');
 const settings = require('../settings');
 const { formatCatTime } = require('../lib/time');
+let contactStore = null;
+try { contactStore = require('../lib/lightweight_store'); } catch (_) {}
 
 const CONTACTS_CACHE_PATH = path.join(__dirname, '../data/vcf_contacts.json');
 
 function sanitizeVcardValue(val) {
     return String(val || '')
         .replace(/[\r\n]+/g, ' ')
-        .replace(/[;\\]/g, '')
         .trim();
+}
+
+// vCard 3.0 text escaping (RFC 2426): backslash, semicolon, comma, newline.
+function escapeVcardText(val) {
+    return String(val || '')
+        .replace(/\\/g, '\\\\')
+        .replace(/\r\n|\r|\n/g, '\\n')
+        .replace(/;/g, '\\;')
+        .replace(/,/g, '\\,')
+        .trim();
+}
+
+// Fold long lines at 75 octets (continuation lines start with one space),
+// never splitting a multi-byte UTF-8 character.
+function foldVcardLine(line) {
+    const buf = Buffer.from(String(line), 'utf8');
+    if (buf.length <= 75) return String(line);
+    const parts = [];
+    let start = 0;
+    let limit = 75;
+    while (start < buf.length) {
+        let end = Math.min(start + limit, buf.length);
+        while (end > start && end < buf.length && (buf[end] & 0xc0) === 0x80) end--;
+        parts.push(buf.slice(start, end).toString('utf8'));
+        start = end;
+        limit = 74; // continuation lines carry a leading space
+    }
+    return parts.join('\r\n ');
+}
+
+// Stable identity for one phone number across every export, so importing a
+// newer .vcf updates the existing contact (new profile name wins) instead
+// of creating a duplicate. Same number -> same UID, forever.
+function contactUid(digits) {
+    return `urn:tresfor-xd:contact:+${digits}`;
+}
+
+function buildVcard({ digits, intlPhone, contactName }, revIso) {
+    const displayName = contactName || intlPhone;
+    const words = displayName.split(/\s+/).filter(Boolean);
+    const family = words.length > 1 ? words[words.length - 1] : displayName;
+    const given = words.length > 1 ? words.slice(0, -1).join(' ') : '';
+    const lines = [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        `UID:${contactUid(digits)}`,
+        `FN:${escapeVcardText(displayName)}`,
+        `N:${escapeVcardText(family)};${escapeVcardText(given)};;;`,
+        `TEL;TYPE=CELL,VOICE:${intlPhone}`,
+        `REV:${revIso}`,
+        'END:VCARD'
+    ];
+    return lines.map(foldVcardLine).join('\r\n');
 }
 
 function extractDigits(raw) {
@@ -80,6 +134,7 @@ function recordContactName(sock, source) {
             source?.pushName ||
             source?.notify ||
             source?.verifiedName ||
+            source?.verifiedBizName ||
             source?.name ||
             source?.username ||
             ''
@@ -104,7 +159,8 @@ function recordContactName(sock, source) {
                     cache.byJid[jid] = rawName;
                     changed = true;
                 }
-                if (digits && digits.length >= 6 && cache.byDigits[digits] !== rawName) {
+                const isLid = String(jid).endsWith('@lid');
+                if (!isLid && digits && digits.length >= 6 && digits.length <= 15 && cache.byDigits[digits] !== rawName) {
                     cache.byDigits[digits] = rawName;
                     changed = true;
                 }
@@ -146,7 +202,7 @@ async function resolvePhoneDigits(sock, participant) {
     return fallbackDigits.length >= 6 ? fallbackDigits : '';
 }
 
-function lookupContactName(sock, participant, digits, cache) {
+async function lookupContactName(sock, participant, digits, cache) {
     const directName = sanitizeVcardValue(
         participant?.notify ||
         participant?.verifiedName ||
@@ -168,7 +224,7 @@ function lookupContactName(sock, participant, digits, cache) {
         digits ? `${digits}@lid` : ''
     ].filter(Boolean);
 
-    const stores = [sock?.contacts, sock?.store?.contacts].filter(Boolean);
+    const stores = [sock?.contacts, sock?.store?.contacts, contactStore?.contacts].filter(Boolean);
     for (const store of stores) {
         for (const key of candidateKeys) {
             const entry = typeof store.get === 'function' ? store.get(key) : store[key];
@@ -178,6 +234,19 @@ function lookupContactName(sock, participant, digits, cache) {
             if (cachedName && !isPhoneLikeName(cachedName, digits)) {
                 return cachedName;
             }
+        }
+    }
+
+    // Baileys contact store via getName (returns a formatted number when
+    // the name is unknown; phone-like results are rejected).
+    if (typeof sock?.getName === 'function') {
+        for (const key of candidateKeys) {
+            try {
+                const got = sanitizeVcardValue(await sock.getName(key));
+                if (got && !isPhoneLikeName(got, digits) && !/^\+?[\d\s()-]+$/.test(got)) {
+                    return got;
+                }
+            } catch (_) {}
         }
     }
 
@@ -198,15 +267,17 @@ async function buildGroupContacts(sock, chatId, cache) {
     const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
     const groupName = sanitizeVcardValue(metadata?.subject || 'Group');
     const entries = [];
+    const seenDigits = new Set();
     let cacheUpdated = false;
 
     for (let i = 0; i < participants.length; i++) {
         const p = participants[i];
         const digits = await resolvePhoneDigits(sock, p);
-        if (!digits) continue;
+        if (!digits || seenDigits.has(digits)) continue;
+        seenDigits.add(digits);
 
         const intlPhone = formatInternationalPhone(digits);
-        const contactName = lookupContactName(sock, p, digits, cache);
+        const contactName = await lookupContactName(sock, p, digits, cache);
 
         if (contactName && cache.byDigits[digits] !== contactName) {
             cache.byDigits[digits] = contactName;
@@ -388,20 +459,12 @@ async function vcfCommand(sock, chatId, message) {
 
         const vcards = [];
         let namedCount = 0;
+        const revIso = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 
         for (const item of entries) {
             if (item.hasName) namedCount++;
 
-            const card = [
-                'BEGIN:VCARD',
-                'VERSION:3.0',
-                `FN:${item.displayLabel}`,
-                `N:${item.displayLabel};;;;`,
-                `TEL;TYPE=CELL,VOICE,WA:${item.intlPhone}`,
-                'END:VCARD'
-            ].join('\r\n');
-
-            vcards.push(card);
+            vcards.push(buildVcard(item, revIso));
         }
 
         const previousBatch = cache.exportedLists?.[chatId];
@@ -415,7 +478,7 @@ async function vcfCommand(sock, chatId, message) {
             // Already saved above with exportedLists
         }
 
-        const vcfContent = vcards.join('\r\n');
+        const vcfContent = vcards.join('\r\n') + '\r\n';
         const vcfBuffer = Buffer.from(vcfContent, 'utf8');
         const safeFileName = `${groupName.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'group'}_contacts.vcf`;
 
@@ -429,6 +492,7 @@ async function vcfCommand(sock, chatId, message) {
 ✩ 𝐂𝐨𝐧𝐭𝐚𝐜𝐭𝐬  : ${entries.length} (${namedCount} named, ${entries.length - namedCount} number-only)
 ✩ 𝐅𝐢𝐥𝐞      : ${safeFileName}
 ✩ 𝐓𝐢𝐦𝐞      : ${formatCatTime()}
+✩ 𝐔𝐩𝐝𝐚𝐭𝐞𝐬   : Re-importing updates names for numbers already saved.
 ✩ 𝐏𝐫𝐞𝐯𝐢𝐞𝐰   : ${prefix}vcf preview
 ✩ 𝐃𝐞𝐥𝐞𝐭𝐞    : ${prefix}vcf delete
 ${previousBatch ? '✩ 𝐔𝐩𝐝𝐚𝐭𝐞    : Replaced previous vCard batch record for this group.' : ''}
@@ -460,3 +524,5 @@ ${previousBatch ? '✩ 𝐔𝐩𝐝𝐚𝐭𝐞    : Replaced previous vCard bat
 
 module.exports = vcfCommand;
 module.exports.recordContactName = recordContactName;
+module.exports.buildVcard = buildVcard;
+module.exports.contactUid = contactUid;

@@ -114,6 +114,7 @@ const store = require('./lib/lightweight_store');
 const settings = require('./settings');
 const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotManager');
 const { cacheViewOnce, notePlaceholder } = require('./commands/viewonce');
+const { recordContactName } = require('./commands/vcf');
 const { attachBoldCommands, plainIncoming } = require('./lib/boldCommands');
 const { sendUpdateNotice, startAutoUpdate, hasPendingUpdateNotice } = require('./commands/update');
 const { formatUniversalText } = require('./lib/universalStyle');
@@ -706,15 +707,20 @@ async function startXeonBotInc() {
             return jid;
         };
 
-        sock.ev.on('contacts.update', (update) => {
+        const handleContacts = (update) => {
             if (!Array.isArray(update)) return;
             for (const contact of update) {
                 const id = sock.decodeJid(contact.id);
                 if (store?.contacts && id) {
-                    store.contacts[id] = { id, name: contact.notify };
+                    store.contacts[id] = { id, name: contact.notify || contact.name || contact.verifiedName || '' };
                 }
+                // Keep the .vcf name cache current so exports carry the
+                // latest profile name, not just the number.
+                try { recordContactName(sock, { ...contact, id }); } catch (_) {}
             }
-        });
+        };
+        sock.ev.on('contacts.update', handleContacts);
+        sock.ev.on('contacts.upsert', handleContacts);
 
         sock.getName = (jid, withoutContact = false) => {
             const id = sock.decodeJid(jid);
