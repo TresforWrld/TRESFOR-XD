@@ -3,9 +3,10 @@
  * Creator     : TresforWrld (ANICADE Tech)
  * File        : commands/vcf.js
  * Description : Exports group participants into a downloadable .vcf (vCard)
- *               file with persistent contact name caching, preview list
- *               before saving, export batch tracking, and cleanup/delete
- *               support for previously generated vCard contact lists.
+ *               file with profile names and photos, persistent contact
+ *               name caching, preview list before saving, export batch
+ *               tracking, and cleanup/delete support for previously
+ *               generated vCard contact lists.
  * ============================================================================ */
 
 const fs = require('fs');
@@ -16,6 +17,11 @@ let contactStore = null;
 try { contactStore = require('../lib/lightweight_store'); } catch (_) {}
 
 const CONTACTS_CACHE_PATH = path.join(__dirname, '../data/vcf_contacts.json');
+const PHOTO_FETCH_TIMEOUT_MS = 8000;
+const PHOTO_DOWNLOAD_TIMEOUT_MS = 6000;
+const PHOTO_MAX_DOWNLOAD_BYTES = 3 * 1024 * 1024;
+const PHOTO_MAX_EMBED_BYTES = 256 * 1024;
+const PHOTO_CONCURRENCY = 5;
 
 function sanitizeVcardValue(val) {
     return String(val || '')
@@ -58,7 +64,7 @@ function contactUid(digits) {
     return `urn:tresfor-xd:contact:+${digits}`;
 }
 
-function buildVcard({ digits, intlPhone, contactName }, revIso) {
+function buildVcard({ digits, intlPhone, contactName, photo }, revIso) {
     const displayName = contactName || intlPhone;
     const words = displayName.split(/\s+/).filter(Boolean);
     const family = words.length > 1 ? words[words.length - 1] : displayName;
@@ -69,10 +75,14 @@ function buildVcard({ digits, intlPhone, contactName }, revIso) {
         `UID:${contactUid(digits)}`,
         `FN:${escapeVcardText(displayName)}`,
         `N:${escapeVcardText(family)};${escapeVcardText(given)};;;`,
-        `TEL;TYPE=CELL,VOICE:${intlPhone}`,
-        `REV:${revIso}`,
-        'END:VCARD'
+        `TEL;TYPE=CELL,VOICE:${intlPhone}`
     ];
+    const photoBase64 = String(photo?.base64 || '').replace(/\s+/g, '');
+    const photoType = String(photo?.type || 'JPEG').toUpperCase().replace(/[^A-Z]/g, '') || 'JPEG';
+    if (photoBase64) {
+        lines.push(`PHOTO;ENCODING=b;TYPE=${photoType}:${photoBase64}`);
+    }
+    lines.push(`REV:${revIso}`, 'END:VCARD');
     return lines.map(foldVcardLine).join('\r\n');
 }
 
@@ -83,6 +93,141 @@ function extractDigits(raw) {
 function formatInternationalPhone(jidOrPhone) {
     const digits = extractDigits(jidOrPhone);
     return digits ? `+${digits}` : '';
+}
+
+function normalizePhotoJid(raw) {
+    const value = String(raw || '').trim();
+    if (!value) return '';
+    if (value.includes('@')) return value.replace(/:\d+@/, '@');
+    const digits = extractDigits(value);
+    return digits ? `${digits}@s.whatsapp.net` : '';
+}
+
+function photoJidCandidates(participant, digits) {
+    const raw = [
+        digits ? `${digits}@s.whatsapp.net` : '',
+        participant?.phoneNumber,
+        participant?.jid,
+        participant?.id,
+        participant?.lid
+    ];
+    return [...new Set(raw.map(normalizePhotoJid).filter(Boolean))];
+}
+
+function withTimeout(promise, timeoutMs) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+    });
+    return Promise.race([Promise.resolve(promise), timeout])
+        .finally(() => clearTimeout(timer));
+}
+
+function detectPhotoType(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 12) return '';
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'JPEG';
+    if (buffer.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'PNG';
+    return '';
+}
+
+async function processProfilePhoto(buffer) {
+    if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > PHOTO_MAX_DOWNLOAD_BYTES) {
+        return null;
+    }
+
+    // Prefer a compact contact-sized JPEG. Sharp is already a project
+    // dependency, but load it lazily so a missing native binary can never
+    // stop the VCF command itself from loading.
+    try {
+        const sharp = require('sharp');
+        const resized = await sharp(buffer, { failOn: 'none' })
+            .rotate()
+            .resize(320, 320, { fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 82, mozjpeg: true })
+            .toBuffer();
+        if (resized.length && resized.length <= PHOTO_MAX_EMBED_BYTES) {
+            return { base64: resized.toString('base64'), type: 'JPEG', bytes: resized.length };
+        }
+    } catch (_) {}
+
+    const type = detectPhotoType(buffer);
+    if (type && buffer.length <= PHOTO_MAX_EMBED_BYTES) {
+        return { base64: buffer.toString('base64'), type, bytes: buffer.length };
+    }
+    return null;
+}
+
+async function downloadProfilePhoto(url, deps = {}) {
+    if (typeof deps.httpGet === 'function') {
+        const result = await deps.httpGet(url, {
+            responseType: 'arraybuffer',
+            timeout: PHOTO_DOWNLOAD_TIMEOUT_MS,
+            maxContentLength: PHOTO_MAX_DOWNLOAD_BYTES,
+            maxBodyLength: PHOTO_MAX_DOWNLOAD_BYTES
+        });
+        return Buffer.from(result?.data || result || []);
+    }
+
+    const axios = require('axios');
+    const response = await axios.get(url, {
+        responseType: 'arraybuffer',
+        timeout: PHOTO_DOWNLOAD_TIMEOUT_MS,
+        maxContentLength: PHOTO_MAX_DOWNLOAD_BYTES,
+        maxBodyLength: PHOTO_MAX_DOWNLOAD_BYTES,
+        maxRedirects: 3,
+        validateStatus: (status) => status === 200
+    });
+    return Buffer.from(response.data || []);
+}
+
+async function fetchProfilePhoto(sock, entry, deps = {}) {
+    if (typeof sock?.profilePictureUrl !== 'function') return null;
+    const candidates = Array.isArray(entry?.photoJids) && entry.photoJids.length
+        ? entry.photoJids
+        : photoJidCandidates(entry, entry?.digits);
+    const processPhoto = typeof deps.processPhoto === 'function'
+        ? deps.processPhoto
+        : processProfilePhoto;
+
+    for (const jid of candidates) {
+        try {
+            const url = await withTimeout(
+                sock.profilePictureUrl(jid, 'image'),
+                deps.timeoutMs || PHOTO_FETCH_TIMEOUT_MS
+            );
+            if (!url || typeof url !== 'string') continue;
+            const buffer = await withTimeout(
+                downloadProfilePhoto(url, deps),
+                deps.timeoutMs || PHOTO_FETCH_TIMEOUT_MS
+            );
+            const photo = await processPhoto(buffer);
+            if (photo?.base64) return photo;
+        } catch (_) {
+            // Privacy-hidden, missing, timed-out, or oversized photos are
+            // skipped; the contact itself must still export normally.
+        }
+    }
+    return null;
+}
+
+async function attachProfilePhotos(sock, entries, deps = {}) {
+    let nextIndex = 0;
+    let photoCount = 0;
+    const workerCount = Math.min(PHOTO_CONCURRENCY, entries.length);
+
+    async function worker() {
+        while (nextIndex < entries.length) {
+            const entry = entries[nextIndex++];
+            const photo = await fetchProfilePhoto(sock, entry, deps);
+            if (photo) {
+                entry.photo = photo;
+                photoCount++;
+            }
+        }
+    }
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return photoCount;
 }
 
 function ensureCacheDir() {
@@ -290,7 +435,8 @@ async function buildGroupContacts(sock, chatId, cache) {
             intlPhone,
             contactName,
             hasName: Boolean(contactName),
-            displayLabel
+            displayLabel,
+            photoJids: photoJidCandidates(p, digits)
         });
     }
 
@@ -342,6 +488,7 @@ async function handlePreview(sock, chatId, message, brand, prefix) {
 
 ✩ 𝐆𝐫𝐨𝐮𝐩     : ${groupName}
 ✩ 𝐓𝐨𝐭𝐚𝐥     : ${entries.length} (${namedCount} named, ${entries.length - namedCount} number-only)
+✩ 𝐏𝐡𝐨𝐭𝐨𝐬    : Visible profile photos are embedded during export.
 ✩ 𝐍𝐞𝐱𝐭      : Run *${prefix}vcf* to generate & download the .vcf file.
 
 ${shown.join('\n')}
@@ -457,6 +604,7 @@ async function vcfCommand(sock, chatId, message) {
             return;
         }
 
+        const photoCount = await attachProfilePhotos(sock, entries);
         const vcards = [];
         let namedCount = 0;
         const revIso = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -490,9 +638,10 @@ async function vcfCommand(sock, chatId, message) {
 
 ✩ 𝐆𝐫𝐨𝐮𝐩     : ${groupName}
 ✩ 𝐂𝐨𝐧𝐭𝐚𝐜𝐭𝐬  : ${entries.length} (${namedCount} named, ${entries.length - namedCount} number-only)
+✩ 𝐏𝐡𝐨𝐭𝐨𝐬    : ${photoCount}/${entries.length} profile photos embedded
 ✩ 𝐅𝐢𝐥𝐞      : ${safeFileName}
 ✩ 𝐓𝐢𝐦𝐞      : ${formatCatTime()}
-✩ 𝐔𝐩𝐝𝐚𝐭𝐞𝐬   : Re-importing updates names for numbers already saved.
+✩ 𝐔𝐩𝐝𝐚𝐭𝐞𝐬   : Re-importing updates names and photos for numbers already saved.
 ✩ 𝐏𝐫𝐞𝐯𝐢𝐞𝐰   : ${prefix}vcf preview
 ✩ 𝐃𝐞𝐥𝐞𝐭𝐞    : ${prefix}vcf delete
 ${previousBatch ? '✩ 𝐔𝐩𝐝𝐚𝐭𝐞    : Replaced previous vCard batch record for this group.' : ''}
@@ -526,3 +675,6 @@ module.exports = vcfCommand;
 module.exports.recordContactName = recordContactName;
 module.exports.buildVcard = buildVcard;
 module.exports.contactUid = contactUid;
+module.exports.attachProfilePhotos = attachProfilePhotos;
+module.exports.fetchProfilePhoto = fetchProfilePhoto;
+module.exports.processProfilePhoto = processProfilePhoto;
