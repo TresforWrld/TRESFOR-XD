@@ -94,6 +94,83 @@ async function resolveDisplayJidAndDigits(sock, rawJid, fallbackPhone = '') {
     };
 }
 
+// WhatsApp only renders a mention as a name when that person is a saved
+// contact / participant in the chat the report is sent to. The owner DM
+// usually is neither, so the report must carry the display name as text.
+function cleanDisplayName(rawName, digits = '') {
+    const name = String(rawName || '').replace(/\s+/g, ' ').trim();
+    if (!name) return '';
+    // Reject phone-number-shaped values (sock.getName falls back to an
+    // international number when it has no contact name) and placeholders.
+    const nameDigits = name.replace(/\D/g, '');
+    if (nameDigits && nameDigits === name.replace(/[+()\-\s]/g, '')) return '';
+    if (digits && nameDigits === String(digits)) return '';
+    if (/^(unknown|user|whatsapp user)$/i.test(name)) return '';
+    return name.slice(0, 60);
+}
+
+function nameFromParticipants(participants, jids = [], digits = '') {
+    if (!Array.isArray(participants)) return '';
+    const wanted = new Set(jids.map((jid) => normalizeJid(jid)).filter(Boolean));
+    for (const participant of participants) {
+        const ids = [participant?.id, participant?.lid, participant?.phoneNumber]
+            .map((jid) => normalizeJid(jid))
+            .filter(Boolean);
+        const matches = ids.some((id) => wanted.has(id))
+            || (digits && ids.some((id) => extractNumberDigits(id) === String(digits)
+                && id.endsWith('@s.whatsapp.net')));
+        if (!matches) continue;
+        const name = cleanDisplayName(
+            participant?.notify || participant?.name || participant?.verifiedName,
+            digits
+        );
+        if (name) return name;
+    }
+    return '';
+}
+
+async function resolveDisplayName(sock, {
+    preferred = '',
+    jids = [],
+    digits = '',
+    groupJid = '',
+    groupMeta = null
+} = {}) {
+    const fromPreferred = cleanDisplayName(preferred, digits);
+    if (fromPreferred) return fromPreferred;
+
+    const fromGroup = nameFromParticipants(groupMeta?.participants, jids, digits);
+    if (fromGroup) return fromGroup;
+
+    // Contact store via sock.getName (set up in index.js); it returns a
+    // formatted phone number when unknown, which cleanDisplayName drops.
+    if (typeof sock?.getName === 'function') {
+        for (const jid of jids) {
+            const clean = normalizeJid(jid);
+            if (!clean.endsWith('@s.whatsapp.net')) continue;
+            try {
+                const name = cleanDisplayName(await sock.getName(clean), digits);
+                if (name) return name;
+            } catch (_) {}
+        }
+    }
+
+    if (groupJid && !groupMeta && typeof sock?.groupMetadata === 'function') {
+        try {
+            const meta = await sock.groupMetadata(groupJid);
+            return nameFromParticipants(meta?.participants, jids, digits);
+        } catch (_) {}
+    }
+    return '';
+}
+
+function formatPerson(name, digits) {
+    const cleanName = cleanDisplayName(name, digits);
+    if (cleanName && digits) return `${cleanName} (@${digits})`;
+    if (cleanName) return cleanName;
+    return digits ? `@${digits}` : '';
+}
+
 function resolveOwnerJid(sock) {
     const configured = normalizeJid(settings?.ownerNumber || settings?.owner || '');
     if (configured) {
@@ -446,6 +523,7 @@ async function storeMessage(sock, message) {
             mimetype,
             isPtt,
             sender,
+            senderName: cleanDisplayName(message.pushName || message.verifiedBizName),
             senderPn: message.key?.participantAlt || message.key?.remoteJidAlt || '',
             group: String(message.key.remoteJid || '').endsWith('@g.us') ? message.key.remoteJid : null,
             timestamp: new Date().toISOString()
@@ -460,15 +538,24 @@ async function storeMessage(sock, message) {
                     sender,
                     message.key?.participantAlt || message.key?.remoteJidAlt || ''
                 );
+                const senderName = await resolveDisplayName(sock, {
+                    preferred: message.pushName || message.verifiedBizName,
+                    jids: [mentionJid, sender, message.key?.participantAlt],
+                    digits,
+                    groupJid: String(message.key.remoteJid || '').endsWith('@g.us')
+                        ? message.key.remoteJid
+                        : ''
+                });
+                const fromLabel = formatPerson(senderName, digits);
                 const caption = formatAntideleteBanner([
-                    ...(digits ? [`From : @${digits}`] : []),
+                    ...(fromLabel ? [`From : ${fromLabel}`] : []),
                     `Time : ${formatCatTime()}`,
                     ...(content ? [`Caption : ${content}`] : [])
                 ], `👁️ ${mediaType.toUpperCase()}`);
 
                 const mediaOptions = {
                     caption,
-                    ...(mentionJid ? { mentions: [mentionJid] } : {})
+                    ...(mentionJid?.endsWith('@s.whatsapp.net') ? { mentions: [mentionJid] } : {})
                 };
 
                 if (mediaType === 'image') {
@@ -481,7 +568,7 @@ async function storeMessage(sock, message) {
                         mimetype: mimetype || 'audio/ogg; codecs=opus',
                         ptt: Boolean(isPtt)
                     });
-                    await sock.sendMessage(ownerJid, { text: caption, ...(mentionJid ? { mentions: [mentionJid] } : {}) });
+                    await sock.sendMessage(ownerJid, { text: caption, ...(mentionJid?.endsWith('@s.whatsapp.net') ? { mentions: [mentionJid] } : {}) });
                 }
 
                 await safeUnlink(mediaPath);
@@ -548,21 +635,48 @@ async function handleMessageRevocation(sock, revocationMessage) {
         const senderInfo = await resolveDisplayJidAndDigits(sock, original.sender || '', original.senderPn || '');
 
         let whereLabel = 'Direct Message';
+        let groupMeta = null;
         if (original.group) {
             whereLabel = 'Group Chat';
             if (typeof sock.groupMetadata === 'function') {
                 try {
-                    const meta = await sock.groupMetadata(original.group);
-                    if (meta?.subject) whereLabel = meta.subject;
+                    groupMeta = await sock.groupMetadata(original.group);
+                    if (groupMeta?.subject) whereLabel = groupMeta.subject;
                 } catch (_) {}
             }
         }
 
+        const samePerson = Boolean(
+            deletedInfo.digits && senderInfo.digits
+            && deletedInfo.digits === senderInfo.digits
+        );
+        const deleterName = await resolveDisplayName(sock, {
+            // The revocation's pushName is the deleter's; if they deleted
+            // their own message, the stored sender name is the same person.
+            preferred: revocationMessage.pushName
+                || revocationMessage.verifiedBizName
+                || (samePerson ? original.senderName : ''),
+            jids: [deletedInfo.mentionJid, rawDeletedBy, revocationMessage.key?.participantAlt],
+            digits: deletedInfo.digits,
+            groupJid: original.group || '',
+            groupMeta
+        });
+        const senderName = await resolveDisplayName(sock, {
+            preferred: original.senderName
+                || (samePerson ? revocationMessage.pushName : ''),
+            jids: [senderInfo.mentionJid, original.sender, original.senderPn],
+            digits: senderInfo.digits,
+            groupJid: original.group || '',
+            groupMeta
+        });
+
         const timeCat = formatCatTime();
         const reportLines = [];
-        if (deletedInfo.digits) reportLines.push(`By      : @${deletedInfo.digits}`);
-        if (senderInfo.digits && senderInfo.digits !== deletedInfo.digits) {
-            reportLines.push(`Sender  : @${senderInfo.digits}`);
+        const byLabel = formatPerson(deleterName, deletedInfo.digits);
+        if (byLabel) reportLines.push(`By      : ${byLabel}`);
+        const senderLabel = formatPerson(senderName, senderInfo.digits);
+        if (senderLabel && !samePerson) {
+            reportLines.push(`Sender  : ${senderLabel}`);
         }
         reportLines.push(`Where   : ${whereLabel}`);
         reportLines.push(`Time    : ${timeCat} (CAT)`);
@@ -654,5 +768,6 @@ module.exports = {
     handleAntideleteCommand,
     handleMessageRevocation,
     getStoredMessage,
-    storeMessage
+    storeMessage,
+    _test: { cleanDisplayName, nameFromParticipants, resolveDisplayName, formatPerson }
 };
