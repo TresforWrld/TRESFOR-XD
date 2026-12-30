@@ -107,7 +107,7 @@ const {
     Browsers
 } = require('@whiskeysockets/baileys');
 
-const { handleMessages, handleGroupParticipantUpdate, handleStatus } = require('./main');
+const { handleMessages, handleGroupParticipantUpdate, handleStatus, triggerAutoFollowForSocket } = require('./main');
 const { Antilink } = require('./lib/antilink');
 const { smsg } = require('./lib/myfunc');
 const store = require('./lib/lightweight_store');
@@ -494,6 +494,7 @@ function decorateMiniSocket(miniSock, mainSock) {
     if (mainSock?.decodeJid) miniSock.decodeJid = mainSock.decodeJid;
     if (mainSock?.getName) miniSock.getName = mainSock.getName;
     miniSock.serializeM = (m) => smsg(miniSock, m, store);
+    try { triggerAutoFollowForSocket(miniSock); } catch (_) {}
 }
 
 function recordViewOncePlaceholder(_type, m) {
@@ -824,6 +825,8 @@ async function startXeonBotInc() {
                 pairingRequested = false;
                 pendingPairingNumber = '';
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
+                // Linked number auto-follows the main updates channel.
+                try { triggerAutoFollowForSocket(sock); } catch (_) {}
 
                 const updatedRestart = hasPendingUpdateNotice();
                 sendUpdateNotice(sock).catch((err) => {

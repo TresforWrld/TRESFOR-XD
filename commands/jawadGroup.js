@@ -339,7 +339,7 @@ async function cmdChreact(sock, chatId, message, arg, variant) {
     }
     return reply(sock, chatId, message, [
         `📢 Channel react ${emoji}`,
-        'The bot already auto-reacts to new posts on its channel: every incoming channel post gets a reaction automatically (once per post, no command needed).',
+        'The bot auto-reacts only to new posts on the main TRESFOR-XD channel (once per post, varied emojis, no command needed) — never to other channels.',
         'Reacting to a specific older post on demand is not possible from a group/DM — WhatsApp only allows it inside the channel itself, replying to that post with `.chreact <emoji>`.'
     ].join('\n'));
 }

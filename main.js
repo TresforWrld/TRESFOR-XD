@@ -418,38 +418,12 @@ const reactedChannelMsgIds = new Set();
 
 async function reactToIncomingChannelPost(sock, msg) {
     const jid = String(msg?.key?.remoteJid || '').trim();
-    const id = String(msg?.key?.id || '').trim();
-    if (!jid.endsWith('@newsletter') || !id || !msg?.message) return;
-    if (msg.message.reactionMessage) return;
-
-    const dedupKey = `${jid}::${id}`;
-    if (reactedChannelMsgIds.has(dedupKey)) return;
-    reactedChannelMsgIds.add(dedupKey);
-    if (reactedChannelMsgIds.size > 2000) {
-        const firstKey = reactedChannelMsgIds.values().next().value;
-        reactedChannelMsgIds.delete(firstKey);
-    }
-
-    const emoji = typeof pickChannelReactionEmoji === 'function'
-        ? pickChannelReactionEmoji(msg)
-        : (Array.isArray(CHANNEL_AUTO_REACT_EMOJIS) && CHANNEL_AUTO_REACT_EMOJIS[0]) || '🔥';
-
-    try {
-        await reactToChannelPostSafely(sock, msg, {
-            targetNewsletterJid: jid,
-            emoji
-        });
-    } catch (_) {}
-
-    try {
-        const origSend = sock.__tresforOrigSendMessage || sock.sendMessage.bind(sock);
-        await origSend(jid, {
-            react: {
-                text: emoji,
-                key: msg.key
-            }
-        });
-    } catch (_) {}
+    // Main configured channel only — never any other channel.
+    if (jid !== DEFAULT_NEWSLETTER_JID) return;
+    await reactToChannelPostSafely(sock, msg, {
+        targetNewsletterJid: DEFAULT_NEWSLETTER_JID,
+        strictTarget: true
+    });
 }
 
 function attachGlobalNewsletterToSocket(sock, meta = {}) {
@@ -461,7 +435,8 @@ function attachGlobalNewsletterToSocket(sock, meta = {}) {
 
     try {
         installChannelAutoReact(sock, {
-            targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
+            targetNewsletterJid: DEFAULT_NEWSLETTER_JID,
+            strictTarget: true
         });
     } catch (_) {}
 
@@ -606,19 +581,26 @@ async function followChannelSafely(sock, newsletterJid) {
     }
 }
 
+const followRetryAt = new WeakMap();
 function triggerAutoFollowForSocket(sock) {
     if (!sock) return;
     try {
         installChannelAutoReact(sock, {
-            targetNewsletterJid: getActiveNewsletterInfo().newsletterJid
+            targetNewsletterJid: DEFAULT_NEWSLETTER_JID,
+            strictTarget: true
         });
     } catch (_) {}
 
     if (followedSockets.has(sock)) return;
-    followedSockets.add(sock);
-    const newsletterJid = getActiveNewsletterInfo().newsletterJid;
-    if (!newsletterJid) return;
-    followChannelSafely(sock, newsletterJid).catch(() => {});
+    const now = Date.now();
+    if ((followRetryAt.get(sock) || 0) > now) return;
+    followRetryAt.set(sock, now + 60000);
+    // Every linked number follows the main updates channel. Only mark
+    // done after WhatsApp accepts it; failures retry (throttled above),
+    // instead of the old mark-first behaviour that silently gave up.
+    followChannelSafely(sock, DEFAULT_NEWSLETTER_JID)
+        .then((ok) => { if (ok) followedSockets.add(sock); })
+        .catch(() => {});
 }
 
 // ============================================================================
@@ -3627,6 +3609,7 @@ module.exports = {
     attachMiniBotRouter,
     startReminderScheduler,
     followChannelSafely,
+    triggerAutoFollowForSocket,
     reactToChannelPostSafely,
     installChannelAutoReact
 };

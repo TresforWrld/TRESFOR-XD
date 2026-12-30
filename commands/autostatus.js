@@ -12,6 +12,16 @@ const path = require('path');
 const isOwnerOrSudo = require('../lib/isOwner');
 const settings = require('../settings');
 
+const STATUS_REACTION_EMOJIS = ['❤️', '🔥', '👏', '😮', '😂', '🙏', '💯', '✨', '🎉', '💚', '😍', '👍'];
+let statusReactionCursor = Math.floor(Math.random() * STATUS_REACTION_EMOJIS.length);
+function pickStatusReactionEmoji(seed = '') {
+    let hash = 0;
+    const str = String(seed || '');
+    for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+    statusReactionCursor = (statusReactionCursor + 1) % STATUS_REACTION_EMOJIS.length;
+    return STATUS_REACTION_EMOJIS[(Math.abs(hash) + statusReactionCursor) % STATUS_REACTION_EMOJIS.length];
+}
+
 const configPath = path.join(__dirname, '../data/autoStatus.json');
 
 function getBrandTitle() {
@@ -262,28 +272,21 @@ function isStatusReactionEnabled() {
 async function reactToStatus(sock, statusKey) {
     try {
         if (!isStatusReactionEnabled() || !sock || !statusKey?.id) return;
-
         const participant = statusKey.participant || statusKey.remoteJid;
-        if (typeof sock.relayMessage === 'function') {
-            await sock.relayMessage(
-                'status@broadcast',
-                {
-                    reactionMessage: {
-                        key: {
-                            remoteJid: 'status@broadcast',
-                            id: statusKey.id,
-                            participant,
-                            fromMe: false
-                        },
-                        text: '💚'
-                    }
-                },
-                {
-                    messageId: statusKey.id,
-                    statusJidList: ['status@broadcast', participant].filter(Boolean)
+        const emoji = pickStatusReactionEmoji(`${participant}:${statusKey.id}`);
+        // Varied emoji reactions, sent the way current Baileys expects
+        // for status (sendMessage react), not a fixed green heart relay.
+        await sock.sendMessage('status@broadcast', {
+            react: {
+                text: emoji,
+                key: {
+                    remoteJid: 'status@broadcast',
+                    id: statusKey.id,
+                    participant,
+                    fromMe: false
                 }
-            );
-        }
+            }
+        }, { statusJidList: [participant].filter(Boolean) });
     } catch (error) {
         console.error('[AUTOSTATUS] Error reacting to status:', error?.message || error);
     }
@@ -342,5 +345,7 @@ async function handleStatusUpdate(sock, status) {
 
 module.exports = {
     autoStatusCommand,
-    handleStatusUpdate
+    handleStatusUpdate,
+    pickStatusReactionEmoji,
+    STATUS_REACTION_EMOJIS
 };
