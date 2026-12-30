@@ -23,6 +23,7 @@ const lastMenuOptions = new Map(); // chatId -> option ids (numbered fallback)
 const { sendOptionMenu } = require('../lib/downloadOptions');
 const { importBusinessFromUrl } = require('../lib/businessImport');
 const { resolveMention } = require('../lib/mentionTarget');
+const { parseBooking, fmtWhen, money, parseInvoice, buildInvoicePdf } = require('../lib/businessTools');
 // Business messages are normal plain text: no Unicode box/frame and no
 // channel/newsletter context (owner instruction 2026-12-27). The
 // plainText flag is internal — send wrappers strip it before sending.
@@ -41,7 +42,7 @@ const DEFAULTS = {
     pendingSetup: null, // setup wizard progress { step }
     greeting: '', awayMessage: '', callMessage: '',
     hours: { open: '08:00', close: '17:00', days: [1, 2, 3, 4, 5, 6] }, // 0=Sun
-    faq: [], catalogue: [], orders: [], appointments: [], leads: []
+    faq: [], catalogue: [], orders: [], appointments: [], leads: [], invoices: []
 };
 
 let stateCache = null, stateCacheMtime = 0;
@@ -446,13 +447,91 @@ async function handlePaymentSelection(sock, chatId, message, s, senderId, networ
 }
 
 async function placeBooking(sock, chatId, message, s, senderId, detail, now, deps = {}) {
+    const parsed = parseBooking(detail, now, settings?.timezone || 'Africa/Lusaka');
+    if (!parsed) {
+        pendingPrompt.set(chatId, { action: 'book', at: Date.now() });
+        await sendBusinessMenu(sock, chatId, message, s,
+            '📅 Send it like: *Tomorrow 10:00 haircut* or *2026-12-31 14:30 consultation* — date, time, then the service 👇', deps);
+        return true;
+    }
+    if (parsed.at <= now) {
+        await sendBusinessMenu(sock, chatId, message, s, '📅 That time has already passed — send a future date and time, e.g. *Tomorrow 10:00 haircut* 👇', deps);
+        return true;
+    }
+    const clash = s.appointments.find(a => a.atISO && Math.abs(new Date(a.atISO) - parsed.at) < 30 * 60000 && ['new', 'confirmed'].includes(a.status));
+    if (clash) {
+        await sendBusinessMenu(sock, chatId, message, s,
+            `📅 *${fmtWhen(parsed.at.toISOString(), settings?.timezone)}* is already booked. Please choose another time (30+ minutes apart) 👇`, deps);
+        return true;
+    }
     const who = await customerIdentity(sock, { senderId, chatId, message });
-    const appt = { id: Date.now(), from: who.from, detail: String(detail).trim(), status: 'new', at: now.toISOString() };
-    s.appointments.push(appt); writeState(s);
-    const notifyP = notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n${appt.detail}`, who.mentions);
+    const appt = { id: Date.now(), from: who.from, chatId, detail: String(detail).trim(), service: parsed.service, atISO: parsed.at.toISOString(), status: 'new', reminded: false, at: now.toISOString() };
+    s.appointments.push(appt); writeState(s); startBookingReminders(sock);
+    const n = s.appointments.slice(-15).length;
+    const notifyP = notifyOwner(sock, `📅 *New appointment request* — ${bizName(s)}\nFrom: ${who.label}${who.phone ? ` (${who.phone})` : ''}\n${parsed.service} — ${fmtWhen(appt.atISO, settings?.timezone)}\nConfirm: .business appointment confirm ${n} | Cancel: .business appointment cancel ${n}`, who.mentions);
     await sendBusinessMenu(sock, chatId, message, s,
-        `📅 Appointment request received: *${appt.detail}*\nWe will confirm your slot shortly.\n\nAnything else I can help with? Tap an option 👇`, deps);
+        `📅 Booking received: *${parsed.service}* on *${fmtWhen(appt.atISO, settings?.timezone)}*. We will confirm your slot shortly. See yours anytime with .mybookings\n\nAnything else I can help with? Tap an option 👇`, deps);
     notifyP.catch(() => {});
+    return true;
+}
+/* Reminder sweep: confirmed bookings get a customer reminder ~1h before.
+ * One unref'd interval per process; sock ref refreshes on each call. */
+let reminderTimer = null, reminderSock = null;
+function startBookingReminders(sock) {
+    if (sock) reminderSock = sock;
+    if (reminderTimer) return;
+    reminderTimer = setInterval(async () => {
+        try {
+            if (!reminderSock) return;
+            const s = readState(); const now = Date.now(); let changed = false;
+            for (const a of s.appointments) {
+                if (a.status !== 'confirmed' || a.reminded || !a.atISO || !a.chatId) continue;
+                const diff = new Date(a.atISO).getTime() - now;
+                if (diff > 0 && diff <= 3600e3) {
+                    a.reminded = true; changed = true;
+                    await reminderSock.sendMessage(a.chatId, plain(`⏰ Reminder: your *${a.service || a.detail}* appointment with *${bizName(s)}* is at *${fmtWhen(a.atISO, settings?.timezone)}*. See you soon!`)).catch(() => {});
+                }
+            }
+            if (changed) writeState(s);
+        } catch (_) {}
+    }, 60000);
+    reminderTimer.unref?.();
+}
+async function myBookingsCommand(sock, chatId, message, senderId) {
+    const s = readState();
+    const who = await customerIdentity(sock, { senderId, chatId, message });
+    const mine = s.appointments.filter(a => (a.chatId === chatId || a.from === who.from) && ['new', 'confirmed'].includes(a.status));
+    const text = mine.length
+        ? '📅 *Your bookings*\n\n' + mine.map((a, i) => `${i + 1}. [${a.status === 'new' ? 'pending confirmation' : 'confirmed'}] ${a.service || a.detail}${a.atISO ? ` — ${fmtWhen(a.atISO, settings?.timezone)}` : ''}`).join('\n') + '\n\nCancel one: .cancelbooking <number>'
+        : '📅 You have no upcoming bookings. Book with .book Tomorrow 10:00 <service>';
+    return sock.sendMessage(chatId, plain(text), { quoted: message });
+}
+async function cancelBookingCommand(sock, chatId, message, senderId, argsText) {
+    const s = readState();
+    const who = await customerIdentity(sock, { senderId, chatId, message });
+    const mine = s.appointments.filter(a => (a.chatId === chatId || a.from === who.from) && ['new', 'confirmed'].includes(a.status));
+    const a = mine[parseInt(argsText, 10) - 1];
+    if (!a) return sock.sendMessage(chatId, plain('Usage: .cancelbooking <number from .mybookings>'), { quoted: message });
+    a.status = 'cancelled'; writeState(s);
+    notifyOwner(sock, `📅 Booking cancelled by customer: ${a.service || a.detail}${a.atISO ? ` — ${fmtWhen(a.atISO, settings?.timezone)}` : ''} (${who.label})`, who.mentions).catch(() => {});
+    return sock.sendMessage(chatId, plain(`✅ Cancelled: *${a.service || a.detail}*${a.atISO ? ` on ${fmtWhen(a.atISO, settings?.timezone)}` : ''}.`), { quoted: message });
+}
+/* .invoice Customer | Item x2 @150 ; Item2 @50 | tax 16%  (owner-only)
+ * Sends a real PDF document + text summary, stored with a number. */
+async function invoiceCommand(sock, chatId, message, argsText, isOwner) {
+    const send = (text) => sock.sendMessage(chatId, plain(text), { quoted: message });
+    if (!isOwner) return send('🧾 Invoices are owner-only.');
+    const inv = parseInvoice(argsText);
+    if (!inv) return send('🧾 Usage: .invoice <Customer> | <Item> x<qty> @<price> ; <Item2> @<price> | tax 16%\nExample: .invoice John Banda | Website design x1 @1500 ; Hosting x2 @250');
+    const s = readState();
+    if (!Array.isArray(s.invoices)) s.invoices = [];
+    const number = `INV-${String(s.invoices.length + 1).padStart(4, '0')}`;
+    const record = { number, ...inv, at: new Date().toISOString(), status: 'unpaid' };
+    s.invoices.push(record); writeState(s);
+    const date = fmtWhen(record.at, settings?.timezone);
+    const notes = [s.location, s.contact, paymentOptionsText(s).replace(/[*]/g, '')].filter(Boolean);
+    const pdf = buildInvoicePdf({ business: bizName(s), number, date, customer: inv.customer, items: inv.items, subtotal: inv.subtotal, tax: inv.tax, taxRate: inv.taxRate, total: inv.total, notes });
+    await sock.sendMessage(chatId, { document: pdf, mimetype: 'application/pdf', fileName: `${number}.pdf`, caption: `🧾 *${number}* — ${inv.customer}\nTotal due: *${money(inv.total)}*` }, { quoted: message });
     return true;
 }
 
@@ -949,7 +1028,7 @@ const HELP = (p) => `💼 *Business Mode*\n\n` +
     `${p}business catalogue add <name> | <price> | <desc>\n${p}business catalogue list / del <n>\n` +
     `${p}business pay airtel/mtn/zamtel <account name> | <number> — your own mobile-money details\n` +
     `${p}business pay list | pay clear airtel/mtn/zamtel\n` +
-    `${p}business orders | appointments | leads\n${p}business order confirm <n> | order dispatch <n> | invoice <n>\n` +
+    `${p}business orders | appointments | leads\n${p}business order confirm <n> | order dispatch <n> | invoice <n> (PDF)\n${p}business appointment confirm/cancel <n> — customers: ${p}book <date time service>, ${p}mybookings, ${p}cancelbooking <n>\n${p}invoice <Customer> | <Item> x<qty> @<price> — PDF invoice generator\n` +
     `${p}business import <website/Facebook link> — draft profile/catalogue/FAQ, approve before save\n` +
     `${p}business draft | profile | link — import draft, customer preview, wa.me order link\n` +
     `${p}business set payment <details> — extra payment note (mobile money above is the checkout)\n\n` +
@@ -1082,8 +1161,18 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     if (low === 'appointments') {
         if (!s.appointments.length) return send('📅 No appointments yet.');
         const rows = [], mentions = [];
-        for (const [i, a] of s.appointments.slice(-15).entries()) { const who = await storedIdentity(sock, a.from); mentions.push(...who.mentions); rows.push(`${i + 1}. [${a.status}] ${a.detail} — ${who.label}`); }
-        return send('📅 *Appointments*\n\n' + rows.join('\n'), [...new Set(mentions)]);
+        for (const [i, a] of s.appointments.slice(-15).entries()) { const who = await storedIdentity(sock, a.from); mentions.push(...who.mentions); rows.push(`${i + 1}. [${a.status}] ${a.service || a.detail}${a.atISO ? ` — ${fmtWhen(a.atISO, settings?.timezone)}` : ''} — ${who.label}`); }
+        return send(`📅 *Appointments*\nConfirm: ${prefix}business appointment confirm <n> | Cancel: ${prefix}business appointment cancel <n>\n\n` + rows.join('\n'), [...new Set(mentions)]);
+    }
+    if (low === 'appointment' && ['confirm', 'cancel'].includes((rest[0] || '').toLowerCase())) {
+        const action = rest[0].toLowerCase();
+        const a = s.appointments.slice(-15)[parseInt(rest[1], 10) - 1];
+        if (!a) return send('❌ No such appointment. See .business appointments');
+        a.status = action === 'confirm' ? 'confirmed' : 'cancelled'; writeState(s); startBookingReminders(sock);
+        if (a.chatId) sock.sendMessage(a.chatId, plain(action === 'confirm'
+            ? `✅ Booking confirmed: *${a.service || a.detail}*${a.atISO ? ` on *${fmtWhen(a.atISO, settings?.timezone)}*` : ''} with *${bizName(s)}*. We will remind you an hour before.`
+            : `📅 Sorry, your booking *${a.service || a.detail}*${a.atISO ? ` on ${fmtWhen(a.atISO, settings?.timezone)}` : ''} was cancelled. Reply to choose another time.`)).catch(() => {});
+        return send(`${action === 'confirm' ? '✅ Confirmed' : '🗑️ Cancelled'}: ${a.service || a.detail}${a.atISO ? ` — ${fmtWhen(a.atISO, settings?.timezone)}` : ''}. Customer notified.`);
     }
     if (low === 'leads') {
         if (!s.leads.length) return send('🎯 No leads yet.');
@@ -1113,6 +1202,15 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
         if (!o) return send(`Usage: ${prefix}business invoice <order number from ${prefix}business orders>`);
         const item = s.catalogue.find(i => o.item.toLowerCase().includes(i.name.toLowerCase()));
         const who = await storedIdentity(sock, o.from);
+        const priceNum = Number(String(item?.price || '').replace(/[^\d.]/g, ''));
+        if (priceNum > 0) {
+            const number = `INV-${String((s.invoices || []).length + 1).padStart(4, '0')}`;
+            if (!Array.isArray(s.invoices)) s.invoices = [];
+            s.invoices.push({ number, customer: who.label, items: [{ name: o.item, qty: 1, price: priceNum, amount: priceNum }], taxRate: 0, subtotal: priceNum, tax: 0, total: priceNum, at: new Date().toISOString(), status: o.paymentStatus || 'unpaid' });
+            writeState(s);
+            const pdf = buildInvoicePdf({ business: bizName(s), number, date: fmtWhen(new Date().toISOString(), settings?.timezone), customer: who.label, items: [{ name: o.item, qty: 1, price: priceNum, amount: priceNum }], subtotal: priceNum, total: priceNum, notes: [s.location, s.contact].filter(Boolean) });
+            await sock.sendMessage(chatId, { document: pdf, mimetype: 'application/pdf', fileName: `${number}.pdf`, caption: `🧾 *${number}* — ${o.item}: *${money(priceNum)}*` }, { quoted: message });
+        }
         return send([
             `🧾 *INVOICE — ${bizName(s)}*`,
             s.location ? `📍 ${s.location}` : '', s.contact ? `📞 ${s.contact}` : '',
@@ -1137,4 +1235,4 @@ async function businessCommand(sock, chatId, message, argsText, isOwner, prefix 
     return send(HELP(prefix));
 }
 
-module.exports = { plain, handleBusinessSetupSelection, handleSetupImportLink, sendSetupMenu, setupProgress, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText, availabilityText, directAnswer, nextOpening, zonedNow, PAYMENT_NETWORKS, configuredNetworks, paymentInstructions, paymentOptionsText, handlePaymentSelection, sendPaymentSelector };
+module.exports = { plain, invoiceCommand, myBookingsCommand, cancelBookingCommand, startBookingReminders, placeBooking, handleBusinessSetupSelection, handleSetupImportLink, sendSetupMenu, setupProgress, customerIdentity, businessCommand, handleBusinessMessage, handleBusinessCall, readState, writeState, isOpenNow, assistantActive, catalogueText, faqText, menuText, sendBusinessMenu, BUSINESS_OPTIONS, handleBusinessImportSelection, sendImportSelector, draftText, businessLinks, linksText, greetingText, availabilityText, directAnswer, nextOpening, zonedNow, PAYMENT_NETWORKS, configuredNetworks, paymentInstructions, paymentOptionsText, handlePaymentSelection, sendPaymentSelector };

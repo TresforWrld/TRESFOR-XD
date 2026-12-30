@@ -217,7 +217,10 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}catalogue`, addedAt: '2026-12-27T00:00:00Z' },
                 { cmd: `${prefix}order <item>`, addedAt: '2026-12-27T00:00:00Z' },
                 { cmd: `${prefix}book <date time>`, addedAt: '2026-12-27T00:00:00Z' },
-                { cmd: `${prefix}faq`, addedAt: '2026-12-27T00:00:00Z' }
+                { cmd: `${prefix}faq`, addedAt: '2026-12-27T00:00:00Z' },
+                { cmd: `${prefix}mybookings`, addedAt: '2026-12-30T00:00:00Z' },
+                { cmd: `${prefix}cancelbooking <n>`, addedAt: '2026-12-30T00:00:00Z' },
+                { cmd: `${prefix}invoice <customer> | <item> @<price>`, addedAt: '2026-12-30T00:00:00Z' }
             ]
         },
         {
@@ -300,6 +303,7 @@ function getRawMenuSections(prefix) {
                 { cmd: `${prefix}flux <prompt>` },
                 { cmd: `${prefix}sora <prompt>` },
                 { cmd: `${prefix}tts <text>` },
+                { cmd: `${prefix}transcribe (reply to voice note)`, addedAt: '2026-12-30T00:00:00Z' },
                 { cmd: `${prefix}attp <text>` },
                 { cmd: `${prefix}lyrics <song>` },
                 { cmd: `${prefix}diffusion <prompt>`, addedAt: EXTRA_ADDED_AT },

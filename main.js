@@ -821,7 +821,8 @@ const removebgCommand = require('./commands/removebg');
 const { reminiCommand } = require('./commands/remini');
 const { igsCommand } = require('./commands/igs');
 const { anticallCommand, readState: readAnticallState } = require('./commands/anticall');
-const { businessCommand, handleBusinessMessage, handleBusinessImportSelection, handleBusinessSetupSelection, handleSetupImportLink } = require('./commands/business');
+const { businessCommand, handleBusinessMessage, handleBusinessImportSelection, handleBusinessSetupSelection, handleSetupImportLink, invoiceCommand, myBookingsCommand, cancelBookingCommand } = require('./commands/business');
+const { transcribeCommand } = require('./commands/transcribe');
 const { pmblockerCommand, readState: readPmBlockerState } = require('./commands/pmblocker');
 const settingsCommand = require('./commands/settings');
 const soraCommand = require('./commands/sora');
@@ -2827,6 +2828,17 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                         ...channelInfo
                     });
                 }
+                commandExecuted = true;
+                break;
+            }
+            case /^\.(transcribe|invoice|mybookings|cancelbooking)(\s|$)/.test(userMessage): {
+                const parts = userMessage.split(' ');
+                const cmd = parts[0].slice(1).toLowerCase();
+                const rest = parts.slice(1).join(' ');
+                if (cmd === 'transcribe') await transcribeCommand(sock, chatId, message, rest);
+                else if (cmd === 'invoice') await invoiceCommand(sock, chatId, message, rest, Boolean(message.key.fromMe || senderIsOwnerOrSudo || senderIsSudo));
+                else if (cmd === 'mybookings') await myBookingsCommand(sock, chatId, message, senderId);
+                else await cancelBookingCommand(sock, chatId, message, senderId, rest);
                 commandExecuted = true;
                 break;
             }
