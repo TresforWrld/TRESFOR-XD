@@ -9,7 +9,7 @@ async function snowfxCommand(sock, chatId, message, args) {
         const saved = writeState(enable);
         await sock.sendMessage(chatId, {
             text: saved
-                ? `❄️ Snowfx is now *${enable ? 'ON' : 'OFF'}*.${enable ? '\nSnowflakes will fall when the bot responds, in groups and private chats.' : ''}`
+                ? `❄️ Snowfx is now *${enable ? 'ON' : 'OFF'}*.${enable ? '\nSnowflake emojis will be added to bot responses, in groups and private chats.' : ''}`
                 : '❌ Failed to save snowfx state.'
         }, { quoted: message });
         return;
