@@ -21,7 +21,7 @@ const CONFIG_PATH = path.join(__dirname, '../data/antidelete.json');
 // antidelete stays off regardless of data/antidelete.json and
 // `.antidelete on` cannot re-enable it. Set back to false only when
 // the owner says to re-enable antidelete.
-const ANTIDELETE_TEMPORARILY_DISABLED = true;
+const ANTIDELETE_TEMPORARILY_DISABLED = false;
 const TEMP_MEDIA_DIR = path.join(__dirname, '../tmp');
 const MAX_TEMP_SIZE_MB = 200;
 const CLEANUP_INTERVAL_MS = 60 * 1000;
