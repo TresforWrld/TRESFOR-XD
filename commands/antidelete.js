@@ -17,6 +17,11 @@ const { formatCatTime } = require('../lib/time');
 
 const messageStore = new Map();
 const CONFIG_PATH = path.join(__dirname, '../data/antidelete.json');
+// Temporary owner-requested kill switch (2027-01-01). While true,
+// antidelete stays off regardless of data/antidelete.json and
+// `.antidelete on` cannot re-enable it. Set back to false only when
+// the owner says to re-enable antidelete.
+const ANTIDELETE_TEMPORARILY_DISABLED = true;
 const TEMP_MEDIA_DIR = path.join(__dirname, '../tmp');
 const MAX_TEMP_SIZE_MB = 200;
 const CLEANUP_INTERVAL_MS = 60 * 1000;
@@ -253,6 +258,9 @@ startPeriodicTempCleanup();
 
 // --- Config Load & Save ---
 function loadAntideleteConfig() {
+    if (ANTIDELETE_TEMPORARILY_DISABLED) {
+        return { enabled: false, temporarilyDisabled: true };
+    }
     try {
         ensureDir(path.dirname(CONFIG_PATH));
         if (!fs.existsSync(CONFIG_PATH)) {
@@ -266,6 +274,9 @@ function loadAntideleteConfig() {
 }
 
 function saveAntideleteConfig(config) {
+    if (ANTIDELETE_TEMPORARILY_DISABLED) {
+        config = { ...(config || {}), enabled: false };
+    }
     try {
         ensureDir(path.dirname(CONFIG_PATH));
         fs.writeFileSync(
@@ -351,7 +362,18 @@ async function handleAntideleteCommand(sock, chatId, message, match) {
             );
         }
 
-        if (cleanMatch === 'on') {
+        if (cleanMatch === 'on' && ANTIDELETE_TEMPORARILY_DISABLED) {
+            return sock.sendMessage(
+                chatId,
+                {
+                    text: formatAntideleteBanner([
+                        '❌ 𝐀𝐧𝐭𝐢𝐝𝐞𝐥𝐞𝐭𝐞 𝐢𝐬 𝐭𝐞𝐦𝐩𝐨𝐫𝐚𝐫𝐢𝐥𝐲 𝐝𝐢𝐬𝐚𝐛𝐥𝐞𝐝',
+                        '𝐈𝐭 𝐰𝐢𝐥𝐥 𝐬𝐭𝐚𝐲 𝐨𝐟𝐟 𝐮𝐧𝐭𝐢𝐥 𝐭𝐡𝐞 𝐨𝐰𝐧𝐞𝐫 𝐬𝐚𝐲𝐬 𝐭𝐨 𝐫𝐞-𝐞𝐧𝐚𝐛𝐥𝐞 𝐢𝐭.'
+                    ], '🛡️ 𝐀𝐍𝐓𝐈𝐃𝐄𝐋𝐄𝐓𝐄')
+                },
+                { quoted: message }
+            );
+        } else if (cleanMatch === 'on') {
             config.enabled = true;
         } else if (cleanMatch === 'off') {
             config.enabled = false;
@@ -759,6 +781,7 @@ async function handleMessageRevocation(sock, revocationMessage) {
 }
 
 function getStoredMessage(messageId) {
+    if (ANTIDELETE_TEMPORARILY_DISABLED) return null;
     const entry = messageStore.get(messageId);
     if (!entry) return null;
     return { ...entry };
@@ -769,5 +792,5 @@ module.exports = {
     handleMessageRevocation,
     getStoredMessage,
     storeMessage,
-    _test: { cleanDisplayName, nameFromParticipants, resolveDisplayName, formatPerson }
+    _test: { cleanDisplayName, nameFromParticipants, resolveDisplayName, formatPerson, loadAntideleteConfig, ANTIDELETE_TEMPORARILY_DISABLED }
 };
