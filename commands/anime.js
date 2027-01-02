@@ -17,6 +17,7 @@ const webp = require('node-webpmux');
 const crypto = require('crypto');
 const settings = require('../settings');
 const { animeIndexCommand } = require('./animeIndex');
+const { sendOptionMenu, getMessageText } = require('../lib/downloadOptions');
 
 const ANIMEANI_HOME = 'https://animeani.web.app';
 const ANIMEANI_BASE = 'https://animeani.web.app/anime';
@@ -706,9 +707,29 @@ async function handleAnimeLookup(sock, chatId, message, query, prefix) {
 
 /* ------------------------ Random Recommendation -------------------------- */
 
-async function animeRecCommand(sock, chatId, message) {
+async function animeRecCommand(sock, chatId, message, rawArg = '') {
     try {
         if (!sock || !chatId || !message?.key) return;
+
+        const arg = String(rawArg || '').trim();
+        if (arg) {
+            const prefix = settings?.prefix || '.';
+            if (/^(genres?|list|all|help|menu)$/i.test(arg)) {
+                await sendGenrePicker(sock, chatId, message);
+                return;
+            }
+            const genre = resolveAnimeGenre(arg);
+            if (!genre) {
+                await sendGuideCard(sock, chatId, message, formatSimpleCard([
+                    `Genre  : *${arg}* not found`,
+                    `Genres : ${prefix}animerec genres`,
+                    `Example: ${prefix}animerec action`
+                ], 'ANIME REC'), getGuideMediaBuffer());
+                return;
+            }
+            await sendGenreList(sock, chatId, message, genre);
+            return;
+        }
 
         const randomPage = Math.floor(Math.random() * 6) + 1;
         const data = await jikanGet('/top/anime', {
@@ -757,6 +778,303 @@ async function animeRecCommand(sock, chatId, message) {
             );
         } catch (_) {}
     }
+}
+
+
+/* ------------------------- Genre recommendations ------------------------- */
+
+// Every anime genre: AniList genre name (primary, HD covers) + MAL/Jikan
+// genre id (fallback). Aliases cover how people actually type them.
+const GENRE_DEFS = [
+    { key: 'action', label: 'Action', anilist: 'Action', jikanId: 1, aliases: [] },
+    { key: 'adventure', label: 'Adventure', anilist: 'Adventure', jikanId: 2, aliases: [] },
+    { key: 'avant-garde', label: 'Avant Garde', anilist: null, jikanId: 5, aliases: ['avantgarde', 'avant'] },
+    { key: 'award-winning', label: 'Award Winning', anilist: null, jikanId: 46, aliases: ['award', 'awards'] },
+    { key: 'comedy', label: 'Comedy', anilist: 'Comedy', jikanId: 4, aliases: ['funny'] },
+    { key: 'drama', label: 'Drama', anilist: 'Drama', jikanId: 8, aliases: [] },
+    { key: 'fantasy', label: 'Fantasy', anilist: 'Fantasy', jikanId: 10, aliases: ['isekai'] },
+    { key: 'gourmet', label: 'Gourmet', anilist: null, jikanId: 47, aliases: ['food', 'cooking'] },
+    { key: 'horror', label: 'Horror', anilist: 'Horror', jikanId: 14, aliases: ['scary'] },
+    { key: 'mahou-shoujo', label: 'Mahou Shoujo', anilist: 'Mahou Shoujo', jikanId: null, aliases: ['mahou', 'magical-girl', 'magical'] },
+    { key: 'mecha', label: 'Mecha', anilist: 'Mecha', jikanId: null, aliases: ['robots'] },
+    { key: 'music', label: 'Music', anilist: 'Music', jikanId: null, aliases: [] },
+    { key: 'mystery', label: 'Mystery', anilist: 'Mystery', jikanId: 7, aliases: [] },
+    { key: 'psychological', label: 'Psychological', anilist: 'Psychological', jikanId: null, aliases: ['psych'] },
+    { key: 'romance', label: 'Romance', anilist: 'Romance', jikanId: 22, aliases: ['love'] },
+    { key: 'sci-fi', label: 'Sci-Fi', anilist: 'Sci-Fi', jikanId: 24, aliases: ['scifi', 'sci', 'science-fiction'] },
+    { key: 'slice-of-life', label: 'Slice of Life', anilist: 'Slice of Life', jikanId: 36, aliases: ['slice', 'sol'] },
+    { key: 'sports', label: 'Sports', anilist: 'Sports', jikanId: 30, aliases: ['sport'] },
+    { key: 'supernatural', label: 'Supernatural', anilist: 'Supernatural', jikanId: 37, aliases: [] },
+    { key: 'suspense', label: 'Suspense', anilist: null, jikanId: 41, aliases: [] },
+    { key: 'thriller', label: 'Thriller', anilist: 'Thriller', jikanId: 41, aliases: [] }
+];
+
+function normalizeGenreInput(raw) {
+    return String(raw || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+}
+
+function resolveAnimeGenre(raw) {
+    const input = normalizeGenreInput(raw);
+    if (!input) return null;
+    return GENRE_DEFS.find((g) =>
+        g.key === input ||
+        normalizeGenreInput(g.label) === input ||
+        g.aliases.includes(input)
+    ) || null;
+}
+
+const genreCache = new Map();
+const GENRE_CACHE_TTL_MS = 30 * 60 * 1000;
+const recSessions = new Map();
+const REC_SESSION_TTL_MS = 15 * 60 * 1000;
+const REC_LIST_SIZE = 10;
+
+function baseTitleKey(title) {
+    return normalizeTitleForMatch(title)
+        .replace(/\b(season|part|cour)\s*\d+\b/g, '')
+        .replace(/\b(2nd|3rd|4th|5th|ii|iii|iv)\b/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function dedupeTopList(items, size = REC_LIST_SIZE) {
+    const seenIds = new Set();
+    const seenTitles = new Set();
+    const out = [];
+    for (const item of items || []) {
+        if (!item?.malId || seenIds.has(item.malId)) continue;
+        const titleKey = baseTitleKey(item.titleEnglish || item.title);
+        if (titleKey && seenTitles.has(titleKey)) continue;
+        seenIds.add(item.malId);
+        if (titleKey) seenTitles.add(titleKey);
+        out.push(item);
+        if (out.length >= size) break;
+    }
+    return out;
+}
+
+async function fetchGenreTopAniList(genre) {
+    if (!genre.anilist) return [];
+    try {
+        const gql = `
+            query ($genre: String, $perPage: Int) {
+                Page(page: 1, perPage: $perPage) {
+                    media(genre_in: [$genre], type: ANIME, isAdult: false,
+                          format_in: [TV, MOVIE, ONA], sort: SCORE_DESC) {
+                        idMal
+                        format
+                        status
+                        seasonYear
+                        episodes
+                        averageScore
+                        genres
+                        bannerImage
+                        coverImage { large extraLarge }
+                        title { english romaji }
+                    }
+                }
+            }
+        `;
+        const res = await axios.post(
+            ANILIST_BASE,
+            { query: gql, variables: { genre: genre.anilist, perPage: 30 } },
+            { timeout: HTTP_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' } }
+        );
+        const mediaList = res.data?.data?.Page?.media;
+        if (!Array.isArray(mediaList)) return [];
+        return mediaList
+            .filter((m) => m?.idMal)
+            .map((m) => {
+                const englishTitle = m.title?.english || '';
+                const romajiTitle = m.title?.romaji || '';
+                const cover = m.coverImage?.extraLarge || m.coverImage?.large || '';
+                return {
+                    malId: m.idMal,
+                    title: englishTitle || romajiTitle || 'Unknown',
+                    titleEnglish: englishTitle,
+                    titleRomaji: romajiTitle,
+                    genresText: mapGenres(m.genres || []),
+                    status: mapStatusLabel(m.status),
+                    type: m.format || 'N/A',
+                    year: m.seasonYear || 'N/A',
+                    episodes: m.episodes ?? 'N/A',
+                    score: typeof m.averageScore === 'number' ? (m.averageScore / 10).toFixed(1) : 'N/A',
+                    image: cover,
+                    images: [m.bannerImage, cover].filter(Boolean),
+                    banner: m.bannerImage || '',
+                    url: buildAnimeaniUrl(englishTitle || romajiTitle, m.idMal)
+                };
+            });
+    } catch (_) {
+        return [];
+    }
+}
+
+async function fetchGenreTopJikan(genre) {
+    if (!genre.jikanId) return [];
+    const data = await jikanGet('/anime', {
+        genres: genre.jikanId,
+        order_by: 'score',
+        sort: 'desc',
+        sfw: true,
+        limit: 25
+    });
+    const list = Array.isArray(data?.data) ? data.data : [];
+    return list.filter((item) => item?.mal_id).map(toResult);
+}
+
+async function fetchGenreTop(genre) {
+    const cached = genreCache.get(genre.key);
+    if (cached && Date.now() - cached.savedAt < GENRE_CACHE_TTL_MS) return cached.items;
+
+    let items = dedupeTopList(await fetchGenreTopAniList(genre));
+    if (items.length < 3) {
+        const jikanItems = dedupeTopList(await fetchGenreTopJikan(genre));
+        if (jikanItems.length > items.length) items = jikanItems;
+    }
+    if (items.length > 0) genreCache.set(genre.key, { items, savedAt: Date.now() });
+    return items;
+}
+
+function recSessionKey(chatId, senderId) {
+    return `${String(chatId || '')}::${String(senderId || '').split('@')[0].split(':')[0]}`;
+}
+
+function saveRecSession(chatId, senderId, genre, entries) {
+    recSessions.set(recSessionKey(chatId, senderId), {
+        genre: genre?.key || '',
+        entries,
+        updatedAt: Date.now()
+    });
+}
+
+function getRecSession(chatId, senderId) {
+    const now = Date.now();
+    for (const [key, session] of recSessions.entries()) {
+        if (now - session.updatedAt > REC_SESSION_TTL_MS) recSessions.delete(key);
+    }
+    const own = recSessions.get(recSessionKey(chatId, senderId));
+    if (own) return own;
+    // Group taps: fall back to the latest list shown in this chat.
+    let latest = null;
+    for (const [key, session] of recSessions.entries()) {
+        if (key.startsWith(`${String(chatId || '')}::`) &&
+            (!latest || session.updatedAt > latest.updatedAt)) latest = session;
+    }
+    return latest;
+}
+
+async function sendGenreList(sock, chatId, message, genre) {
+    const prefix = settings?.prefix || '.';
+    const items = await fetchGenreTop(genre);
+    if (!items.length) {
+        await sendGuideCard(sock, chatId, message, formatSimpleCard([
+            `Genre  : ${genre.label}`,
+            'Status : Could not fetch top anime right now',
+            `Try    : ${prefix}animerec genres`
+        ], 'ANIME REC'), getGuideMediaBuffer());
+        return;
+    }
+
+    const senderId = message.key.participant || message.key.remoteJid;
+    saveRecSession(chatId, senderId, genre, items);
+
+    // HD header: top pick's wide banner, else its extra-large cover.
+    const top = items[0];
+    const coverBuffer = await fetchCoverImageBuffer(
+        [top.banner, top.image, ...(top.images || [])].filter(Boolean)
+    );
+
+    const body = [
+        `🌸 TOP ${genre.label.toUpperCase()} ANIME 🌸`,
+        `Cover: ${top.title} (⭐ ${top.score})`,
+        'Tap an anime below to get its watch link 👇'
+    ].join('\n');
+
+    await sendOptionMenu(sock, chatId, {
+        text: body,
+        buttonText: `Choose ${genre.label} anime`,
+        image: coverBuffer || getGuideMediaBuffer(),
+        quoted: message,
+        options: items.map((item, i) => ({
+            id: `animerec:${item.malId}`,
+            title: `${i + 1}. ${item.title}`,
+            description: `⭐ ${item.score} • ${item.year} • ${item.episodes} eps`
+        }))
+    });
+}
+
+async function sendGenrePicker(sock, chatId, message) {
+    const prefix = settings?.prefix || '.';
+    await sendOptionMenu(sock, chatId, {
+        text: [
+            '🌸 ANIME GENRES 🌸',
+            `Tap a genre, or type ${prefix}animerec <genre>`,
+            `Example: ${prefix}animerec action`
+        ].join('\n'),
+        buttonText: 'Choose a genre',
+        image: getGuideMediaBuffer(),
+        quoted: message,
+        options: GENRE_DEFS.map((g) => ({
+            id: `genre:${g.key}`,
+            title: g.label,
+            description: `${prefix}animerec ${g.key}`
+        }))
+    });
+}
+
+async function handleAnimeRecReply(sock, chatId, message) {
+    if (!sock || !chatId || !message?.key) return false;
+    const text = getMessageText(message);
+    if (!text || text.startsWith('.')) return false;
+    const senderId = message.key.participant || message.key.remoteJid;
+
+    const genreTap = text.match(/^genre:([a-z-]+)$/i);
+    if (genreTap) {
+        const genre = resolveAnimeGenre(genreTap[1]);
+        if (!genre) return false;
+        await sendGenreList(sock, chatId, message, genre);
+        return true;
+    }
+
+    const pickTap = text.match(/^animerec:(\d{1,7})$/i);
+    if (pickTap) {
+        const malId = Number(pickTap[1]);
+        const session = getRecSession(chatId, senderId);
+        let item = session?.entries?.find((e) => e.malId === malId) || null;
+        if (!item) item = await getAnimeById(malId);
+        if (!item) {
+            const fallback = await searchAniListFallback(String(malId));
+            item = fallback.find((e) => e.malId === malId) || null;
+        }
+        if (!item) return false;
+        await sendAnimeCardWithCover(sock, chatId, message, item, 'ANIME REC');
+        return true;
+    }
+
+    // Typed number from the list (text-fallback menu) also resolves.
+    const session = getRecSession(chatId, senderId);
+    if (/^\d{1,2}$/.test(text) && session?.entries?.length) {
+        const picked = session.entries[Number(text) - 1];
+        if (!picked) return false;
+        await sendAnimeCardWithCover(sock, chatId, message, picked, 'ANIME REC');
+        return true;
+    }
+
+    // Replying with the anime name from the list also resolves.
+    if (session?.entries?.length) {
+        const needle = text.toLowerCase().trim();
+        const matched = session.entries.find((e) => e.title.toLowerCase() === needle);
+        if (matched) {
+            await sendAnimeCardWithCover(sock, chatId, message, matched, 'ANIME REC');
+            return true;
+        }
+    }
+    return false;
 }
 
 /* ---------------------------- Animu (stickers) --------------------------- */
@@ -1016,4 +1334,4 @@ async function animeCommand(sock, chatId, message, args) {
     }
 }
 
-module.exports = { animeCommand, animeRecCommand };
+module.exports = { animeCommand, animeRecCommand, handleAnimeRecReply, resolveAnimeGenre, GENRE_DEFS, dedupeTopList };

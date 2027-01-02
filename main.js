@@ -688,7 +688,7 @@ const toAudioCommand = require('./commands/toaudio');
 const animeAniCommand = require('./commands/animeani');
 const animeSiteCommand = require('./commands/animesite');
 const anicadeGuideCommand = require('./commands/anicade');
-const { animeCommand, animeRecCommand } = require('./commands/anime');
+const { animeCommand, animeRecCommand, handleAnimeRecReply } = require('./commands/anime');
 const { animeIndexCommand, handleAnimeIndexReply } = require('./commands/animeIndex');
 const antiGroupMentionCommand = require('./commands/antigroupmention');
 const { handleAntiGroupMention } = require('./commands/antigroupmention');
@@ -1134,7 +1134,7 @@ async function cmdGuideCommand(sock, chatId, message, filterArg = '') {
         ['sticker / s', 'Converts an image or short video into a WhatsApp sticker'],
         ['simage', 'Converts a replied sticker back into an image'],
         ['vv / vv2 / antivv', 'Unlocks view-once media, sends to DM, or auto-forwards to DM'],
-        ['anime / animerec', 'Searches anime info or gives a random anime recommendation'],
+        ['anime / animerec', 'Searches anime, random rec, or .animerec <genre> top list (e.g. action)'],
         ['index', 'Opens the interactive anime index'],
         ['ban / kick / warn', 'Moderates group members (warn, mute/timeout, kick, ban)'],
         ['antilink', 'Always-on by default in groups; blocks unwanted links'],
@@ -1787,6 +1787,8 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
             }
 
         if (!userMessage.startsWith('.')) {
+                const handledRecReply = await handleAnimeRecReply(sock, chatId, message);
+                if (handledRecReply) return;
                 const handledIndexReply = await handleAnimeIndexReply(sock, chatId, message);
                 if (handledIndexReply) return;
             }
@@ -2252,10 +2254,14 @@ async function handleMessagesInner(sock, messageUpdate, printLog, gateCtx) {
                 commandExecuted = true;
                 break;
             }
-            case userMessage === '.animerec' || userMessage === '.anirec' || userMessage === '.randanime':
-                await animeRecCommand(sock, chatId, message);
+            case userMessage === '.animerec' || userMessage.startsWith('.animerec ') ||
+                 userMessage === '.anirec' || userMessage.startsWith('.anirec ') ||
+                 userMessage === '.randanime' || userMessage.startsWith('.randanime '): {
+                const recArg = rawText.replace(/^\.(?:animerec|anirec|randanime)\b/i, '').trim();
+                await animeRecCommand(sock, chatId, message, recArg);
                 commandExecuted = true;
                 break;
+            }
             case userMessage === '.index' || userMessage.startsWith('.index '): {
                 const idxArg = rawText.replace(/^\.index\b/i, '').trim();
                 await animeIndexCommand(sock, chatId, message, idxArg);
