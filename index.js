@@ -4,7 +4,7 @@
  * File        : index.js
  * Description : Initializes the WhatsApp Baileys socket, pairing/auth state,
  *               event listeners, memory guards, mini-bot session restoration,
- *               top/bottom blurred edge padding for uncropped images, and
+ *               full-size uncropped images (no blur padding), and
  *               TRESFOR-XD banners.
  *
  * PAIRING:
@@ -247,65 +247,6 @@ function isNoBlurCommand(msg) {
     return NO_BLUR_RE.test(text.normalize('NFKD'));
 }
 
-/* --------------------- Top/Bottom Image Blur Helper ---------------------- */
-
-function runFfmpegBlur(args, timeoutMs = 15000) {
-    return new Promise((resolve, reject) => {
-        execFile('ffmpeg', args, { timeout: timeoutMs }, (err, _stdout, stderr) => {
-            if (err) {
-                reject(new Error(stderr || err.message || 'FFmpeg blur failed'));
-                return;
-            }
-            resolve();
-        });
-    });
-}
-
-async function addTopBottomBlurPadding(imageBuffer) {
-    if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length < 64) {
-        return imageBuffer;
-    }
-
-    const tmpDir = path.join(process.cwd(), 'temp');
-    if (!fs.existsSync(tmpDir)) {
-        fs.mkdirSync(tmpDir, { recursive: true });
-    }
-
-    const stamp = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const inputPath = path.join(tmpDir, `blur_in_${stamp}`);
-    const outputPath = path.join(tmpDir, `blur_out_${stamp}.jpg`);
-
-    try {
-        fs.writeFileSync(inputPath, imageBuffer);
-
-        const filterGraph = [
-            `[0:v]split[bgSrc][fgSrc]`,
-            `[bgSrc]scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080,gblur=sigma=24:steps=2[bg]`,
-            `[fgSrc]scale=1080:1080:force_original_aspect_ratio=decrease[fg]`,
-            `[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuvj420p[out]`
-        ].join(';');
-
-        await runFfmpegBlur([
-            '-y',
-            '-i', inputPath,
-            '-filter_complex', filterGraph,
-            '-map', '[out]',
-            '-frames:v', '1',
-            '-q:v', '3',
-            outputPath
-        ]);
-
-        const outBuf = fs.readFileSync(outputPath);
-        return outBuf.length > 64 ? outBuf : imageBuffer;
-    } catch (err) {
-        console.warn('[IMAGE] blur padding failed:', String(err?.message || err).slice(-200));
-        return imageBuffer;
-    } finally {
-        try { fs.unlinkSync(inputPath); } catch (_) {}
-        try { fs.unlinkSync(outputPath); } catch (_) {}
-    }
-}
-
 async function loadImageBuffer(image) {
     if (Buffer.isBuffer(image)) return image;
     const url = String(image?.url || '');
@@ -319,12 +260,11 @@ async function loadImageBuffer(image) {
     }
 }
 
-function attachTopBottomBlurToSendMessage(sock) {
-    // Full image, always: WhatsApp centre-crops previews outside its
-    // bubble aspect range, so extreme-ratio images are padded with a
-    // blurred extension to a safe ratio (whole picture visible, crop
-    // only eats blur). Normal-ratio images pass through untouched.
-    if (!sock || typeof sock.sendMessage !== 'function' || sock.__blurPadWrapped) {
+function attachFullImageToSendMessage(sock) {
+    // Full image, always, no blur bars: regular images pass through
+    // untouched with their real dimensions attached so WhatsApp sizes
+    // the bubble to the whole picture.
+    if (!sock || typeof sock.sendMessage !== 'function' || sock.__fullImageWrapped) {
         return sock;
     }
     const origSendMessage = sock.sendMessage.bind(sock);
@@ -351,7 +291,7 @@ function attachTopBottomBlurToSendMessage(sock) {
         }
         return await origSendMessage(jid, nextContent, options);
     };
-    sock.__blurPadWrapped = true;
+    sock.__fullImageWrapped = true;
     return sock;
 }
 
@@ -487,7 +427,7 @@ const useQrMode = process.argv.includes('--qr');
 
 function decorateMiniSocket(miniSock, mainSock) {
     if (!miniSock) return;
-    attachTopBottomBlurToSendMessage(miniSock);
+    attachFullImageToSendMessage(miniSock);
     attachBoldCommands(miniSock);
     miniSock.public = true;
     if (mainSock?.decodeJid) miniSock.decodeJid = mainSock.decodeJid;
@@ -679,7 +619,7 @@ async function startXeonBotInc() {
             keepAliveIntervalMs: 20000
         });
 
-        attachTopBottomBlurToSendMessage(sock);
+        attachFullImageToSendMessage(sock);
         attachBoldCommands(sock);
         sock.public = true;
         global.__mainWhatsAppSock = sock;
