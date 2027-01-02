@@ -10,6 +10,7 @@
 const axios = require('axios');
 const settings = require('../settings');
 const stickerPackCommand = require('./stickerpack');
+const { sendOptionMenu, getMessageText } = require('../lib/downloadOptions');
 
 const EMMY_STICKERLY_SEARCH_URL = 'https://apis.emmyhenztech.name.ng/api/stickerly-search';
 const API_TIMEOUT_MS = 20000;
@@ -179,23 +180,24 @@ async function stickerSearchCommand(sock, chatId, message, args = []) {
 
         lines.push('');
         lines.push(`💡 𝐃𝐨𝐰𝐧𝐥𝐨𝐚𝐝 : *${prefix}stickerpack <packId>*`);
-        lines.push('💬 𝐎𝐫 𝐫𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝐚 𝐧𝐮𝐦𝐛𝐞𝐫 (1-' + packs.length + ') 𝐭𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐭𝐡𝐚𝐭 𝐩𝐚𝐜𝐤.');
+        lines.push('💬 𝐓𝐚𝐩 𝐭𝐡𝐞 𝐬𝐞𝐥𝐞𝐜𝐭𝐨𝐫 𝐛𝐞𝐥𝐨𝐰, 𝐨𝐫 𝐫𝐞𝐩𝐥𝐲 𝐰𝐢𝐭𝐡 𝐚 𝐧𝐮𝐦𝐛𝐞𝐫 (1-' + packs.length + '), 𝐭𝐨 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐭𝐡𝐚𝐭 𝐩𝐚𝐜𝐤.');
 
         const textOutput = formatSearchBanner(lines, '🔎 𝐒𝐓𝐈𝐂𝐊𝐄𝐑.𝐋𝐘 𝐒𝐄𝐀𝐑𝐂𝐇');
         const firstTray = packs[0]?.tray;
 
-        if (firstTray && /^https?:\/\//i.test(firstTray)) {
-            try {
-                await sock.sendMessage(
-                    chatId,
-                    { image: { url: firstTray }, caption: textOutput },
-                    { quoted: message }
-                );
-                return;
-            } catch (_) {}
-        }
-
-        await sock.sendMessage(chatId, { text: textOutput }, { quoted: message });
+        await sendOptionMenu(sock, chatId, {
+            text: textOutput,
+            rawBody: true,
+            hideOptionsList: true,
+            buttonText: 'Choose a pack',
+            image: (firstTray && /^https?:\/\//i.test(firstTray)) ? firstTray : null,
+            quoted: message,
+            options: packs.map((pack) => ({
+                id: `stickerpack:${pack.index}`,
+                title: `${pack.index}. ${pack.name}`,
+                description: `${pack.totalStickers} stickers • ${pack.animated ? 'Animated' : 'Static'}`
+            }))
+        });
     } catch (err) {
         console.error('[STICKERSEARCH] Error:', err?.message || err);
         await sock.sendMessage(
@@ -214,14 +216,7 @@ async function stickerSearchCommand(sock, chatId, message, args = []) {
 async function handleStickerSearchReply(sock, chatId, message) {
     if (!sock || !chatId || !message?.key) return false;
 
-    const m = message.message || {};
-    const replyText = String(
-        m.conversation ||
-        m.extendedTextMessage?.text ||
-        m.imageMessage?.caption ||
-        m.videoMessage?.caption ||
-        ''
-    ).trim();
+    const replyText = getMessageText(message);
 
     if (!replyText || replyText.startsWith('.')) return false;
 
@@ -231,8 +226,10 @@ async function handleStickerSearchReply(sock, chatId, message) {
     }
 
     let chosen = null;
-    if (/^\d{1,2}$/.test(replyText)) {
-        const idx = parseInt(replyText, 10) - 1;
+    const tapMatch = replyText.match(/^stickerpack:(\d{1,2})$/i);
+    const numberText = tapMatch ? tapMatch[1] : replyText;
+    if (/^\d{1,2}$/.test(numberText)) {
+        const idx = parseInt(numberText, 10) - 1;
         if (idx >= 0 && idx < session.packs.length) {
             chosen = session.packs[idx];
         }

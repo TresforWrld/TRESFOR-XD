@@ -968,6 +968,51 @@ function getRecSession(chatId, senderId) {
     return latest;
 }
 
+
+// Same Unicode listing as commands/animeIndex.js formatIndexCard.
+function formatRecListCard(genre, items, prefix = '.') {
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        `┃ 🌸㊂ ANIME REC [ ${genre.label.toUpperCase()} ]㊂🌸`,
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        ...items.map((item, idx) => `⊙ ${idx + 1}. ${item.title}`),
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '⌬ Tap the selector, or reply with number or anime name for link',
+        `⌬ Next genre : ${prefix}animerec <genre>`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        `#animerec #${genre.key.replace(/-/g, '')} #anime #animeani`,
+        '✩ Powered by ANIME ANICADE'
+    ].join('\n');
+}
+
+function formatGenrePickerCard(prefix = '.') {
+    return [
+        '┏━━━━━━━━━━━━━❥❥❥',
+        '┃ 🌸㊂ ANIME GENRES㊂🌸',
+        '┗━━━━━━━━━━━━━❥❥❥',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        ...GENRE_DEFS.map((g, idx) => `⊙ ${idx + 1}. ${g.label}`),
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '⌬ Tap the selector to pick a genre',
+        `⌬ Or type : ${prefix}animerec <genre>`,
+        `⌬ Example : ${prefix}animerec action`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        `⌬ Watch More ~ ${ANIMEANI_HOME}`,
+        '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
+        '━━━━━━━━━━━━━━━━━━━━',
+        '#animerec #genres #anime #animeani',
+        '✩ Powered by ANIME ANICADE'
+    ].join('\n');
+}
+
 async function sendGenreList(sock, chatId, message, genre) {
     const prefix = settings?.prefix || '.';
     const items = await fetchGenreTop(genre);
@@ -989,14 +1034,13 @@ async function sendGenreList(sock, chatId, message, genre) {
         [top.banner, top.image, ...(top.images || [])].filter(Boolean)
     );
 
-    const body = [
-        `🌸 TOP ${genre.label.toUpperCase()} ANIME 🌸`,
-        `Cover: ${top.title} (⭐ ${top.score})`,
-        'Tap an anime below to get its watch link 👇'
-    ].join('\n');
+    // Listed exactly like the anime index: same Unicode frame/lines.
+    const body = formatRecListCard(genre, items, prefix);
 
     await sendOptionMenu(sock, chatId, {
         text: body,
+        rawBody: true,
+        hideOptionsList: true,
         buttonText: `Choose ${genre.label} anime`,
         image: coverBuffer || getGuideMediaBuffer(),
         quoted: message,
@@ -1011,11 +1055,9 @@ async function sendGenreList(sock, chatId, message, genre) {
 async function sendGenrePicker(sock, chatId, message) {
     const prefix = settings?.prefix || '.';
     await sendOptionMenu(sock, chatId, {
-        text: [
-            '🌸 ANIME GENRES 🌸',
-            `Tap a genre, or type ${prefix}animerec <genre>`,
-            `Example: ${prefix}animerec action`
-        ].join('\n'),
+        text: formatGenrePickerCard(prefix),
+        rawBody: true,
+        hideOptionsList: true,
         buttonText: 'Choose a genre',
         image: getGuideMediaBuffer(),
         quoted: message,
@@ -1334,4 +1376,4 @@ async function animeCommand(sock, chatId, message, args) {
     }
 }
 
-module.exports = { animeCommand, animeRecCommand, handleAnimeRecReply, resolveAnimeGenre, GENRE_DEFS, dedupeTopList };
+module.exports = { animeCommand, animeRecCommand, handleAnimeRecReply, resolveAnimeGenre, GENRE_DEFS, dedupeTopList, formatRecListCard, formatGenrePickerCard };

@@ -2,15 +2,11 @@ const { ttdl } = require("ruhend-scraper");
 const axios = require("axios");
 const {
     getMessageText: getText,
-    extractUrl,
-    getChoice,
-    sendOptionMenu
+    extractUrl
 } = require("../lib/downloadOptions");
 
 const processedMessages = new Set();
-const pendingTikTokSelections = new Map();
 
-const SELECTION_TTL_MS = 3 * 60 * 1000;
 
 const AXIOS_DEFAULTS = {
     timeout: 20000,
@@ -263,157 +259,9 @@ async function downloadBuffer(url, timeout = 60000, maxBytes = 100 * 1024 * 1024
     return Buffer.from(response.data);
 }
 
-function getSelectionKey(chatId, senderId) {
-    return `${chatId}::${senderId || "default"}`;
-}
-
-function pruneExpiredSelections() {
-    const now = Date.now();
-    for (const [key, entry] of pendingTikTokSelections.entries()) {
-        if (now - entry.createdAt > SELECTION_TTL_MS) {
-            pendingTikTokSelections.delete(key);
-        }
-    }
-}
-
-async function handleTikTokReply(sock, chatId, message) {
-    pruneExpiredSelections();
-
-    const body = getChoice(message, "tt");
-    if (!["1", "2", "3"].includes(body)) {
-        return false;
-    }
-
-    const senderId = getSenderId(message);
-    const quotedStanzaId = getQuotedStanzaId(message);
-
-    const exactKey = getSelectionKey(chatId, senderId);
-    let matchedKey = null;
-    let selection = null;
-
-    // 1. Exact chat + sender match
-    if (pendingTikTokSelections.has(exactKey)) {
-        matchedKey = exactKey;
-        selection = pendingTikTokSelections.get(exactKey);
-    }
-
-    // 2. Quoted menu message ID match in the same chat
-    if (!selection && quotedStanzaId) {
-        for (const [entryKey, entryVal] of pendingTikTokSelections.entries()) {
-            if (entryKey.startsWith(`${chatId}::`) && entryVal.menuMessageId === quotedStanzaId) {
-                matchedKey = entryKey;
-                selection = entryVal;
-                break;
-            }
-        }
-    }
-
-    // 3. Direct chat override: latest active TikTok menu in this chat (handles LID/JID changes or unquoted replies)
-    if (!selection) {
-        let latestEntry = null;
-        for (const [entryKey, entryVal] of pendingTikTokSelections.entries()) {
-            if (entryKey.startsWith(`${chatId}::`)) {
-                if (!latestEntry || entryVal.createdAt > latestEntry.entryVal.createdAt) {
-                    latestEntry = { entryKey, entryVal };
-                }
-            }
-        }
-        if (latestEntry) {
-            matchedKey = latestEntry.entryKey;
-            selection = latestEntry.entryVal;
-        }
-    }
-
-    if (!selection) {
-        return false;
-    }
-
-    if (matchedKey) {
-        pendingTikTokSelections.delete(matchedKey);
-    }
-
-    const { mediaInfo } = selection;
-    const caption = formatTikTokBanner([
-        `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
-        `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
-        "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
-    ]);
-
-    if (message?.key) {
-        await sock.sendMessage(chatId, {
-            react: { text: "⏳", key: message.key }
-        });
-    }
-
-    try {
-        if (body === "1") {
-            const videoBuffer = await downloadBuffer(mediaInfo.videoUrl, 60000);
-            const formatInfo = detectVideoFormat(videoBuffer);
-            if (!formatInfo) {
-                throw new Error("Downloaded video is not a valid MP4 or WebM container");
-            }
-
-            await sock.sendMessage(chatId, {
-                video: videoBuffer,
-                mimetype: formatInfo.mimetype,
-                fileName: `tiktok.${formatInfo.ext}`,
-                caption
-            }, { quoted: message });
-
-            return true;
-        }
-
-        if (body === "2") {
-            if (!mediaInfo.audioUrl) {
-                await sock.sendMessage(chatId, {
-                    text: formatTikTokBanner([
-                        "❌ 𝐍𝐨 𝐚𝐮𝐝𝐢𝐨 𝐭𝐫𝐚𝐜𝐤 𝐟𝐨𝐮𝐧𝐝 𝐟𝐨𝐫 𝐭𝐡𝐢𝐬 𝐓𝐢𝐤𝐓𝐨𝐤."
-                    ])
-                }, { quoted: message });
-                return true;
-            }
-
-            const audioBuffer = await downloadBuffer(mediaInfo.audioUrl, 30000, 30 * 1024 * 1024);
-            if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length < 1024) {
-                throw new Error("Downloaded audio buffer is empty or invalid");
-            }
-
-            await sock.sendMessage(chatId, {
-                audio: audioBuffer,
-                mimetype: "audio/mpeg",
-                fileName: "tiktok-audio.mp3"
-            }, { quoted: message });
-
-            return true;
-        }
-
-        if (body === "3") {
-            const videoBuffer = await downloadBuffer(mediaInfo.videoUrl, 60000);
-            const formatInfo = detectVideoFormat(videoBuffer);
-            if (!formatInfo) {
-                throw new Error("Downloaded file is not a valid MP4 or WebM container");
-            }
-
-            await sock.sendMessage(chatId, {
-                document: videoBuffer,
-                mimetype: formatInfo.mimetype,
-                fileName: `tiktok.${formatInfo.ext}`,
-                caption
-            }, { quoted: message });
-
-            return true;
-        }
-    } catch (err) {
-        console.error(`[TIKTOK] Selection ${body} failed: ${err.message}`);
-        await sock.sendMessage(chatId, {
-            text: formatTikTokBanner([
-                "❌ 𝐅𝐚𝐢𝐥𝐞𝐝 𝐭𝐨 𝐬𝐞𝐧𝐝 𝐬𝐞𝐥𝐞𝐜𝐭𝐞𝐝 𝐓𝐢𝐤𝐓𝐨𝐤 𝐦𝐞𝐝𝐢𝐚.",
-                "𝐓𝐫𝐲 𝐫𝐮𝐧𝐧𝐢𝐧𝐠 𝐭𝐡𝐞 𝐓𝐢𝐤𝐓𝐨𝐤 𝐜𝐨𝐦𝐦𝐚𝐧𝐝 𝐚𝐠𝐚𝐢𝐧."
-            ])
-        }, { quoted: message });
-        return true;
-    }
-
+// No selector on video downloaders (.tt/.fb/.ig): the video is sent
+// directly. Kept as a no-op so existing reply routing stays harmless.
+async function handleTikTokReply() {
     return false;
 }
 
@@ -424,12 +272,6 @@ async function tiktokCommand(sock, chatId, message) {
             if (processedMessages.has(msgId)) return;
             processedMessages.add(msgId);
             setTimeout(() => processedMessages.delete(msgId), 5 * 60 * 1000);
-        }
-
-        // Tapped option or typed 1/2/3 for an active TikTok menu
-        if (["1", "2", "3"].includes(getChoice(message, "tt"))) {
-            const handled = await handleTikTokReply(sock, chatId, message);
-            if (handled) return;
         }
 
         // ".tt <link>" and replying ".tt" to a link both work
@@ -470,36 +312,23 @@ async function tiktokCommand(sock, chatId, message) {
             }, { quoted: message });
         }
 
-        let coverBuffer = null;
-        if (mediaInfo.coverUrl) {
-            try {
-                const buf = await downloadBuffer(mediaInfo.coverUrl, 20000, 10 * 1024 * 1024);
-                if (Buffer.isBuffer(buf) && buf.length > 512) coverBuffer = buf;
-            } catch (_) {}
+        // Direct download, no selector: send the video straight away.
+        const videoBuffer = await downloadBuffer(mediaInfo.videoUrl, 60000);
+        const formatInfo = detectVideoFormat(videoBuffer);
+        if (!formatInfo) {
+            throw new Error("Downloaded video is not a valid MP4 or WebM container");
         }
-
-        const sentMenu = await sendOptionMenu(sock, chatId, {
-            image: coverBuffer,
-            text: [
-                "🎬 TikTok Download",
-                `Title : ${mediaInfo.title || "TikTok Video"}`,
-                "Tap an option below:"
-            ].join("\n"),
-            options: [
-                { id: "tt:1", title: "🎬 Video MP4" },
-                { id: "tt:2", title: "🎵 Audio MP3" },
-                { id: "tt:3", title: "📁 MP4 Document" }
-            ],
-            quoted: message
-        });
-
-        const senderId = getSenderId(message);
-        const key = getSelectionKey(chatId, senderId);
-        pendingTikTokSelections.set(key, {
-            mediaInfo,
-            menuMessageId: sentMenu?.key?.id || null,
-            createdAt: Date.now()
-        });
+        const caption = formatTikTokBanner([
+            `𝐓𝐢𝐭𝐥𝐞   : ${mediaInfo.title || "𝐓𝐢𝐤𝐓𝐨𝐤 𝐕𝐢𝐝𝐞𝐨"}`,
+            `𝐒𝐨𝐮𝐫𝐜𝐞 : ${mediaInfo.source}`,
+            "𝐁𝐲     : 𝐓𝐑𝐄𝐒𝐅𝐎𝐑-𝐗𝐃"
+        ]);
+        await sock.sendMessage(chatId, {
+            video: videoBuffer,
+            mimetype: formatInfo.mimetype,
+            fileName: `tiktok.${formatInfo.ext}`,
+            caption
+        }, { quoted: message });
     } catch (error) {
         console.error("[TIKTOK] Command Error:", error);
         await sock.sendMessage(chatId, {

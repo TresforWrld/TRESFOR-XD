@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { formatCard, formatError } = require('../lib/uiFormat');
+const { sendOptionMenu, getMessageText } = require('../lib/downloadOptions');
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const DM_STORE_PATH = path.join(DATA_DIR, 'broadcastDms.json');
@@ -322,21 +323,23 @@ async function broadcastCommand(sock, chatId, message, rawArgs = '') {
             expiresAt: Date.now() + PENDING_BROADCAST_TTL_MS
         });
 
-        await sock.sendMessage(
-            chatId,
-            {
-                text: formatCard('📢 𝐂𝐇𝐎𝐎𝐒𝐄 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓 𝐓𝐀𝐑𝐆𝐄𝐓', [
-                    `Label : ${isPaidAd ? '*PAID AD*' : 'Standard'}`,
-                    'Pace  : Random *20s–60s* per message',
-                    'Reply within 5 mins:',
-                    '1. *all*    (Groups + Known DMs)',
-                    '2. *groups* (All joined groups)',
-                    '3. *dms*    (Known DMs)',
-                    'Or reply *cancel* to abort.'
-                ], { includeFooterEmoji: false })
-            },
-            { quoted: message }
-        );
+        await sendOptionMenu(sock, chatId, {
+            text: formatCard('📢 𝐂𝐇𝐎𝐎𝐒𝐄 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓 𝐓𝐀𝐑𝐆𝐄𝐓', [
+                `Label : ${isPaidAd ? '*PAID AD*' : 'Standard'}`,
+                'Pace  : Random *20s–60s* per message',
+                'Tap a target below within 5 mins, or reply *cancel* to abort.'
+            ], { includeFooterEmoji: false }),
+            rawBody: true,
+            hideOptionsList: true,
+            buttonText: 'Choose target',
+            quoted: message,
+            options: [
+                { id: 'bc:all', title: 'All', description: 'Groups + Known DMs' },
+                { id: 'bc:groups', title: 'Groups', description: 'All joined groups' },
+                { id: 'bc:dms', title: 'DMs', description: 'Known DMs' },
+                { id: 'bc:cancel', title: 'Cancel', description: 'Abort broadcast' }
+            ]
+        });
     } catch (err) {
         console.error('[BROADCAST] Error:', err?.message || err);
         await sock.sendMessage(
@@ -359,15 +362,11 @@ async function handleBroadcastSelectionReply(sock, chatId, message) {
             return false;
         }
 
-        const replyText = (
-            message.message?.conversation?.trim() ||
-            message.message?.extendedTextMessage?.text?.trim() ||
-            ''
-        ).toLowerCase();
+        const replyText = getMessageText(message).toLowerCase();
 
         if (!replyText) return false;
 
-        if (replyText === 'cancel' || replyText === 'stop') {
+        if (replyText === 'cancel' || replyText === 'stop' || replyText === 'bc:cancel') {
             pendingBroadcasts.delete(key);
             await sock.sendMessage(
                 chatId,
@@ -378,9 +377,9 @@ async function handleBroadcastSelectionReply(sock, chatId, message) {
         }
 
         let chosenScope = null;
-        if (replyText === '1' || replyText === 'all') chosenScope = 'all';
-        else if (replyText === '2' || replyText === 'groups') chosenScope = 'groups';
-        else if (replyText === '3' || replyText === 'dms' || replyText === 'dm') chosenScope = 'dms';
+        if (replyText === '1' || replyText === 'all' || replyText === 'bc:all') chosenScope = 'all';
+        else if (replyText === '2' || replyText === 'groups' || replyText === 'bc:groups') chosenScope = 'groups';
+        else if (replyText === '3' || replyText === 'dms' || replyText === 'dm' || replyText === 'bc:dms') chosenScope = 'dms';
 
         if (!chosenScope) return false;
 

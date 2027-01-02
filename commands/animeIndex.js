@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 const settings = require('../settings');
+const { sendOptionMenu, getMessageText } = require('../lib/downloadOptions');
 
 const ANIMEANI_HOME = 'https://animeani.web.app';
 const ANIMEANI_BASE = 'https://animeani.web.app/anime';
@@ -164,7 +165,7 @@ function formatIndexCard(letter, entries, prefix = '.') {
         ...nameLines,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
-        `⌬ Reply with number or anime name for link`,
+        `⌬ Tap the selector, or reply with number or anime name for link`,
         `⌬ Next index : ${prefix}index <A-Z or #>`,
         '╰┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
         '╭┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅┅',
@@ -616,9 +617,21 @@ async function animeIndexCommand(sock, chatId, message, rawArg = '') {
             `Usage   : ${prefix}index <A-Z or #>`,
             `Example : ${prefix}index A`,
             `Numbers : ${prefix}index #`,
-            'Reply   : Send number or anime name for link'
+            'Tap     : Pick a letter in the selector below'
         ]);
-        await sendWithImage(sock, chatId, message, guideCard, getGuideImageBuffer());
+        await sendOptionMenu(sock, chatId, {
+            text: guideCard,
+            rawBody: true,
+            hideOptionsList: true,
+            buttonText: 'Choose a letter',
+            image: getGuideImageBuffer(),
+            quoted: message,
+            options: [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'].map((l) => ({
+                id: `animeindexletter:${l === '#' ? 'num' : l}`,
+                title: l === '#' ? '# (numbers)' : l,
+                description: `${prefix}index ${l}`
+            }))
+        });
         return;
     }
 
@@ -635,18 +648,24 @@ async function animeIndexCommand(sock, chatId, message, rawArg = '') {
 
     saveIndexSession(chatId, senderId, letter, entries);
     const indexCard = formatIndexCard(letter, entries, prefix);
-    await sendWithImage(sock, chatId, message, indexCard, getLetterImageBuffer(letter));
+    await sendOptionMenu(sock, chatId, {
+        text: indexCard,
+        rawBody: true,
+        hideOptionsList: true,
+        buttonText: `Choose ${letter} anime`,
+        image: getLetterImageBuffer(letter),
+        quoted: message,
+        options: entries.map((entry, idx) => ({
+            id: `animeindex:${idx + 1}`,
+            title: `${idx + 1}. ${entry.title}`,
+            description: entry.title
+        }))
+    });
 }
 
 function extractReplyText(message) {
-    const m = message?.message || {};
-    return (
-        m.conversation ||
-        m.extendedTextMessage?.text ||
-        m.imageMessage?.caption ||
-        m.videoMessage?.caption ||
-        ''
-    ).trim();
+    // getMessageText also reads button/list/interactive selection ids.
+    return getMessageText(message);
 }
 
 async function handleAnimeIndexReply(sock, chatId, message) {
@@ -654,6 +673,13 @@ async function handleAnimeIndexReply(sock, chatId, message) {
 
     const replyText = extractReplyText(message);
     if (!replyText || replyText.startsWith('.')) return false;
+
+    const letterTap = replyText.match(/^animeindexletter:([a-z]|num)$/i);
+    if (letterTap) {
+        const picked = letterTap[1].toLowerCase() === 'num' ? '#' : letterTap[1].toUpperCase();
+        await animeIndexCommand(sock, chatId, message, picked);
+        return true;
+    }
 
     const session = getActiveIndexSession(chatId);
     if (!session || !Array.isArray(session.entries) || session.entries.length === 0) {
@@ -671,8 +697,10 @@ async function handleAnimeIndexReply(sock, chatId, message) {
 
     let matched = null;
 
-    if (/^\d{1,2}$/.test(replyText)) {
-        const idx = parseInt(replyText, 10) - 1;
+    const tapMatch = replyText.match(/^animeindex:(\d{1,2})$/i);
+    const numberText = tapMatch ? tapMatch[1] : replyText;
+    if (/^\d{1,2}$/.test(numberText)) {
+        const idx = parseInt(numberText, 10) - 1;
         if (idx >= 0 && idx < session.entries.length) {
             matched = session.entries[idx];
         } else if (isReplyingToIndexCard) {
@@ -713,5 +741,6 @@ async function handleAnimeIndexReply(sock, chatId, message) {
 
 module.exports = {
     animeIndexCommand,
-    handleAnimeIndexReply
+    handleAnimeIndexReply,
+    formatIndexCard
 };
