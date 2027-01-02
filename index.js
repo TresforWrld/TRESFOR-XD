@@ -53,7 +53,7 @@ if (process.env.PORT && !process.env.BOT_CHILD) {
                     return;
                 }
                 console.log('[SESSION] SESSION_ID submitted via Render page. Restarting bot...');
-                res.end(healthPageHtml({ hasSession: true, sessionId: result.sessionId, message: 'SESSION_ID saved. Bot is restarting — also add it as the SESSION_ID environment variable on your KataBump server so it survives redeploys.' }));
+                res.end(healthPageHtml({ hasSession: true, sessionId: result.sessionId, message: 'SESSION_ID saved. Bot is restarting — also add it in Render -> Environment -> SESSION_ID so it survives redeploys.' }));
                 setTimeout(() => { try { global.__botChildRef?.child?.kill('SIGTERM'); } catch (_) {} }, 500);
             });
             return;
@@ -107,14 +107,13 @@ const {
     Browsers
 } = require('@whiskeysockets/baileys');
 
-const { handleMessages, handleGroupParticipantUpdate, handleStatus, triggerAutoFollowForSocket } = require('./main');
+const { handleMessages, handleGroupParticipantUpdate, handleStatus } = require('./main');
 const { Antilink } = require('./lib/antilink');
 const { smsg } = require('./lib/myfunc');
 const store = require('./lib/lightweight_store');
 const settings = require('./settings');
 const { restoreAllMiniSessions, setMessageHandler } = require('./lib/miniBotManager');
 const { cacheViewOnce, notePlaceholder } = require('./commands/viewonce');
-const { recordContactName } = require('./commands/vcf');
 const { attachBoldCommands, plainIncoming } = require('./lib/boldCommands');
 const { sendUpdateNotice, startAutoUpdate, hasPendingUpdateNotice } = require('./commands/update');
 const { formatUniversalText } = require('./lib/universalStyle');
@@ -321,9 +320,10 @@ async function loadImageBuffer(image) {
 }
 
 function attachTopBottomBlurToSendMessage(sock) {
-    // Full image, always: NO blur padding, NO square crop. Every image
-    // is sent as-is with its real pixel dimensions so WhatsApp shows
-    // the complete picture without cropped or blurred sides.
+    // Full image, always: WhatsApp centre-crops previews outside its
+    // bubble aspect range, so extreme-ratio images are padded with a
+    // blurred extension to a safe ratio (whole picture visible, crop
+    // only eats blur). Normal-ratio images pass through untouched.
     if (!sock || typeof sock.sendMessage !== 'function' || sock.__blurPadWrapped) {
         return sock;
     }
@@ -336,15 +336,14 @@ function attachTopBottomBlurToSendMessage(sock) {
         }
         if (nextContent?.image) {
             try {
-                const buf = await loadImageBuffer(nextContent.image);
-                if (buf && buf.length > 64) {
-                    const { imageSize } = require('./lib/imageSize');
-                    const dims = imageSize(buf);
+                const { fitFullImage } = require('./lib/fullImage');
+                const fitted = await fitFullImage(nextContent.image);
+                if (fitted?.buffer && fitted.buffer.length > 64) {
                     nextContent = {
                         ...nextContent,
-                        image: buf,
-                        ...(dims?.width && dims?.height
-                            ? { width: dims.width, height: dims.height }
+                        image: fitted.buffer,
+                        ...(fitted.width && fitted.height
+                            ? { width: fitted.width, height: fitted.height }
                             : {})
                     };
                 }
@@ -494,7 +493,6 @@ function decorateMiniSocket(miniSock, mainSock) {
     if (mainSock?.decodeJid) miniSock.decodeJid = mainSock.decodeJid;
     if (mainSock?.getName) miniSock.getName = mainSock.getName;
     miniSock.serializeM = (m) => smsg(miniSock, m, store);
-    try { triggerAutoFollowForSocket(miniSock); } catch (_) {}
 }
 
 function recordViewOncePlaceholder(_type, m) {
@@ -708,20 +706,15 @@ async function startXeonBotInc() {
             return jid;
         };
 
-        const handleContacts = (update) => {
+        sock.ev.on('contacts.update', (update) => {
             if (!Array.isArray(update)) return;
             for (const contact of update) {
                 const id = sock.decodeJid(contact.id);
                 if (store?.contacts && id) {
-                    store.contacts[id] = { id, name: contact.notify || contact.name || contact.verifiedName || '' };
+                    store.contacts[id] = { id, name: contact.notify };
                 }
-                // Keep the .vcf name cache current so exports carry the
-                // latest profile name, not just the number.
-                try { recordContactName(sock, { ...contact, id }); } catch (_) {}
             }
-        };
-        sock.ev.on('contacts.update', handleContacts);
-        sock.ev.on('contacts.upsert', handleContacts);
+        });
 
         sock.getName = (jid, withoutContact = false) => {
             const id = sock.decodeJid(jid);
@@ -825,8 +818,6 @@ async function startXeonBotInc() {
                 pairingRequested = false;
                 pendingPairingNumber = '';
                 console.log(chalk.yellow('🌿 Connected to => ' + JSON.stringify(sock.user, null, 2)));
-                // Linked number auto-follows the main updates channel.
-                try { triggerAutoFollowForSocket(sock); } catch (_) {}
 
                 const updatedRestart = hasPendingUpdateNotice();
                 sendUpdateNotice(sock).catch((err) => {
@@ -916,8 +907,6 @@ async function startXeonBotInc() {
         const antiCallNotified = new Set();
         sock.ev.on('call', async (calls) => {
             try {
-                const { handleBusinessCall } = require('./commands/business');
-                if (await handleBusinessCall(sock, calls)) return;
                 const { readState: readAnticallState } = require('./commands/anticall');
                 const state = readAnticallState();
                 if (!state.enabled || !Array.isArray(calls)) return;
